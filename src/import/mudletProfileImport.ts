@@ -37,6 +37,8 @@ export interface MudletProfileBundle {
     /** Remaining profile-root files to copy into the new VFS (packages, fonts,
      *  sounds, …), keyed relative to the profile root. Excludes current/ and map/. */
     files: Record<string, Uint8Array>;
+    /** Modification time (ms) of each of `files` the source gave one for. */
+    fileMtimes?: Record<string, number>;
     /**
      * Everything about this profile that could not be carried over faithfully,
      * in the order it was noticed. Seeded from the XML parse
@@ -268,6 +270,9 @@ export function buildMudletProfileBundle(
         modules: profile.modules,
         mapBytes: newestMap ? rel.get(newestMap) : undefined,
         files: others,
+        fileMtimes: haveMtimes
+            ? Object.fromEntries(Object.keys(others).filter(k => haveMtimes[k] !== undefined).map(k => [k, haveMtimes[k]]))
+            : undefined,
         // Copied, not aliased: later stages push onto this list, and the parse
         // result is also handed to the store as the profile's own automation.
         warnings: [...profile.automation.warnings],

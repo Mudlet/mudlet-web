@@ -128,10 +128,10 @@ const SIDECAR_TEXT_SOURCE: Record<typeof SIDECAR_TEXTS[number], string> = {
  * for what desktop's folder can't express — websocket mode and its ws(s):// URL,
  * the per-profile proxy override. The profile may have been changed on desktop
  * or Android since, so the sidecar only fills what the files and the save leave
- * unsaid: websocket mode holds while the `url` file is empty, and an export from
- * before Mudlet Web wrote the files still has the rest in it. Unknown/aliased
- * sidecar values are ignored field by field, so a hand-edited file can't
- * produce a broken profile.
+ * unsaid: websocket mode holds while the `url` file is empty. An earlier
+ * export's sidecar holds the rest too, and outranks any file not changed since
+ * it was written. Unknown/aliased sidecar values are ignored field by field,
+ * so a hand-edited file can't produce a broken profile.
  */
 export function bundleToConnectionRecord(bundle: MudletProfileBundle): Omit<MudConnection, 'id'> {
     const identity = bundle.profile.connection;
@@ -156,7 +156,8 @@ export function bundleToConnectionRecord(bundle: MudletProfileBundle): Omit<MudC
     if (description) base.description = description;
     if (file('autologin') === QT_CHECKED) base.autoReconnect = true;
     if (file('autoreconnect') === QT_CHECKED) base.reconnectOnDrop = true;
-    const raw = bundle.files[CONNECTION_SIDECAR_PATH] ?? bundle.files[LEGACY_CONNECTION_SIDECAR_PATH];
+    const sidecarPath = bundle.files[CONNECTION_SIDECAR_PATH] ? CONNECTION_SIDECAR_PATH : LEGACY_CONNECTION_SIDECAR_PATH;
+    const raw = bundle.files[sidecarPath];
     if (!raw) return base;
     let side: ConnectionSidecar;
     try {
@@ -164,16 +165,26 @@ export function bundleToConnectionRecord(bundle: MudletProfileBundle): Omit<MudC
     } catch {
         return base;
     }
+    // An earlier export wrote this sidecar from the live settings, but copied
+    // the connection files out of the VFS as a desktop import had left them, so
+    // a file outranks it only once desktop or Android has changed it since
+    const legacy = (['host', 'port', ...SIDECAR_FLAGS, ...SIDECAR_TEXTS] as string[]).some(key => key in side);
+    const sidecarTime = bundle.fileMtimes?.[sidecarPath];
+    const current = (item: string) => {
+        if (!legacy) return file(item);
+        const time = bundle.fileMtimes?.[item];
+        return time !== undefined && sidecarTime !== undefined && time > sidecarTime ? file(item) : undefined;
+    };
     const said = (source: string) => {
-        if (source === 'ssl_tsl') return sslTslState(sslTsl) !== undefined || identity.tls !== undefined;
+        if (source === 'ssl_tsl') return sslTslState(current('ssl_tsl')) !== undefined || identity.tls !== undefined;
         if (source in identity) return identity[source as keyof MudletProfileIdentity] !== undefined;
-        return file(source) !== undefined;
+        return current(source) !== undefined;
     };
     const out = { ...base };
-    if (side.mode === 'websocket' && !url) out.mode = 'websocket';
+    if (side.mode === 'websocket' && !current('url')) out.mode = 'websocket';
     if (typeof side.url === 'string') out.url = side.url;
-    if (typeof side.host === 'string' && url === undefined) out.host = side.host;
-    if (typeof side.port === 'number' && Number.isFinite(side.port) && file('port') === undefined) out.port = side.port;
+    if (typeof side.host === 'string' && current('url') === undefined) out.host = side.host;
+    if (typeof side.port === 'number' && Number.isFinite(side.port) && current('port') === undefined) out.port = side.port;
     if (typeof side.proxyUrl === 'string') out.proxyUrl = side.proxyUrl;
     for (const flag of SIDECAR_FLAGS) {
         if (said(SIDECAR_FLAG_SOURCE[flag])) continue;

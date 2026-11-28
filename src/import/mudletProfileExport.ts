@@ -31,8 +31,8 @@ export function formatSaveStamp(date: Date): string {
         `#${p(date.getHours())}-${p(date.getMinutes())}-${p(date.getSeconds())}`;
 }
 
-/** Connection fields Mudlet's `<Host>` can't express (websocket mode, the proxy
- *  override, auto-reconnect). Written beside the XML so a Mudlet Web→Mudlet Web round-trip
+/** Connection fields desktop's profile folder can't express (websocket mode,
+ *  the proxy override). Written beside the XML so a Mudlet Web→Mudlet Web round-trip
  *  keeps them; desktop Mudlet ignores the dot-directory entirely. */
 export const CONNECTION_SIDECAR_PATH = '.mudlet/connection.json';
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { strToU8, strFromU8, unzipSync } from 'fflate';
+import { strToU8, strFromU8, unzipSync, zipSync } from 'fflate';
 import {
     buildProfileFolder,
     buildProfilesZip,
@@ -306,6 +306,39 @@ describe('a profile changed on desktop or Android after export', () => {
         for (const cleared of ['tls', 'sslIgnoreSelfSigned', 'charLoginAccount', 'description', 'autoReconnect', 'reconnectOnDrop'] as const) {
             expect(record[cleared]).toBeUndefined();
         }
+    });
+
+    // An earlier Mudlet Web wrote the sidecar from the live settings but copied
+    // the desktop originals of `url`, `port`, `autologin` and `autoreconnect`
+    // out of the VFS unchanged, every entry stamped with the time of the export
+    describe('an export from an earlier Mudlet Web', () => {
+        const exportedAt = new Date(2026, 5, 1, 12, 0, 0);
+        const earlierZip = (sidecar: object, edited: Record<string, [string, Date]> = {}) => {
+            const entries: Record<string, [Uint8Array, { mtime: Date }]> = {};
+            const put = (name: string, bytes: Uint8Array, mtime = exportedAt) => { entries[`Achaea/${name}`] = [bytes, { mtime }]; };
+            for (const [name, text] of Object.entries({ url: 'old.example.com', port: '23', autologin: '2', autoreconnect: '2' })) {
+                put(name, encodeProfileDataItem(text));
+            }
+            put('current/2026-06-01#12-00-00.xml', strToU8('<MudletPackage><HostPackage><Host><name>Achaea</name><url>new.example.com</url><port>4000</port></Host></HostPackage></MudletPackage>'));
+            put(CONNECTION_SIDECAR_PATH, strToU8(JSON.stringify(sidecar)));
+            for (const [name, [text, mtime]] of Object.entries(edited)) put(name, encodeProfileDataItem(text), mtime);
+            return bundleToConnectionRecord(extractMudletProfileZipAll(zipSync(entries))[0]);
+        };
+
+        it('keeps what the sidecar holds over the copied desktop files', () => {
+            const record = earlierZip({ mode: 'mud', host: 'new.example.com', port: 4000, autoReconnect: false, reconnectOnDrop: false });
+            expect(record).toMatchObject({ mode: 'mud', host: 'new.example.com', port: 4000 });
+            expect(record.autoReconnect).toBeUndefined();
+            expect(record.reconnectOnDrop).toBeUndefined();
+            expect(earlierZip({ mode: 'websocket', url: 'wss://new.example.com/ws', host: 'new.example.com', port: 4000 }))
+                .toMatchObject({ mode: 'websocket', url: 'wss://new.example.com/ws' });
+        });
+
+        it('still takes a file changed on desktop or Android after that export', () => {
+            const later = new Date(2026, 5, 2, 9, 0, 0);
+            expect(earlierZip({ mode: 'mud', host: 'new.example.com', port: 4000 }, { url: ['phone.example.com', later], port: ['5555', later] }))
+                .toMatchObject({ mode: 'mud', host: 'phone.example.com', port: 5555 });
+        });
     });
 });
 
