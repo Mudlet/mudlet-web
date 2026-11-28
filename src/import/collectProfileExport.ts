@@ -130,8 +130,8 @@ async function collectLogs(connectionId: string): Promise<ExportLog[]> {
 }
 
 export interface CollectOptions {
-    /** Session logs aren't part of the Mudlet format; they ride along under
-     *  `logs/` so a migrating user doesn't leave history behind. */
+    /** Session logs ride along under `log/`, where desktop keeps its own, so
+     *  a migrating user doesn't leave history behind. */
     includeLogs?: boolean;
 }
 

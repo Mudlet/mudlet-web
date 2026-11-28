@@ -7,6 +7,7 @@ import {
     formatSaveStamp,
     sanitizeFolderName,
     CONNECTION_SIDECAR_PATH,
+    encodeProfileDataItem,
     type ProfileExportSource,
 } from '../../src/import/mudletProfileExport';
 import {
@@ -91,18 +92,41 @@ describe('buildProfileFolder', () => {
         expect(Object.keys(folder)).toContain(CONNECTION_SIDECAR_PATH);
     });
 
+    // What an import before Mudlet Web filtered them kept in the VFS
+    it('never exports a credential', () => {
+        const folder = buildProfileFolder(source({
+            files: {
+                'lua-packages/thing.lua': strToU8('return 1'),
+                password: strToU8('hunter2'),
+                irc_password: strToU8('irc'),
+                encryption_key: new Uint8Array(32),
+                reconnect: strToU8('{}'),
+                'passwords/character.dat': new Uint8Array([1]),
+            },
+        }), STAMP);
+        expect(Object.keys(folder).filter(k => /^(password|irc_password|encryption_key|reconnect)$|^passwords\//.test(k))).toEqual([]);
+        expect(Object.keys(folder)).toContain('lua-packages/thing.lua');
+    });
+
+    it('keeps in the sidecar only what desktop\'s folder cannot say', () => {
+        const folder = buildProfileFolder(source({
+            connection: { id: 'c1', name: 'A', mode: 'websocket', url: 'wss://a.example/ws', proxyUrl: 'wss://p.example/ws', tls: true, charLoginAccount: 'Me', autoReconnect: true },
+        }), STAMP);
+        expect(JSON.parse(strFromU8(folder[CONNECTION_SIDECAR_PATH]))).toEqual({ mode: 'websocket', url: 'wss://a.example/ws', proxyUrl: 'wss://p.example/ws' });
+    });
+
     it('drops the internal profile.json — its state is already in the XML', () => {
         const folder = buildProfileFolder(source(), STAMP);
         expect(Object.keys(folder)).not.toContain('.mudix/profile.json');
     });
 
-    it('writes the map under map/ and session logs under logs/', () => {
+    it('writes the map under map/ and session logs under log/, as desktop keeps them', () => {
         const folder = buildProfileFolder(source({
             mapBytes: new Uint8Array([1, 2, 3]),
             logs: [{ name: 'Arkadia 2026-07-29 20-00-00', html: '<html>log</html>' }],
         }), STAMP);
         expect(Object.keys(folder).some(p => p.startsWith('map/'))).toBe(true);
-        expect(folder['logs/Arkadia 2026-07-29 20-00-00.html']).toBeTruthy();
+        expect(folder['log/Arkadia 2026-07-29 20-00-00.html']).toBeTruthy();
     });
 });
 
@@ -235,6 +259,53 @@ describe('export → import round-trip', () => {
         ]);
         expect(bundles).toHaveLength(2);
         expect(bundles.map(b => b.host).sort()).toEqual(['arkadia.rpg.pl', 'other.host']);
+    });
+});
+
+// The zip opens on desktop and in Mudlet for Android, whose connection screens
+// write the same files; a re-import has to keep what was changed there
+describe('a profile changed on desktop or Android after export', () => {
+    const edit = (folder: Record<string, Uint8Array>, items: Record<string, string>) => {
+        for (const [name, text] of Object.entries(items)) folder[name] = encodeProfileDataItem(text);
+        return bundleToConnectionRecord(buildMudletProfileBundle(folder));
+    };
+
+    it('takes the address, character and checkboxes from the connection files', () => {
+        const folder = buildProfileFolder(source({
+            connection: { id: 'c1', name: 'Arkadia', mode: 'mud', host: 'arkadia.rpg.pl', port: 23, tls: true, charLoginAccount: 'Me', autoReconnect: true },
+        }), STAMP);
+        expect(edit(folder, { url: 'new.arkadia.pl', port: '7000', login: 'Other', autologin: '0', autoreconnect: '2', ssl_tsl: '0', description: 'edited' })).toMatchObject({
+            mode: 'mud', host: 'new.arkadia.pl', port: 7000, charLoginAccount: 'Other', reconnectOnDrop: true, description: 'edited',
+        });
+        const record = edit(folder, {});
+        expect(record.tls).toBeUndefined();
+        expect(record.autoReconnect).toBeUndefined();
+    });
+
+    it('turns a websocket profile given a telnet address into a telnet one', () => {
+        const folder = buildProfileFolder(source({ connection: { id: 'c2', name: 'Web', mode: 'websocket', url: 'wss://example.org/ws' } }), STAMP);
+        expect(edit(folder, {})).toMatchObject({ mode: 'websocket', url: 'wss://example.org/ws' });
+        expect(edit(folder, { url: 'example.org', port: '4000' })).toMatchObject({ mode: 'mud', host: 'example.org', port: 4000 });
+    });
+
+    // Once a desktop profile is in Mudlet Web its original connection files and
+    // <Host> sit in the VFS; the export has to write over every one of them
+    it('keeps a setting the user cleared after importing from desktop', () => {
+        const stale = {
+            login: encodeProfileDataItem('Héro'), description: encodeProfileDataItem('My main'),
+            autologin: encodeProfileDataItem('2'), autoreconnect: encodeProfileDataItem('2'), ssl_tsl: encodeProfileDataItem('2'),
+            url: encodeProfileDataItem('old.example.com'), port: encodeProfileDataItem('23'),
+        };
+        const folder = buildProfileFolder(source({
+            connection: { id: 'c1', name: 'Achaea', mode: 'mud', host: 'achaea.com', port: 23 },
+            files: stale,
+            hostBaseXml: '<HostPackage><Host mSslTsl="yes" mSslIgnoreSelfSigned="yes"><name>Achaea</name><url>old.example.com</url></Host></HostPackage>',
+        }), STAMP);
+        const record = edit(folder, {});
+        expect(record).toMatchObject({ host: 'achaea.com', port: 23 });
+        for (const cleared of ['tls', 'sslIgnoreSelfSigned', 'charLoginAccount', 'description', 'autoReconnect', 'reconnectOnDrop'] as const) {
+            expect(record[cleared]).toBeUndefined();
+        }
     });
 });
 

@@ -71,63 +71,91 @@ export function decodeProfileDataItem(raw: Uint8Array): string {
     return strFromU8(raw);
 }
 
-/** A profile data item, trimmed; undefined when absent or empty. */
-function profileDataItem(bundle: MudletProfileBundle, item: string): string | undefined {
+/** A profile data item's text, trimmed; undefined when the file is absent. */
+function profileDataFile(bundle: MudletProfileBundle, item: string): string | undefined {
     const raw = bundle.files[item];
-    const text = raw ? decodeProfileDataItem(raw).trim() : '';
-    return text ? text : undefined;
+    return raw ? decodeProfileDataItem(raw).trim() : undefined;
 }
 
 /** Desktop stores its connection checkboxes as `Qt::CheckState` numbers. */
 const QT_CHECKED = '2';
 
-/** The TLS half of a desktop connection, set fields only. `ssl_tsl` is what
- *  the connection dialog writes; the save's attribute is the same setting as
- *  the profile last ran with, so it wins. */
+/** An `ssl_tsl` file as on/off, or undefined when it holds no check state. */
+function sslTslState(text: string | undefined): boolean | undefined {
+    return text && /^\d+$/.test(text) ? text === QT_CHECKED : undefined;
+}
+
+/** The TLS half of a desktop connection, set fields only. The connection
+ *  dialog writes `ssl_tsl` the moment its box changes and desktop dials with
+ *  it, so it is newer than the save's attribute, which only fills in for it. */
 function tlsFromIdentity(identity: MudletProfileIdentity, sslTslFile?: string): Partial<MudConnection> {
     const out: Partial<MudConnection> = {};
-    if (identity.tls ?? sslTslFile === QT_CHECKED) out.tls = true;
+    if (sslTslState(sslTslFile) ?? identity.tls) out.tls = true;
     if (identity.sslIgnoreExpired) out.sslIgnoreExpired = true;
     if (identity.sslIgnoreSelfSigned) out.sslIgnoreSelfSigned = true;
     if (identity.sslIgnoreAll) out.sslIgnoreAll = true;
     return out;
 }
 
+/** Which desktop file, or `<Host>` attribute, holds each setting a sidecar may
+ *  also carry. */
+const SIDECAR_FLAG_SOURCE: Record<typeof SIDECAR_FLAGS[number], string> = {
+    autoReconnect: 'autologin',
+    reconnectOnDrop: 'autoreconnect',
+    tls: 'ssl_tsl',
+    sslIgnoreExpired: 'sslIgnoreExpired',
+    sslIgnoreSelfSigned: 'sslIgnoreSelfSigned',
+    sslIgnoreAll: 'sslIgnoreAll',
+};
+const SIDECAR_TEXT_SOURCE: Record<typeof SIDECAR_TEXTS[number], string> = {
+    charLoginAccount: 'login',
+    description: 'description',
+};
+
 /**
  * The connection record for an imported bundle.
  *
- * A desktop profile gives the telnet host/port and TLS settings from its
- * `<Host>`, and the rest of its connection dialog from the files beside
- * `current/` (see {@link decodeProfileDataItem}): the character name (`login`), the profile's `description`, and
- * the two checkboxes — `autologin` (open connected) and `autoreconnect`
- * (redial a dropped connection). The password is not among them: desktop keeps
- * it in the system keychain.
+ * Desktop's Connect dialog keeps each field in a file of its own beside
+ * `current/` (see {@link decodeProfileDataItem}), and dials what they hold: the
+ * address (`url`, `port`), the character name (`login`), the profile's
+ * `description`, TLS (`ssl_tsl`) and the two checkboxes — `autologin` (open
+ * connected) and `autoreconnect` (redial a dropped connection). The save's
+ * `<Host>` fills in where a file is missing. The password is not among them:
+ * desktop keeps it in the system keychain. Mudlet for Android edits the same
+ * files.
  *
- * A profile exported from Mudlet Web also carries `.mudlet/connection.json`, which
- * restores what Mudlet can't express — websocket mode and its ws(s):// URL, the
- * per-profile proxy override — and wins over the desktop files. Unknown/aliased
- * sidecar values are ignored field by field, so a hand-edited file can't produce
- * a broken profile.
+ * A profile exported from Mudlet Web also carries `.mudlet/connection.json`,
+ * for what desktop's folder can't express — websocket mode and its ws(s):// URL,
+ * the per-profile proxy override. The profile may have been changed on desktop
+ * or Android since, so the sidecar only fills what the files and the save leave
+ * unsaid: websocket mode holds while the `url` file is empty, and an export from
+ * before Mudlet Web wrote the files still has the rest in it. Unknown/aliased
+ * sidecar values are ignored field by field, so a hand-edited file can't
+ * produce a broken profile.
  */
 export function bundleToConnectionRecord(bundle: MudletProfileBundle): Omit<MudConnection, 'id'> {
     const identity = bundle.profile.connection;
+    const file = (item: string) => profileDataFile(bundle, item);
+    const url = file('url');
+    const port = Number(file('port') || NaN);
     const base: Omit<MudConnection, 'id'> = {
         name: bundle.name,
         mode: 'mud',
-        host: bundle.host ?? '',
-        port: bundle.port ?? 23,
+        host: url || bundle.host || '',
+        port: Number.isInteger(port) && port > 0 && port < 65536 ? port : bundle.port ?? 23,
         // The imported profile's package set is authoritative — see
         // ensureDefaultPackages: no stock defaults are added to a Mudlet-imported
         // profile that doesn't already carry them.
         mudletImported: true,
     };
-    Object.assign(base, tlsFromIdentity(identity, profileDataItem(bundle, 'ssl_tsl')));
-    const login = profileDataItem(bundle, 'login');
+    const sslTsl = file('ssl_tsl');
+    Object.assign(base, tlsFromIdentity(identity, sslTsl));
+    const login = file('login');
     if (login) base.charLoginAccount = login;
-    const description = profileDataItem(bundle, 'description');
+    const description = file('description');
     if (description) base.description = description;
-    if (profileDataItem(bundle, 'autologin') === QT_CHECKED) base.autoReconnect = true;
-    if (profileDataItem(bundle, 'autoreconnect') === QT_CHECKED) base.reconnectOnDrop = true;
+    if (file('autologin') === QT_CHECKED) base.autoReconnect = true;
+    if (file('autoreconnect') === QT_CHECKED) base.reconnectOnDrop = true;
     const raw = bundle.files[CONNECTION_SIDECAR_PATH] ?? bundle.files[LEGACY_CONNECTION_SIDECAR_PATH];
     if (!raw) return base;
     let side: ConnectionSidecar;
@@ -136,18 +164,24 @@ export function bundleToConnectionRecord(bundle: MudletProfileBundle): Omit<MudC
     } catch {
         return base;
     }
+    const said = (source: string) => {
+        if (source === 'ssl_tsl') return sslTslState(sslTsl) !== undefined || identity.tls !== undefined;
+        if (source in identity) return identity[source as keyof MudletProfileIdentity] !== undefined;
+        return file(source) !== undefined;
+    };
     const out = { ...base };
-    if (side.mode === 'mud' || side.mode === 'websocket') out.mode = side.mode;
+    if (side.mode === 'websocket' && !url) out.mode = 'websocket';
     if (typeof side.url === 'string') out.url = side.url;
-    if (typeof side.host === 'string') out.host = side.host;
-    if (typeof side.port === 'number' && Number.isFinite(side.port)) out.port = side.port;
+    if (typeof side.host === 'string' && url === undefined) out.host = side.host;
+    if (typeof side.port === 'number' && Number.isFinite(side.port) && file('port') === undefined) out.port = side.port;
     if (typeof side.proxyUrl === 'string') out.proxyUrl = side.proxyUrl;
     for (const flag of SIDECAR_FLAGS) {
+        if (said(SIDECAR_FLAG_SOURCE[flag])) continue;
         if (side[flag] === true) out[flag] = true;
         else if (side[flag] === false) delete out[flag];
     }
     for (const text of SIDECAR_TEXTS) {
-        if (typeof side[text] !== 'string') continue;
+        if (typeof side[text] !== 'string' || said(SIDECAR_TEXT_SOURCE[text])) continue;
         if (side[text]) out[text] = side[text];
         else delete out[text];
     }

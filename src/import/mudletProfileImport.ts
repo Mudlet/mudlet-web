@@ -65,23 +65,45 @@ function rootOfCurrent(lowerPath: string): string | null {
 }
 
 /** What desktop keeps in a profile when the system keychain is off or
- *  unavailable: the plaintext `password`, the `passwords/` store and the
- *  `encryption_key` that opens it — plus `reconnect`, a GMCP sign-in's account
- *  and provider, which desktop narrows to its owner. Desktop's own export
- *  leaves them out; a folder picked or zipped by hand has them. */
-function isCredential(lowerPath: string): boolean {
-    return lowerPath === 'password' || lowerPath === 'encryption_key' || lowerPath === 'reconnect' || lowerPath.startsWith('passwords/');
+ *  unavailable: the plaintext `password` and `irc_password`, the `passwords/`
+ *  store and the `encryption_key` that opens it — plus `reconnect`, a GMCP
+ *  sign-in's account and provider, which desktop narrows to its owner. A folder
+ *  picked or zipped by hand has them. `lowerPath` is relative to the profile. */
+export function isCredential(lowerPath: string): boolean {
+    return lowerPath === 'password' || lowerPath === 'irc_password' || lowerPath === 'encryption_key'
+        || lowerPath === 'reconnect' || lowerPath.startsWith('passwords/');
 }
 
 function basename(path: string): string {
     return path.slice(path.lastIndexOf('/') + 1);
 }
 
-/** Pick the newest of `paths` by mtime when available; else null (caller decides
- *  a deterministic fallback). */
-function newestByMtime(paths: string[], mtimes: Record<string, number> | undefined): string | null {
-    if (!paths.length || !mtimes) return null;
-    return paths.reduce((a, b) => ((mtimes[b] ?? 0) > (mtimes[a] ?? 0) ? b : a));
+/**
+ * The newest of `paths`: by mtime when there are mtimes (what desktop goes by),
+ * with `byName` choosing among any that tie — a zip stamps every entry it
+ * writes at once with the same time, and its times are only good to two
+ * seconds. Without mtimes, `byName` alone decides. Null for no paths.
+ */
+function pickNewest(
+    paths: string[],
+    mtimes: Record<string, number> | undefined,
+    byName: (candidates: string[]) => string,
+): string | null {
+    if (!paths.length) return null;
+    if (!mtimes) return byName(paths);
+    const newest = Math.max(...paths.map(p => mtimes[p] ?? 0));
+    return byName(paths.filter(p => (mtimes[p] ?? 0) === newest));
+}
+
+/** Without times to go by, prefer autosave.xml, else the latest timestamp
+ *  filename (Mudlet names saves YYYY-MM-DD#HH-mm-ss.xml). */
+function newestXmlByName(paths: string[]): string {
+    return paths.find(p => basename(p).toLowerCase() === 'autosave.xml')
+        ?? paths.reduce((a, b) => (basename(b) > basename(a) ? b : a));
+}
+
+function latestByName(paths: string[]): string {
+    return paths.reduce((a, b) => (basename(b) > basename(a) ? b : a));
 }
 
 // Pull a few standard fields out of a package's config.lua. Not a Lua eval —
@@ -227,17 +249,11 @@ export function buildMudletProfileBundle(
     }
     if (!currentXmls.length) throw new Error('Not a Mudlet profile: no current/*.xml found');
 
-    // Newest save: mtime when we have it, else prefer autosave.xml, else the
-    // latest timestamp filename (Mudlet names saves YYYY-MM-DD#HH-mm-ss.xml).
-    let newestXml = newestByMtime(currentXmls, haveMtimes);
-    if (!newestXml) {
-        newestXml = currentXmls.find(p => basename(p).toLowerCase() === 'autosave.xml')
-            ?? currentXmls.reduce((a, b) => (basename(b) > basename(a) ? b : a));
-    }
-    let newestMap = newestByMtime(maps, haveMtimes);
-    if (!newestMap && maps.length) {
-        newestMap = maps.reduce((a, b) => (basename(b) > basename(a) ? b : a));
-    }
+    // Newest save and newest map, the way desktop picks them: by modification
+    // time. A map's name is no guide — `autosave.dat` sorts after every dated
+    // `YYYY-MM-DD#HH-mm-ssmap.dat` whichever is newer.
+    const newestXml = pickNewest(currentXmls, haveMtimes, newestXmlByName)!;
+    const newestMap = pickNewest(maps, haveMtimes, latestByName);
 
     const newestXmlText = strFromU8(rel.get(newestXml)!);
     const profile = parseMudletProfile(newestXmlText);
@@ -258,14 +274,81 @@ export function buildMudletProfileBundle(
     };
 }
 
-/** Build a profile bundle from a `.zip` of a Mudlet profile directory. (Zip
- *  entry mtimes aren't surfaced, so newest-save uses the autosave/timestamp
- *  fallback.) */
+/**
+ * Each entry's modification time (ms), keyed by name exactly as `unzipSync`
+ * keys it, read from the archive's central directory — fflate doesn't surface
+ * them. Uses the Info-ZIP extended-timestamp field (0x5455, true UTC to the
+ * second) when every entry has one, else the DOS date/time all entries carry
+ * (local time, two-second resolution). Either way the values only have to
+ * order entries of the same archive, so a DOS time is read as if it were UTC.
+ * Entries with no usable time are left out. Never throws: an archive this
+ * can't read just yields no times, and the import falls back to names.
+ */
+export function zipEntryMtimes(bytes: Uint8Array): Record<string, number> {
+    const u16 = (o: number) => bytes[o] | (bytes[o + 1] << 8);
+    const u32 = (o: number) => (u16(o) | (u16(o + 2) << 16)) >>> 0;
+    try {
+        let e = bytes.length - 22;
+        while (e >= 0 && u32(e) !== 0x06054b50) {
+            if (bytes.length - e > 65557) return {};
+            e--;
+        }
+        if (e < 0) return {};
+        let count = u16(e + 10);
+        let offset = u32(e + 16);
+        // Zip64: the real count and offset live in the zip64 end record.
+        if (e >= 20 && u32(e - 20) === 0x07064b50) {
+            const z = u32(e - 12);
+            if (u32(z) === 0x06064b50) {
+                count = u32(z + 32);
+                offset = u32(z + 48);
+            }
+        }
+        const dos: Record<string, number> = {};
+        const unix: Record<string, number> = {};
+        let allUnix = count > 0;
+        for (let i = 0; i < count; i++) {
+            if (u32(offset) !== 0x02014b50) return {};
+            const flags = u16(offset + 8);
+            const time = u16(offset + 12);
+            const date = u16(offset + 14);
+            const nameLen = u16(offset + 28);
+            const extraLen = u16(offset + 30);
+            const commentLen = u16(offset + 32);
+            // Bit 11 marks a UTF-8 name; fflate reads any other as Latin-1.
+            const name = strFromU8(bytes.subarray(offset + 46, offset + 46 + nameLen), !(flags & 0x800));
+            if (date) {
+                dos[name] = Date.UTC(
+                    (date >> 9) + 1980, ((date >> 5) & 15) - 1, date & 31,
+                    time >> 11, (time >> 5) & 63, (time & 31) * 2,
+                );
+            }
+            let found = false;
+            const extraEnd = offset + 46 + nameLen + extraLen;
+            for (let x = offset + 46 + nameLen; x + 4 <= extraEnd; x += 4 + u16(x + 2)) {
+                // UT: a flags byte, then the mtime when its bit 0 is set.
+                if (u16(x) === 0x5455 && u16(x + 2) >= 5 && (bytes[x + 4] & 1)) {
+                    unix[name] = u32(x + 5) * 1000;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) allUnix = false;
+            offset = extraEnd + commentLen;
+        }
+        return allUnix ? unix : dos;
+    } catch {
+        return {};
+    }
+}
+
+/** Build a profile bundle from a `.zip` of a Mudlet profile directory, picking
+ *  the newest save and map by the entries' modification times. */
 export function extractMudletProfileZip(
     bytes: Uint8Array,
     fallbackName = 'Imported profile',
 ): MudletProfileBundle {
-    return buildMudletProfileBundle(unzipSync(bytes), fallbackName);
+    return buildMudletProfileBundle(unzipSync(bytes), fallbackName, zipEntryMtimes(bytes));
 }
 
 /** One bundle per profile in the tree — a Mudlet Web multi-profile export, or a
@@ -285,7 +368,7 @@ export function extractMudletProfileZipAll(
     bytes: Uint8Array,
     fallbackName = 'Imported profile',
 ): MudletProfileBundle[] {
-    return buildAllMudletProfileBundles(unzipSync(bytes), fallbackName);
+    return buildAllMudletProfileBundles(unzipSync(bytes), fallbackName, zipEntryMtimes(bytes));
 }
 
 // ── modules ──────────────────────────────────────────────────────────────────

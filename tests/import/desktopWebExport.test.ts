@@ -9,10 +9,9 @@ import {
 } from '../../src/import/mudletProfileImport';
 import { parseMudletProfile } from '../../src/import/mudletHost';
 import { bundleToConnectionData, bundleToConnectionRecord, decodeProfileDataItem } from '../../src/import/applyMudletProfile';
-import { buildConnectionSidecar, CONNECTION_SIDECAR_PATH } from '../../src/import/mudletProfileExport';
+import { CONNECTION_SIDECAR_PATH } from '../../src/import/mudletProfileExport';
 import { reloadModuleFromVfs } from '../../src/import/packageInstaller';
 import type { ProfileVFS } from '../../src/scripting/vfs/ProfileVFS';
-import type { MudConnection } from '../../src/storage/schema';
 
 // Desktop Mudlet's Toolbox → "Export to Mudlet Web" (MudletWebExport.cpp in
 // Mudlet/Mudlet) writes the profile folder as desktop keeps it, plus each
@@ -195,34 +194,56 @@ describe('a desktop "Export to Mudlet Web" archive', () => {
             'Achaea/encryption_key': new Uint8Array(32),
             'Achaea/passwords/character_password.dat': new Uint8Array([1]),
             'Achaea/reconnect': qstring('{"account":"me"}'),
+            'Achaea/irc_password': qstring('irc-secret'),
         };
         const keys = Object.keys(buildMudletProfileBundle(files).files);
-        expect(keys.filter(k => /^(password|encryption_key|reconnect)$|^passwords\//.test(k))).toEqual([]);
+        expect(keys.filter(k => /^(password|irc_password|encryption_key|reconnect)$|^passwords\//.test(k))).toEqual([]);
+    });
+
+    // The Connect dialog writes these the moment they change; the save's copy is
+    // only as new as the last save, and desktop dials what the dialog holds
+    it('dials the address the connection files hold, not the save\'s', () => {
+        const files = { ...desktopExport(), 'Achaea/url': qstring('new.achaea.com'), 'Achaea/port': qstring('6666') };
+        expect(bundleToConnectionRecord(buildMudletProfileBundle(files))).toMatchObject({ host: 'new.achaea.com', port: 6666 });
+        files['Achaea/url'] = qstring('');
+        files['Achaea/port'] = qstring('');
+        expect(bundleToConnectionRecord(buildMudletProfileBundle(files))).toMatchObject({ host: 'achaea.com', port: 23 });
+    });
+
+    it('takes TLS from the ssl_tsl file over the save\'s attribute', () => {
+        const files = { ...desktopExport(), 'Achaea/ssl_tsl': qstring('0') };
+        expect(bundleToConnectionRecord(buildMudletProfileBundle(files)).tls).toBeUndefined();
     });
 });
 
-// Once a desktop profile is in Mudlet Web, its retained <Host> and login file
-// travel with every Mudlet Web export; the sidecar has to outrank them
-describe('the connection sidecar', () => {
-    it('keeps a setting the user cleared after importing from desktop', () => {
-        const cleared: MudConnection = { id: 'x', name: 'Achaea', mode: 'mud', host: 'achaea.com', port: 23 };
-        const sidecar = buildConnectionSidecar(cleared);
-        expect(sidecar).toMatchObject({ tls: false, charLoginAccount: '', description: '' });
-        const files = { ...desktopExport(), [`Achaea/${CONNECTION_SIDECAR_PATH}`]: strToU8(JSON.stringify(sidecar)) };
-        const record = bundleToConnectionRecord(buildMudletProfileBundle(files));
-        expect(record.tls).toBeUndefined();
-        expect(record.sslIgnoreSelfSigned).toBeUndefined();
-        expect(record.charLoginAccount).toBeUndefined();
-        expect(record.description).toBeUndefined();
+// Explorer, Finder and zip(1) keep each file's time and write entries in name
+// order, so `autosave.xml` and `autosave.dat` come after every dated save
+describe('a profile folder zipped by hand', () => {
+    it('opens at the newest save and map by time, as desktop does', () => {
+        const at = (h: number) => new Date(2026, 10, 27, h, 0, 0);
+        const zip = zipSync({
+            'Achaea/current/2026-11-20#10-00-00.xml': [strToU8(desktopSave.replace('</HostPackage>', '</HostPackage><AliasPackage><Alias isActive="yes" isFolder="no"><name>oldest</name><command></command><regex>x</regex><script></script></Alias></AliasPackage>')), { mtime: at(1) }],
+            'Achaea/current/2026-11-27#22-00-00.xml': [strToU8(desktopSave.replace('</HostPackage>', '</HostPackage><AliasPackage><Alias isActive="yes" isFolder="no"><name>fresh</name><command></command><regex>x</regex><script></script></Alias></AliasPackage>')), { mtime: at(22) }],
+            'Achaea/current/autosave.xml': [strToU8(desktopSave.replace('</HostPackage>', '</HostPackage><AliasPackage><Alias isActive="yes" isFolder="no"><name>stale</name><command></command><regex>x</regex><script></script></Alias></AliasPackage>')), { mtime: at(20) }],
+            'Achaea/map/2026-11-27#22-00-00map.dat': [new Uint8Array([2]), { mtime: at(22) }],
+            'Achaea/map/autosave.dat': [new Uint8Array([1]), { mtime: at(21) }],
+        });
+        const [bundle] = extractMudletProfileZipAll(zip);
+        expect(bundle.profile.automation.aliases.map(a => a.name)).toEqual(['fresh']);
+        expect(Array.from(bundle.mapBytes!)).toEqual([2]);
     });
+});
 
-    it('brings back what Mudlet Web set', () => {
-        const set: MudConnection = { id: 'x', name: 'A', mode: 'mud', host: 'a', port: 23, tls: true, sslIgnoreAll: true, charLoginAccount: 'Me', description: 'd' };
+// An export from before Mudlet Web wrote the connection files carries them all
+// in the sidecar
+describe('the connection sidecar', () => {
+    it('brings back what an earlier export kept only there', () => {
+        const legacy = { mode: 'mud', host: 'a', port: 4000, proxyUrl: 'wss://p.example/ws', autoReconnect: true, reconnectOnDrop: true, tls: true, sslIgnoreAll: true, charLoginAccount: 'Me', description: 'd' };
         const files = {
             'A/current/1.xml': strToU8('<MudletPackage><HostPackage><Host><name>A</name></Host></HostPackage></MudletPackage>'),
-            [`A/${CONNECTION_SIDECAR_PATH}`]: strToU8(JSON.stringify(buildConnectionSidecar(set))),
+            [`A/${CONNECTION_SIDECAR_PATH}`]: strToU8(JSON.stringify(legacy)),
         };
-        expect(bundleToConnectionRecord(buildMudletProfileBundle(files))).toMatchObject({ tls: true, sslIgnoreAll: true, charLoginAccount: 'Me', description: 'd' });
+        expect(bundleToConnectionRecord(buildMudletProfileBundle(files))).toMatchObject(legacy);
     });
 });
 
@@ -320,18 +341,6 @@ describe('review follow-ups', () => {
         expect(importLikeTheConnectionScreen(bundle)).toEqual([]);
         expect(bundle.warnings).toEqual([]);
         expect(bundle.packages.find(p => p.name === 'mapper')).toMatchObject({ kind: 'module', xmlPath: 'mapper.xml' });
-    });
-
-    it('keeps auto-open and auto-reconnect off once the user turned them off', () => {
-        const off: MudConnection = { id: 'x', name: 'Achaea', mode: 'mud', host: 'achaea.com', port: 23 };
-        const files = {
-            ...desktopExport(),
-            'Achaea/autoreconnect': qstring('2'),
-            [`Achaea/${CONNECTION_SIDECAR_PATH}`]: strToU8(JSON.stringify(buildConnectionSidecar(off))),
-        };
-        const record = bundleToConnectionRecord(buildMudletProfileBundle(files));
-        expect(record.autoReconnect).toBeUndefined();
-        expect(record.reconnectOnDrop).toBeUndefined();
     });
 });
 

@@ -163,6 +163,11 @@ to find their files that way; older versions list them but can't load them.
 The same zip imports straight back into Mudlet Web, on this address or another
 one — which is also how you move a profile between browsers or machines.
 
+Mudlet for Android opens it too, with **Import** on its profile list. It takes
+one profile per zip, so select a single profile when you export for it. A zip
+from its **Export to a file** imports here the same way, and a server address,
+character or option you changed on the phone comes across with it.
+
 ## If something goes wrong
 
 **"Import failed: …" on the start screen** — you probably picked the wrong

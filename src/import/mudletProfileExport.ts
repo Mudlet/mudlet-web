@@ -3,6 +3,7 @@ import type { MudConnection, PackageManifest } from '../storage/schema';
 import type { PersistedProfileData } from '../storage/profileVfsData';
 import { buildLinkedWriteback } from './mudletWriteback';
 import { serializeMudletXml } from './mudletXmlExport';
+import { isCredential } from './mudletProfileImport';
 import {
     applyHostIdentity, applyHostTls, applyInstalledModules, extractHostPackageXml, MUDLET_XML_PROLOG,
     type MudletModuleEntry,
@@ -72,22 +73,20 @@ export interface ConnectionSidecar {
     description?: string;
 }
 
-/** Written whether set or not: a profile imported from desktop keeps that
- *  profile's `<Host>` and its connection files (`ssl_tsl`, `login`,
- *  `description`, `autologin`, `autoreconnect`), so an absent value here would
- *  let those bring back a setting the user has since cleared. */
+/** What an export from before Mudlet Web wrote the connection files kept in
+ *  the sidecar alone; still read from one, as long as no file says otherwise. */
 export const SIDECAR_FLAGS = ['autoReconnect', 'reconnectOnDrop', 'tls', 'sslIgnoreExpired', 'sslIgnoreSelfSigned', 'sslIgnoreAll'] as const;
 export const SIDECAR_TEXTS = ['charLoginAccount', 'description'] as const;
 
+/** Only what desktop's folder cannot say: websocket mode and its ws(s):// URL,
+ *  and the per-profile proxy. Everything else is in the connection files and
+ *  the save, which desktop and Mudlet for Android edit; a copy here would undo
+ *  their edits on the way back. */
 export function buildConnectionSidecar(c: MudConnection): ConnectionSidecar {
     const out: ConnectionSidecar = {};
     if (c.mode !== undefined) out.mode = c.mode;
     if (c.url !== undefined) out.url = c.url;
-    if (c.host !== undefined) out.host = c.host;
-    if (c.port !== undefined) out.port = c.port;
     if (c.proxyUrl !== undefined) out.proxyUrl = c.proxyUrl;
-    for (const flag of SIDECAR_FLAGS) out[flag] = !!c[flag];
-    for (const text of SIDECAR_TEXTS) out[text] = c[text] ?? '';
     return out;
 }
 
@@ -317,7 +316,8 @@ export function buildProfileXml(
     );
 }
 
-/** One exported session log: `name` becomes the filename under `logs/`. */
+/** One exported session log: `name` becomes the filename under `log/`, where
+ *  desktop and Mudlet for Android keep a profile's logs. */
 export interface ExportLog {
     name: string;
     html: string;
@@ -360,6 +360,8 @@ export function buildProfileFolder(src: ProfileExportSource, stamp: string): Rec
         // that has not been opened since the storage rename still keeps it in
         // `.mudix/` (moved on open — see migrateLegacyDotDir).
         if (path === '.mudlet/profile.json' || path === '.mudix/profile.json') continue;
+        // An import from before credentials were filtered left them in the VFS
+        if (isCredential(path.toLowerCase())) continue;
         out[path] = bytes;
     }
     const modules = exportModules(src);
@@ -369,7 +371,7 @@ export function buildProfileFolder(src: ProfileExportSource, stamp: string): Rec
     out[CONNECTION_SIDECAR_PATH] = strToU8(JSON.stringify(buildConnectionSidecar(src.connection), null, 2));
     if (src.mapBytes) out[`map/${stamp}map.dat`] = src.mapBytes;
     for (const log of src.logs ?? []) {
-        out[`logs/${sanitizeFolderName(log.name, 'session')}.html`] = strToU8(log.html);
+        out[`log/${sanitizeFolderName(log.name, 'session')}.html`] = strToU8(log.html);
     }
     return out;
 }
