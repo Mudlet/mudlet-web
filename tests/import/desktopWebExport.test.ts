@@ -245,6 +245,16 @@ describe('the connection sidecar', () => {
         };
         expect(bundleToConnectionRecord(buildMudletProfileBundle(files))).toMatchObject(legacy);
     });
+
+    it('is ignored when it holds no object', () => {
+        for (const text of ['null', '"wss://a.example/ws"', '4000']) {
+            const files = {
+                'A/current/1.xml': strToU8('<MudletPackage><HostPackage><Host><name>A</name><url>a.example</url></Host></HostPackage></MudletPackage>'),
+                [`A/${CONNECTION_SIDECAR_PATH}`]: strToU8(text),
+            };
+            expect(bundleToConnectionRecord(buildMudletProfileBundle(files))).toMatchObject({ mode: 'mud', host: 'a.example', port: 23 });
+        }
+    });
 });
 
 describe('decodeProfileDataItem', () => {

@@ -165,6 +165,7 @@ export function bundleToConnectionRecord(bundle: MudletProfileBundle): Omit<MudC
     } catch {
         return base;
     }
+    if (!side || typeof side !== 'object') return base;
     // An earlier export wrote this sidecar from the live settings, but copied
     // the connection files out of the VFS as a desktop import had left them, so
     // a file outranks it only once desktop or Android has changed it since
