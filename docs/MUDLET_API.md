@@ -24,6 +24,13 @@ Known blockers:
 - Dockview panels (opened via `openWindow`) follow dockview's own layout and are not absolutely positioned.
 - `showWindow`/`hideWindow` and `raiseWindow`/`lowerWindow` apply to both overlay elements (CSS `display`/`z-index`) and dockview panels.
 
+### A package's interface on a phone
+In the phone layout (a narrow viewport), Mudlet Web leaves out the interface a package made for larger screens, as Mudlet for Android does (Mudlet/Mudlet#13050 records the same on desktop). What a package made is what its code created: labels (and so gauges), miniconsoles, user windows, scroll boxes and command lines (Mudlet Web draws no text edits yet), the main window's borders, its background image and the app and profile style sheets. Code no package owns, such as Geyser's, passes the attribution on to the package that called it, and a library to the package that lists it in its `dependencies`; what a profile's own scripts or the `lua` alias make always stays.
+
+A package or module whose `config.lua` sets `mobile = [[yes]]` (or `true`) keeps its interface. So does one the player shows from the Package Manager's **Show its interface anyway** switch, kept per profile. Mapper windows, buttons and `addCommand` commands always stay, and so does whatever holds a mapper or a window that stays. A border left out gives its strip to the console.
+
+Scripts are told nothing: the windows still exist, `getMainWindowSize`, `getColumnCount`, `getRowCount` and the sizes Geyser reads are those of the full layout, and events fire as if it were drawn. `getConfig("mobileLayout")` is `true` while the phone layout is on screen, for a package that wants to draw something else there; `setConfig` refuses it. At desktop width everything is drawn.
+
 ### Virtual filesystem
 A profile-scoped IndexedDB VFS provides path-based file I/O from Lua. `getMudletHomeDir()` returns the VFS root; `io.open`, `io.exists`, `table.save`/`table.load`, `downloadFile`, `saveMap`/`loadMap`, and sound/video paths all resolve through it.
 
@@ -306,7 +313,7 @@ Mudlet Web-specific extras (not on the wiki): `getMapMode`/`setMapMode("viewing"
 | `expandAlias(text [, echo])` | ✅ | `ScriptingAPI.expandAlias` |
 | `feedTriggers(text)` | ✅ | Feeds text through trigger pipeline + shows in output |
 | `getCharacterName()` | ✅ | The profile's saved login name (`charLoginAccount`, or a branded build's in-memory login) — `Host::getLogin()`; `nil, "no character name set"` when none is saved |
-| `getConfig(key)` | ✅ | Config registry in `ScriptingAPI`. Structured keys (protocol toggles, mapper, `autoClearInputLine`, `showSentText`, `mapperPanelVisible`) read their real field / live state; UI-consumed keys (`commandLineHistorySaveSize`, `showTabConnectionIndicators`) round-trip via the `config` bag and drive behaviour; other catalogued keys persist-only. Unknown key → nil. Full key table + enforced/persist-only breakdown: [`docs/config-api.md`](config-api.md) |
+| `getConfig(key)` | ✅ | Config registry in `ScriptingAPI`. Read-only `mobileLayout` is true in the phone layout (see [A package's interface on a phone](#a-packages-interface-on-a-phone)). Structured keys (protocol toggles, mapper, `autoClearInputLine`, `showSentText`, `mapperPanelVisible`) read their real field / live state; UI-consumed keys (`commandLineHistorySaveSize`, `showTabConnectionIndicators`) round-trip via the `config` bag and drive behaviour; other catalogued keys persist-only. Unknown key → nil. Full key table + enforced/persist-only breakdown: [`docs/config-api.md`](config-api.md) |
 | `getCommandSeparator()` | ✅ | Reads the profile's `commandSeparator` (default `;;`) |
 | `getMediaListener()` | ✅ | (Mudlet 5.1) → `{facing = direction \| degrees}` |
 | `getModuleInfo(name, key)` | ✅ | Bridge.lua |

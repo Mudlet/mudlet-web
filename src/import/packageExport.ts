@@ -18,6 +18,8 @@ export interface PackageExportMeta {
     version?: string;
     helpURL?: string;
     dependencies?: string[];
+    /** Its interface fits a phone screen: written as `mobile = [[yes]]`, and only then. */
+    mobile?: boolean;
     /** Icon filename as stored under `.mudlet/Icon/`; empty when there's no icon. */
     icon?: string;
     /** ISO-8601 creation stamp. Passed in rather than read from the clock so the
@@ -47,7 +49,7 @@ function luaLongString(value: string): string {
 }
 
 /**
- * Mudlet's `config.lua`: every key is written even when empty, in the order
+ * Mudlet's `config.lua`: every key but `mobile` is written even when empty, in the order
  * dlgPackageExporter emits them, with `created` as a plain quoted string.
  */
 export function buildConfigLua(meta: PackageExportMeta): string {
@@ -62,6 +64,7 @@ export function buildConfigLua(meta: PackageExportMeta): string {
     put('version', meta.version);
     put('helpURL', meta.helpURL);
     put('dependencies', (meta.dependencies ?? []).join(','));
+    if (meta.mobile) put('mobile', 'yes');
     lines.push(`created = "${meta.created}"`);
     return `${lines.join('\n')}\n`;
 }

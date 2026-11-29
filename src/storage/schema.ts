@@ -367,6 +367,11 @@ export interface ProfileSettings {
      *  enabled so existing profiles opt in without a migration; set to `false`
      *  to stop recording for this profile. */
     loggingEnabled?: boolean;
+    /** Packages and modules whose interface the phone layout draws although
+     *  they do not declare that it fits a phone: the package manager's "Show
+     *  its interface anyway". Kept by the client, never in the package's
+     *  config.lua, which an update overwrites. */
+    packageUiShown?: string[];
     /** The Notepad's send controls (Send all / line / selection, Prepend,
      *  Stop) are shown. Hidden unless set, as desktop keeps them
      *  (`Notepad/SendControlsVisible` in the profile's ini). */

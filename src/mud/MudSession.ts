@@ -8,6 +8,7 @@ import { SoundManager } from '../ui/sound/SoundManager';
 import { VideoManager } from '../ui/video/VideoManager';
 import { CmdLineMenuRegistry } from '../ui/CmdLineMenuRegistry';
 import { MouseEventRegistry } from '../ui/MouseEventRegistry';
+import { BORDER_LOOKS, BORDER_SIDES, PackageUi, type MadeRef } from '../ui/PackageUi';
 import { MudClient, type MudClientOptions, SUPPORTED_SERVER_ENCODINGS, DEFAULT_SERVER_ENCODING, canonicalServerEncoding, canEncodeForServer } from './connection/MudClient';
 import { ReplayPlayer } from './replay/ReplayPlayer';
 import { ReplayRecorder } from './replay/ReplayRecorder';
@@ -70,6 +71,7 @@ export class MudSession {
     readonly videos = new VideoManager();
     readonly cmdLineMenu = new CmdLineMenuRegistry();
     readonly mouseEvents = new MouseEventRegistry();
+    readonly packageUi = new PackageUi();
     /** Per-window Console instances. 'main' registered by ScriptingAPI; named windows by WindowManager. */
     readonly consoles = new Map<string, Console>();
     private client: MudClient | null = null;
@@ -185,12 +187,49 @@ export class MudSession {
         if (this.client?.isSocketOpen()) event.preventDefault();
     };
 
+    // The window or scroll box of that name, which is what can hold another; the main window is none
+    private containerNamed(name: string | undefined): MadeRef | undefined {
+        if (!name || name === 'main') return undefined;
+        if (this.windows.has(name)) return { kind: 'window', name };
+        if (this.scrollBoxes.has(name)) return { kind: 'scrollBox', name };
+        return undefined;
+    }
+
     constructor(options: MudSessionOptions = {}) {
         this.options = { ...options };
         if (typeof window !== 'undefined') {
             window.addEventListener('beforeunload', this.beforeUnload);
         }
         this.windows.setConsoleRegistry(this.consoles);
+        this.windows.packageUi = this.packageUi;
+        this.packageUi.setTree({
+            parentOf: ({ kind, name }) => {
+                switch (kind) {
+                    case 'label': return this.containerNamed(this.labels.get(name)?.parent);
+                    case 'commandLine': return this.containerNamed(this.cmdLines.get(name)?.parent);
+                    case 'scrollBox': return this.containerNamed(this.scrollBoxes.get(name)?.parent);
+                    case 'window': return this.containerNamed(this.windows.parentOf(name) ?? undefined);
+                }
+            },
+            exists: ({ kind, name }) => {
+                switch (kind) {
+                    case 'label': return this.labels.has(name);
+                    case 'commandLine': return this.cmdLines.has(name);
+                    case 'scrollBox': return this.scrollBoxes.has(name);
+                    case 'window': return this.windows.has(name);
+                }
+            },
+            mappers: () => this.windows.mapWindowIds().map(name => ({ kind: 'window', name })),
+        });
+        // A border the phone layout leaves out gives its strip to the console
+        const leftOut = () => BORDER_SIDES.map(side => this.packageUi.hiddenLook(BORDER_LOOKS[side])).join();
+        let bordersLeftOut = leftOut();
+        this.packageUi.subscribe(() => {
+            const now = leftOut();
+            if (now === bordersLeftOut) return;
+            bordersLeftOut = now;
+            this.windows.applyMainBorders();
+        });
         // The main output area reports its character grid here on every resize;
         // forward it to the client so NAWS (window size) stays in sync.
         this.windows.onMainConsoleResize = (cols, rows) => this.setWindowSize(cols, rows);

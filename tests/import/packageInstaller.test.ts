@@ -8,6 +8,7 @@
 import { describe, it, expect } from 'vitest';
 import { zipSync, strToU8 } from 'fflate';
 import {
+    parseConfigLuaText,
     archiveXmlEntries,
     installPackageFromBytes,
     preparePackageInstall,
@@ -186,5 +187,12 @@ describe('archiveXmlEntries', () => {
 
     it('is empty when the archive holds no XML at all', () => {
         expect(archiveXmlEntries(['config.lua', 'img.png'])).toEqual([]);
+    });
+});
+
+describe('parseConfigLuaText', () => {
+    it('keeps a boolean as desktop does, as "true" or "false"', () => {
+        const info = parseConfigLuaText('mpackage = [[hud]]\nmobile = true\nbeta = false\ntruly = trueish\n').declaredInfo;
+        expect(info).toEqual({ mpackage: 'hud', mobile: 'true', beta: 'false' });
     });
 });

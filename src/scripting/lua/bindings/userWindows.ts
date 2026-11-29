@@ -1,5 +1,11 @@
 import type { BindingContext } from './context';
 import { MAP_WIDGET_ID } from '../../../ui/windows/types';
+import { LOOKS, MADE_KINDS, type Look, type MadeKind } from '../../../ui/PackageUi';
+import type { CallerFrame } from '../../packagesOfCaller';
+
+const MADE_KIND_SET = new Set<string>(MADE_KINDS);
+const LOOK_SET = new Set<string>(LOOKS);
+const isMadeKind = (kind: unknown): kind is MadeKind => typeof kind === 'string' && MADE_KIND_SET.has(kind);
 
 /** Mudlet's docking-area codes → the side names WindowManager docks against
  *  ('main' = floating). Host::openWindow accepts BOTH the single letter and
@@ -68,6 +74,23 @@ export function installUserWindowBindings({
         if (api.textEdits.has(window)) return 'textedit';
         if (api.isBuffer(window)) return 'buffer';
         return null;
+    });
+    // Who made a window, and who set a part of the main window's look, from
+    // the Lua stack Bridge.lua's callerFrames() hands over as source, what pairs.
+    const framesOf = (flat: unknown[]): CallerFrame[] => {
+        const frames: CallerFrame[] = [];
+        for (let i = 0; i + 1 < flat.length; i += 2) frames.push({ source: String(flat[i]), what: String(flat[i + 1]) });
+        return frames;
+    };
+    lua.global.set('__mudlet_madeExists', (kind: unknown, name: unknown): boolean =>
+        isMadeKind(kind) && typeof name === 'string' && api.madeExists(kind, name));
+    lua.global.set('__mudlet_madeBy', (kind: unknown, name: unknown, ...flat: unknown[]) => {
+        if (!isMadeKind(kind) || typeof name !== 'string') return;
+        api.noteMadeBy(kind, name, framesOf(flat));
+    });
+    lua.global.set('__mudlet_lookSetBy', (looks: unknown, ...flat: unknown[]) => {
+        const named = String(looks).split(',').filter((look): look is Look => LOOK_SET.has(look));
+        if (named.length > 0) api.noteLookSetBy(named, framesOf(flat));
     });
     // backgroundColorRefusal (TLuaInterpreterUI.cpp): only consoles and labels
     // have a background colour of their own; a scroll box, text edit or command

@@ -6,6 +6,7 @@ import type { CommandLineManager } from '../cmdline/CommandLineManager';
 import type { WindowManager, NestedWindowGeometry } from '../windows/WindowManager';
 import { LabelOverlay } from '../labels/LabelOverlay';
 import { CommandLineOverlay } from '../cmdline/CommandLineOverlay';
+import { usePackageUi } from '../PackageUiContext';
 import './ScrollBoxOverlay.css';
 
 interface ScrollBoxOverlayProps {
@@ -84,6 +85,7 @@ function ScrollBox({ sb, manager, labels, cmdLines, windows }: { sb: ScrollBoxSt
     // raised, which should shift this box's default z-index too.
     const [, setLayerTick] = useState(0);
     useEffect(() => manager.overlayZ.subscribe(sb.parent, () => setLayerTick(t => t + 1)), [manager, sb.parent]);
+    const leftOut = usePackageUi()?.hidden({ kind: 'scrollBox', name: sb.name }) ?? false;
 
     let maxRight = 0;
     let maxBottom = 0;
@@ -101,7 +103,7 @@ function ScrollBox({ sb, manager, labels, cmdLines, windows }: { sb: ScrollBoxSt
         // that host would send them back to the document-wide floating root
         // (visible, and in the wrong place) instead of hiding them with their
         // container — which is what Qt does for a hidden parent widget.
-        display: sb.visible ? undefined : 'none',
+        display: sb.visible && !leftOut ? undefined : 'none',
         // This box's own per-widget rank (see overlayLayerOrder.ts) — shared
         // with sibling labels / nested windows / cmd lines under the same
         // parent, so a raise/lower here compares directly against them

@@ -126,6 +126,8 @@ const EMPTY_PROFILE_XML =
     + '<MudletPackage version="1.001"><HostPackage><Host></Host></HostPackage></MudletPackage>';
 import type {PackageManifest} from '../storage/schema';
 import {DEFAULT_CMD_LINE_HOST, type CmdLineHost} from '../ui/cmdline/subCommandLine';
+import {packagesOfCaller, type CallerFrame} from './packagesOfCaller';
+import {declaresMobile} from '../ui/PackageUi';
 
 /** Mirrors `debugMspEnabled` in MudClient.ts — same `mudlet.debugMsp`
  *  localStorage gate, duplicated here because the engine and the client
@@ -726,6 +728,18 @@ export class ScriptingEngine implements EngineHost {
         // exists, …) have no engine behind them. Every field those methods read
         // is assigned above, and nothing calls them synchronously from here.
         this.api.setHost(this);
+        session.packageUi.setPolicy({
+            declaresMobile: pkg => declaresMobile(this.packageOrModuleInfo(pkg).mobile),
+            shownAnyway: pkg =>
+                selectProfileField(useAppStore.getState(), connectionId, 'packageUiShown')?.includes(pkg) ?? false,
+        });
+        this.unsubs.push(useAppStore.subscribe((state, prev) => {
+            if (state.connectionPackages[connectionId] !== prev.connectionPackages[connectionId]
+                || state.connectionProfile[connectionId]?.packageUiShown
+                    !== prev.connectionProfile[connectionId]?.packageUiShown) {
+                session.packageUi.policyChanged();
+            }
+        }));
         // A trigger pattern that fails to compile is reported the way Mudlet
         // reports it (TTrigger::setRegexCodeList, src/TTrigger.cpp:144-153):
         // into the error log, tagged with the owning trigger so the Errors tab
@@ -1794,6 +1808,7 @@ export class ScriptingEngine implements EngineHost {
         let ov = overrides.get(name);
         if (!ov) { ov = new Map(); overrides.set(name, ov); }
         ov.set(key, value);
+        if (key === 'mobile') this.session.packageUi.policyChanged();
         return null;
     }
 
@@ -3551,14 +3566,38 @@ export class ScriptingEngine implements EngineHost {
      * for someone else is theirs.
      */
     packageOfCaller(source: string, isMain: boolean, calledFromMain: boolean): string {
+        const owners = this.ownersOfFrame(source, isMain, calledFromMain);
+        return owners.size === 1 ? [...owners][0] : '';
+    }
+
+    /** Every package or module that could own a frame's code, desktop's
+     *  ownersOfFrame: of same-named items, the running script owns its body
+     *  and what that body calls directly. */
+    private ownersOfFrame(source: string, isMain: boolean, calledFromMain: boolean): Set<string> {
         const running = this.runningScript;
-        if (running && source === running.chunk && isMain) return running.owner;
+        if (running && source === running.chunk && isMain) return new Set([running.owner]);
         const owners = this.ownersOfChunk(source);
-        if (owners.size === 1) return [...owners][0];
         if (owners.size > 1 && running && source === running.chunk && owners.has(running.owner) && calledFromMain) {
-            return running.owner;
+            return new Set([running.owner]);
         }
-        return '';
+        return owners;
+    }
+
+    /** The packages that made what the Lua code on `frames` asked for; see packagesOfCaller.ts. */
+    packagesOfCaller(frames: readonly CallerFrame[]): string[] {
+        return packagesOfCaller(frames, {
+            ownersOfFrame: (source, isMain, calledFromMain) => this.ownersOfFrame(source, isMain, calledFromMain),
+            dependenciesOf: pkg => (this.packageOrModuleInfo(pkg).dependencies ?? '')
+                .split(',').map(d => d.trim()).filter(d => d !== ''),
+        });
+    }
+
+    /** A name's details as getPackageInfo has them, else getModuleInfo's, as
+     *  desktop's package exporter reads them for a name that is both. */
+    private packageOrModuleInfo(name: string): Record<string, string> {
+        const pkg = this.getPackageInfo(name);
+        if (Object.keys(pkg).length > 0) return pkg;
+        return (this.getModuleInfoRecord(name) ?? {}) as Record<string, string>;
     }
 
     /**
