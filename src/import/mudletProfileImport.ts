@@ -2,7 +2,10 @@ import { unzipSync, strFromU8 } from 'fflate';
 import type { PackageManifest } from '../storage/schema';
 import { extractHostPackageXml, parseMudletProfile, type MudletProfileImport, type MudletModuleRef } from './mudletHost';
 import { parseMudletXml, type MudletImportResult } from './mudletXmlImport';
-import { archiveExtension, archiveXmlEntries, looksLikeZip, packageNameFromFile } from './packageInstaller';
+import { archiveExtension, archiveXmlEntries, looksLikeZip, packageNameFromFile, parseConfigLuaText } from './packageInstaller';
+import { canonicalServerEncoding } from '../mud/protocol/charset';
+import { MAX_HISTORY } from '../ui/commandHistory';
+import { decodeProfileData } from './qtProfileData';
 
 // Turn the raw files of a Mudlet profile — a directory the user picked, or a
 // .zip of one — into a structured bundle ready to provision a new Mudlet Web profile.
@@ -35,9 +38,24 @@ export interface MudletProfileBundle {
     /** Newest map/* binary, ready for mapStorage. Undefined if the profile has no map. */
     mapBytes?: Uint8Array;
     /** Remaining profile-root files to copy into the new VFS (packages, fonts,
-     *  sounds, …), keyed relative to the profile root. Excludes current/ and map/. */
+     *  sounds, …), keyed relative to the profile root. Excludes current/ and map/,
+     *  and the {@link CONSUMED_PROFILE_FILES} read into the fields below. */
     files: Record<string, Uint8Array>;
-    /** Modification time (ms) of each of `files` the source gave one for. */
+    /** Connect over TLS: the profile's `ssl_tsl` file, else `<Host mSslTsl>`.
+     *  Undefined when neither says. */
+    tls?: boolean;
+    /** Desktop's saved character name — the profile's `login` file, which it
+     *  sends on its own two seconds after connecting. */
+    login?: string;
+    /** The saved password, from the profile's `password` file. Only there when
+     *  desktop was not keeping passwords in the system keychain. Never written
+     *  into the new profile's files: the caller hands it to the credential vault. */
+    password?: string;
+    /** The main command line's history (`command_history_main`), newest first,
+     *  de-duplicated the way Mudlet Web's own history is. */
+    commandHistory?: string[];
+    /** Modification time (ms) of each profile-root file the source gave one
+     *  for: `files`, and the {@link CONSUMED_PROFILE_FILES} read out of them. */
     fileMtimes?: Record<string, number>;
     /**
      * Everything about this profile that could not be carried over faithfully,
@@ -53,6 +71,19 @@ export interface MudletProfileBundle {
      */
     warnings: string[];
 }
+
+/**
+ * Profile-root files desktop keeps a connection detail in, one value per file
+ * (`MudletApp::readProfileData`). Each is read into the bundle — the connection
+ * record or the settings — rather than copied as a file: once imported, those
+ * are what's live, and a copy left in the profile would be stale the moment the
+ * setting changed (an export writes fresh ones, see buildProfileFolder). The
+ * password is kept out of the profile's files above all.
+ */
+export const CONSUMED_PROFILE_FILES = ['encoding', 'ssl_tsl', 'login', 'password'] as const;
+
+/** Qt::Checked, which is what desktop's `ssl_tsl` file holds for "on". */
+const QT_CHECKED = 2;
 
 function normalizePath(path: string): string {
     return path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
@@ -108,22 +139,23 @@ function latestByName(paths: string[]): string {
     return paths.reduce((a, b) => (basename(b) > basename(a) ? b : a));
 }
 
-// Pull a few standard fields out of a package's config.lua. Not a Lua eval —
-// just matches `key = "..."` / `key = [[...]]` / `key = '...'` assignments, which
-// is how Mudlet/muddler config.lua files declare their metadata.
-function parseConfigLua(src: string): Partial<PackageManifest> {
-    const field = (key: string): string | undefined => {
-        const m = src.match(new RegExp(`(?:^|\\n)\\s*${key}\\s*=\\s*(?:\\[\\[([\\s\\S]*?)\\]\\]|"([^"]*)"|'([^']*)')`));
-        const v = (m?.[1] ?? m?.[2] ?? m?.[3])?.trim();
-        return v ? v : undefined;
-    };
-    const out: Partial<PackageManifest> = {};
-    const version = field('version'); if (version) out.version = version;
-    const author = field('author'); if (author) out.author = author;
-    const title = field('title'); if (title) out.title = title;
-    const description = field('description'); if (description) out.description = description;
-    const icon = field('icon'); if (icon) out.icon = icon;
-    const created = field('created'); if (created) out.created = created;
+/**
+ * Desktop's `command_history_main`: one command per line, newest first, often
+ * led by an empty line (TCommandLine::slot_saveHistory saves the line being
+ * typed too). Read into the shape Mudlet Web's history keeps — no blanks, one
+ * entry per command ignoring case, at most {@link MAX_HISTORY}.
+ */
+export function parseCommandHistory(text: string): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const line of text.split(/\r?\n/)) {
+        if (!line) continue;
+        const key = line.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(line);
+        if (out.length >= MAX_HISTORY) break;
+    }
     return out;
 }
 
@@ -141,10 +173,82 @@ export function buildPackageManifests(
         let info: Partial<PackageManifest> = {};
         const src = readConfig(name);
         if (src) {
-            try { info = parseConfigLua(src); } catch { /* leave bare */ }
+            try { info = parseConfigLuaText(src); } catch { /* leave bare */ }
         }
-        return { name, installedAt: '', kind: 'package' as const, ...info };
+        // The name stays the one <mInstalledPackages> knows it by, whatever
+        // config.lua's `mpackage` says: that is the name desktop installed it
+        // under, and the one its folder and tagged nodes carry.
+        return { ...info, name, installedAt: '', kind: 'package' as const };
     });
+}
+
+/** Desktop's main command-line history file, beside the profile-data files. */
+export const DESKTOP_HISTORY_FILE = 'command_history_main';
+
+/** What a desktop profile's own files say about its connection — see
+ *  {@link readDesktopProfileFiles}. */
+export interface DesktopProfileFiles {
+    /** The `encoding` file, in the listed spelling. Undefined when there is no
+     *  file, or it names an encoding Mudlet Web cannot decode (then warned). */
+    serverEncoding?: string;
+    /** `ssl_tsl`, else the save's `mSslTsl` passed in. */
+    tls?: boolean;
+    login?: string;
+    password?: string;
+    /** `command_history_main`, newest first (see {@link parseCommandHistory}). */
+    commandHistory?: string[];
+    warnings: string[];
+}
+
+/**
+ * Read the files desktop keeps a profile's connection details in — the
+ * {@link CONSUMED_PROFILE_FILES}, serialised QStrings (see qtProfileData.ts),
+ * and the plain-text {@link DESKTOP_HISTORY_FILE}. `read` returns a file's
+ * bytes by its name at the profile root, or undefined when it is absent.
+ * Shared by the import and by a linked folder, which reads the same files in
+ * place. `saveTls` is the save's `<Host mSslTsl>`, the fallback for TLS.
+ */
+export function readDesktopProfileFiles(
+    read: (name: string) => Uint8Array | undefined,
+    saveTls?: boolean,
+): DesktopProfileFiles {
+    const text = (name: string) => {
+        const bytes = read(name);
+        return bytes === undefined ? undefined : decodeProfileData(bytes);
+    };
+    const warnings: string[] = [];
+    // Host's constructor reads `encoding` and hands it to cTelnet::setEncoding;
+    // the saves themselves don't carry it.
+    let serverEncoding: string | undefined;
+    const encodingName = text('encoding')?.trim();
+    if (encodingName) {
+        serverEncoding = canonicalServerEncoding(encodingName) ?? undefined;
+        if (!serverEncoding) warnings.push(`The server encoding "${encodingName}" is not one Mudlet Web can decode; the profile uses UTF-8.`);
+    }
+    // The connection dialog writes `ssl_tsl` the moment its checkbox changes and
+    // sets mSslTsl from it on connect, so it is newer than the save's attribute
+    // — when it holds a check state at all; anything else falls back to the save.
+    const tls = parseSslTsl(text('ssl_tsl')) ?? saveTls;
+    const login = text('login')?.trim() || undefined;
+    // Not trimmed: desktop sends the password exactly as the file holds it.
+    const password = text('password')?.replace(/\r?\n$/, '') || undefined;
+    const history = read(DESKTOP_HISTORY_FILE);
+    const commandHistory = history ? parseCommandHistory(strFromU8(history)) : undefined;
+    return {
+        ...(serverEncoding ? { serverEncoding } : {}),
+        ...(tls !== undefined ? { tls } : {}),
+        ...(login ? { login } : {}),
+        ...(password ? { password } : {}),
+        ...(commandHistory?.length ? { commandHistory } : {}),
+        warnings,
+    };
+}
+
+/** An `ssl_tsl` file's decoded text as on/off, or undefined when it holds no
+ *  check state (missing, empty, or not a number). */
+export function parseSslTsl(text: string | undefined): boolean | undefined {
+    const t = text?.trim();
+    return t && /^\d+$/.test(t) ? Number(t) === QT_CHECKED : undefined;
 }
 
 /** Build manifests from a profile-root files map (the import path). */
@@ -241,12 +345,14 @@ export function buildMudletProfileBundle(
     const currentXmls: string[] = [];
     const maps: string[] = [];
     const others: Record<string, Uint8Array> = {};
+    // Never into a profile any script can read; the password alone is read, for the vault
+    let passwordFile: Uint8Array | undefined;
     for (const relPath of rel.keys()) {
         const lower = relPath.toLowerCase();
         if (/^current\/[^/]+\.xml$/.test(lower)) currentXmls.push(relPath);
         else if (lower.startsWith('current/')) { /* non-xml current files: ignore */ }
         else if (lower.startsWith('map/')) maps.push(relPath);
-        else if (isCredential(lower)) { /* never into a profile any script can read */ }
+        else if (isCredential(lower)) { if (lower === 'password') passwordFile = rel.get(relPath); }
         else others[relPath] = rel.get(relPath)!;
     }
     if (!currentXmls.length) throw new Error('Not a Mudlet profile: no current/*.xml found');
@@ -260,6 +366,26 @@ export function buildMudletProfileBundle(
     const newestXmlText = strFromU8(rel.get(newestXml)!);
     const profile = parseMudletProfile(newestXmlText);
     const folderName = rootPrefix ? basename(rootPrefix.replace(/\/$/, '')) : '';
+    // Copied, not aliased: later stages push onto this list, and the parse
+    // result is also handed to the store as the profile's own automation.
+    const warnings = [...profile.automation.warnings];
+
+    // The connection details desktop keeps in files of their own beside the save.
+    const historyFile = Object.keys(others).find(k => k.toLowerCase() === DESKTOP_HISTORY_FILE);
+    const desktop = readDesktopProfileFiles(
+        name => (name === DESKTOP_HISTORY_FILE ? (historyFile ? others[historyFile] : undefined)
+            : name === 'password' ? passwordFile : others[name]),
+        profile.connection.tls,
+    );
+    // Taken before the consumed files go: a sidecar is weighed against their times
+    const fileMtimes = haveMtimes
+        ? Object.fromEntries(Object.keys(others).filter(k => haveMtimes[k] !== undefined).map(k => [k, haveMtimes[k]]))
+        : undefined;
+    for (const file of CONSUMED_PROFILE_FILES) delete others[file];
+    if (desktop.serverEncoding) profile.settings.serverEncoding = desktop.serverEncoding;
+    warnings.push(...desktop.warnings);
+    const { tls, login, password, commandHistory } = desktop;
+
     return {
         name: profile.connection.name || folderName || fallbackName,
         host: profile.connection.host,
@@ -270,12 +396,12 @@ export function buildMudletProfileBundle(
         modules: profile.modules,
         mapBytes: newestMap ? rel.get(newestMap) : undefined,
         files: others,
-        fileMtimes: haveMtimes
-            ? Object.fromEntries(Object.keys(others).filter(k => haveMtimes[k] !== undefined).map(k => [k, haveMtimes[k]]))
-            : undefined,
-        // Copied, not aliased: later stages push onto this list, and the parse
-        // result is also handed to the store as the profile's own automation.
-        warnings: [...profile.automation.warnings],
+        ...(fileMtimes ? { fileMtimes } : {}),
+        ...(tls !== undefined ? { tls } : {}),
+        ...(login ? { login } : {}),
+        ...(password ? { password } : {}),
+        ...(commandHistory?.length ? { commandHistory } : {}),
+        warnings,
     };
 }
 

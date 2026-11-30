@@ -18,7 +18,6 @@ import {
     TTYPE_SEND,
     type MnesVar,
 } from "../protocol";
-import { fromByteString } from "../protocol/byteString";
 import { CLIENT_NAME, CLIENT_VERSION, TERMINAL_TYPE } from "../../version";
 import type { MudClientEvents } from "../events";
 import { debugMspEnabled, debugTelnetEnabled } from "./telnetDebug";
@@ -32,7 +31,7 @@ const STATUS_IS = 0, STATUS_SEND = 1;
 /** Columns the timestamp gutter takes off the main console when it is shown —
  *  the length of Mudlet's `TBuffer::smTimeStampFormat` ("hh:mm:ss.zzz "). Desktop
  *  takes it off the NAWS width, so a game wraps to what is left beside it. */
-const TIMESTAMP_GUTTER_COLUMNS = 13;
+export const TIMESTAMP_GUTTER_COLUMNS = 13;
 
 /** Main console wrap column before the profile says otherwise — Mudlet's
  *  `Host::mWrapAt` default (and `PROFILE_DEFAULTS.outputWrapAt`). */
@@ -148,12 +147,13 @@ export interface TelnetNegotiatorFlags {
 
 export interface TelnetNegotiatorHooks {
     sendRaw(data: string): void;
-    /** GMCP came up — send the Core.Hello / Core.Supports.Set handshake.
-     *  `offered` is true when the server offered it (IAC WILL GMCP), which
-     *  Mudlet answers with the handshake every time, re-offers included — a
-     *  server that switched GMCP off and on again has forgotten our modules.
-     *  False for a server's IAC DO GMCP. */
-    onGmcpNegotiated(offered: boolean): void;
+    /** The server offered GMCP (IAC WILL GMCP) — send the Core.Hello /
+     *  Core.Supports.Set handshake. Mudlet answers every offer with it,
+     *  re-offers included — a server that switched GMCP off and on again has
+     *  forgotten our modules. Not called for a server's IAC DO GMCP: Mudlet
+     *  answers that with WILL alone and announces nothing until the server's
+     *  own WILL (mudlet-web#362). */
+    onGmcpNegotiated(): void;
     /** Current inbound encoding (IANA label) — drives the MTTS UTF-8 bit and
      *  the MNES/NEW-ENVIRON CHARSET variable. */
     getEncoding(): string;
@@ -203,6 +203,10 @@ export class TelnetNegotiator {
      *  telnet handshake, so the in-band signal is the reliable trigger. Reset on
      *  each connect(). */
     private mxpStarted = false;
+    /** cTelnet's `mMxpDetectionTail`: the last three bytes of the last read
+     *  scanned for a mode switch, so a switch the game's packets split is still
+     *  found once the rest arrives. A read that is not scanned clears it. */
+    private mxpDetectionTail = "";
     /** Rolling window of the last {@link KAVIR_NEGOTIATION_ORDER}`.length`
      *  options the server sent us a WILL/DO for, oldest first — Mudlet's
      *  `mNegotiationOrder`. Compared against the KaVir fingerprint after each
@@ -272,6 +276,7 @@ export class TelnetNegotiator {
         this.carry = "";
         this.ttypeStep = 0;
         this.mxpStarted = false;
+        this.mxpDetectionTail = "";
         this.nawsNegotiated = false;
         this.lastNaws = null;
         this.mspNegotiated = false;
@@ -300,6 +305,12 @@ export class TelnetNegotiator {
         return this.enabledProtocols.has(OPT_GMCP);
     }
 
+    /** Whether ATCP (option 200) is live — Mudlet's `isATCPEnabled()`, the
+     *  gate `sendATCP` refuses without, as `sendGMCP` does for GMCP. */
+    isAtcpEnabled(): boolean {
+        return this.enabledProtocols.has(OPT_ATCP_NUM);
+    }
+
     /** Whether CHARSET (option 42) is live — Mudlet's `enableCHARSET`. A
      *  REQUEST subnegotiation is read only while it is, so a server that has
      *  withdrawn the option cannot go on changing the encoding. */
@@ -314,6 +325,18 @@ export class TelnetNegotiator {
      *  a caller is told about the option rather than about the connection. */
     isChannel102Enabled(): boolean {
         return this.enabledProtocols.has(OPT_TELNET_102_NUM);
+    }
+
+    /** Whether we have agreed to the server's side of `opt` (sent it DO) and
+     *  not since turned it off — Mudlet's `hisOptionState`. */
+    isServerOptionOn(opt: number): boolean {
+        return this.hisOn.has(opt);
+    }
+
+    /** Clear `opt` from `hisOn` without answering anything — for an option
+     *  that lapses on its own, as compression does when its stream ends. */
+    forgetServerOption(opt: number): void {
+        this.hisOn.delete(opt);
     }
 
     /** Drop the negotiated-MSP latch without resetting the rest of the
@@ -446,8 +469,18 @@ export class TelnetNegotiator {
             i += 2;
         }
 
-        if (this.flags.mxpEnabled && this.flags.mxpInBandDetectionEnabled
-            && !this.mxpStarted && MXP_LINE_MODE_RE.test(buf)) {
+        if (!(this.flags.mxpEnabled && this.flags.mxpInBandDetectionEnabled && !this.mxpStarted)) {
+            // As in cTelnet::gotRest: the next scanned read must not be joined
+            // to one from before this one.
+            this.mxpDetectionTail = "";
+            return;
+        }
+        // ESC[#z is four bytes, so three carried over from the last read are
+        // enough to complete one (cTelnet::trackMXPElementDetection).
+        const found = MXP_LINE_MODE_RE.test(buf)
+            || (this.mxpDetectionTail !== "" && MXP_LINE_MODE_RE.test(this.mxpDetectionTail + buf.slice(0, 3)));
+        this.mxpDetectionTail = (this.mxpDetectionTail + buf).slice(-3);
+        if (found) {
             // No telnet handshake, but the server is emitting MXP line-mode
             // sequences (ESC[<n>z) — it's speaking MXP. Turn parsing on now,
             // before this frame's text is rendered, so the very lines carrying
@@ -456,6 +489,24 @@ export class TelnetNegotiator {
             // handshake replies because the server's inbound MXP channel isn't
             // confirmed.
             this.startMxp(false);
+        }
+    }
+
+    /**
+     * Run `post` — the showing of a read this negotiator has just scanned —
+     * without letting what it feeds in meanwhile disturb the read's detection
+     * tail. An escape this read leaves unfinished is joined to the NEXT read,
+     * not to what a trigger `feedTelnet()`s while this one is shown, so that
+     * must neither be joined to this read's tail nor replace it (cTelnet's
+     * postKeepingDetectionTail).
+     */
+    keepingMxpDetectionTail(post: () => void): void {
+        const tail = this.mxpDetectionTail;
+        this.mxpDetectionTail = "";
+        try {
+            post();
+        } finally {
+            this.mxpDetectionTail = tail;
         }
     }
 
@@ -655,8 +706,13 @@ export class TelnetNegotiator {
                 // and silence left the server unable to identify us (#188).
                 // The server offering its own terminal type (WILL) is taken up
                 // by the generic answer, as in Mudlet.
-                if (cmd === DO) this.sendOption(WILL, opt);
-                else this.respondToOtherOption(cmd, opt);
+                // Only while it is off: a repeated DO TTYPE goes unanswered,
+                // as desktop's `!myOptionState` guard leaves it (#379).
+                if (cmd === DO) {
+                    if (!this.myOn.has(opt)) this.sendOption(WILL, opt);
+                } else {
+                    this.respondToOtherOption(cmd, opt);
+                }
                 return;
             case OPT_NAWS: {
                 // The refusal here is announced whether or not NAWS was on —
@@ -669,23 +725,27 @@ export class TelnetNegotiator {
                     this.respondToOtherOption(cmd, opt);
                     return;
                 }
-                if (!f.nawsEnabled) {
-                    this.sendOption(WONT, opt);
-                    this.enabledProtocols.delete(OPT_NAWS);
-                    this.eventBus.emit('protocol.disabled', 'NAWS');
-                    return;
-                }
                 // The server asked for NAWS → start reporting window size.
                 // Mudlet never offers it unprompted: it waits for this DO, then
-                // answers WILL (unless already on), pushes the current
-                // dimensions, and re-sends them on every resize.
-                if (!this.myOn.has(OPT_NAWS)) {
+                // answers WILL, pushes the current dimensions, and re-sends them
+                // on every resize. A DO for NAWS we already have on is not
+                // answered at all — not even with WONT when the profile has
+                // since switched NAWS off (mudlet-web#379): desktop only
+                // answers an option that is currently off.
+                const firstAccept = !this.myOn.has(OPT_NAWS);
+                if (firstAccept) {
+                    if (!f.nawsEnabled) {
+                        this.sendOption(WONT, opt);
+                        this.nawsNegotiated = false;
+                        this.enabledProtocols.delete(OPT_NAWS);
+                        this.eventBus.emit('protocol.disabled', 'NAWS');
+                        return;
+                    }
                     this.sendOption(WILL, OPT_NAWS);
+                    this.nawsNegotiated = true;
+                    this.enabledProtocols.add(OPT_NAWS);
+                    this.eventBus.emit('protocol.enabled', 'NAWS');
                 }
-                const firstAccept = !this.nawsNegotiated;
-                this.nawsNegotiated = true;
-                this.enabledProtocols.add(OPT_NAWS);
-                this.eventBus.emit('protocol.enabled', 'NAWS');
                 // The game asked for the size now: forget what was last sent
                 // so it is answered even if unchanged (Mudlet zeroes mNaws_x/y).
                 this.lastNaws = null;
@@ -804,9 +864,10 @@ export class TelnetNegotiator {
                 this.enableProtocol(cmd, opt, cmd === WILL ? () => this.sendAtcpHello() : undefined);
                 return;
             case OPT_GMCP:
-                // Symmetric: server offers (WILL) or requests (DO) GMCP; either
-                // way we agree and announce ourselves via the Core.Hello
-                // handshake (see onGmcpNegotiated). The handshake goes out
+                // Server offers (WILL) or requests (DO) GMCP; either way we
+                // agree, but only an offer is answered with the Core.Hello
+                // handshake (see onGmcpNegotiated) — Mudlet's ctelnet.cpp sends
+                // nothing on DO until the server's WILL arrives. The handshake goes out
                 // *before* sysProtocolEnabled is raised, as in Mudlet's
                 // ctelnet.cpp: Core.Supports.Set replaces the server's whole
                 // module list, so a `Core.Supports.Add` a script sends from its
@@ -815,7 +876,7 @@ export class TelnetNegotiator {
                     this.refuseProtocol(cmd, opt);
                     return;
                 }
-                this.enableProtocol(cmd, opt, () => this.hooks.onGmcpNegotiated(cmd === WILL));
+                this.enableProtocol(cmd, opt, cmd === WILL ? () => this.hooks.onGmcpNegotiated() : undefined);
                 this.eventBus.emit('gmcp.negotiated');
                 return;
         }
@@ -850,10 +911,11 @@ export class TelnetNegotiator {
         this.eventBus.emit('protocol.disabled', PROTOCOL_NAMES.get(opt) ?? String(opt));
     }
 
-    /** Mudlet's ATCP hello, sent after `IAC DO ATCP`: the client's name and
-     *  version, then the modules it asks for. Mudlet's list less `composer`,
-     *  since there is no ATCP composer here to answer `Client.Compose`. */
-    private sendAtcpHello(): void {
+    /** Mudlet's ATCP hello, sent after `IAC DO ATCP` and again in answer to
+     *  the server's `Auth.Request`: the client's name and version, then the
+     *  modules it asks for. Mudlet's list less `composer`, since there is no
+     *  ATCP composer here to answer `Client.Compose`. */
+    sendAtcpHello(): void {
         const hello = `hello ${CLIENT_NAME} ${CLIENT_VERSION}\nchar_vitals 1\nroom_brief 1\nroom_exits 1\nmap_display 1\n`;
         this.hooks.sendRaw(GMCP_IAC + GMCP_SB + String.fromCharCode(OPT_ATCP_NUM) + toByteString(hello) + GMCP_IAC + GMCP_SE);
     }
@@ -874,16 +936,20 @@ export class TelnetNegotiator {
      *  options included — except GA and EOR, which end nearly every prompt,
      *  and the subnegotiations of the options in `SB_CONSUMED`.
      *  `type` is the command byte itself (251 WILL, 250 SB, …), `option` the
-     *  byte after it (0 for a two-byte command), and `message` the SB body
-     *  between the option byte and IAC SE, or for anything shorter than a
-     *  six-byte subnegotiation the whole command. Decoded as UTF-8, as Mudlet's
-     *  QString conversion does. */
+     *  byte after it (0 for a two-byte command). `message` is a byte-string:
+     *  desktop hands it to Lua as ARGUMENT_TYPE_BYTES, byte for byte and not
+     *  decoded, since an option it has no handler for can carry any binary
+     *  data. A subnegotiation's is its payload alone — without the
+     *  `IAC SB <option>` and `IAC SE` framing, a doubled IAC unescaped, and
+     *  empty for an empty one — and any other command's is the whole command. */
     private emitTelnetEvent(raw: string): void {
         const type = raw.charCodeAt(1);
         if (type === GA || type === EOR) return;
         const option = raw.length > 2 ? raw.charCodeAt(2) : 0;
-        const body = raw.length >= 6 ? raw.slice(3, -2) : raw;
-        this.eventBus.emit('telnet.event', type, option, fromByteString(body).text);
+        const message = type === SB
+            ? (raw.length >= 5 ? raw.slice(3, -2).replace(/\xff\xff/g, '\xff') : '')
+            : raw;
+        this.eventBus.emit('telnet.event', type, option, message);
     }
 
     /** Reply to a TERMINAL-TYPE / MTTS subnegotiation. `subneg` is the SB body
@@ -984,21 +1050,15 @@ export class TelnetNegotiator {
         }, extended);
     }
 
-    /** Latch MXP on for this session and notify listeners. Only the first call
-     *  emits `mxp.negotiated`, and a later subnegotiation; other later calls
-     *  (repeat WILL/DO, in-band detection on subsequent frames) are no-ops. `viaTelnet` distinguishes a
-     *  real option-91 handshake from in-band-only detection (see the event doc),
-     *  and `viaSubnegotiation` the bare `IAC SB MXP IAC SE` that starts the
-     *  processor locked until the server sends a mode of its own. */
+    /** Latch MXP on for this session and notify listeners: on every switch-on
+     *  from the game, and on the first in-band detection. `viaTelnet`
+     *  distinguishes a real option-91 switch-on from in-band-only detection (see
+     *  the event doc), and `viaSubnegotiation` a bare `IAC SB MXP IAC SE`. */
     private startMxp(viaTelnet: boolean, viaSubnegotiation = false): void {
-        if (this.mxpStarted) {
-            // Every `IAC SB MXP IAC SE` puts the processor back in locked mode,
-            // not just one that comes first: the usual order is WILL, then SB,
-            // and it is the SB that says nothing is markup until the game
-            // switches modes (cTelnet sets MXP_MODE_CODE_LOCK_LOCKED on each).
-            if (viaSubnegotiation) this.eventBus.emit('mxp.negotiated', viaTelnet, true);
-            return;
-        }
+        // Every switch-on from the game is reported, not just the first:
+        // cTelnet::switchMxpOn runs for each WILL, DO and bare subnegotiation,
+        // and decides there whether the game is starting MXP afresh.
+        if (this.mxpStarted && !viaTelnet) return;
         this.mxpStarted = true;
         this.eventBus.emit('mxp.negotiated', viaTelnet, viaSubnegotiation);
     }
@@ -1023,6 +1083,10 @@ export class TelnetNegotiator {
         if (rows <= 0) return; // Mudlet sends nothing while the console has no height
         if (this.lastNaws && this.lastNaws.width === width && this.lastNaws.height === rows) return;
         this.lastNaws = { width, height: rows };
+        // Desktop's `sendNAWS` reads `enableNAWS` on every call, so switching
+        // it off mid-session stops the reports at once (mudlet-web#379). The
+        // size is still recorded as sent, as `sendCurrentNAWS` records it.
+        if (!this.flags.nawsEnabled) return;
         if (debugTelnetEnabled()) {
             const fallback = this.windowSize ? '' : ' (fallback — no size measured yet)';
             // eslint-disable-next-line no-console

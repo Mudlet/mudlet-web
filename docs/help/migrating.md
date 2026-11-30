@@ -92,29 +92,41 @@ Two things to know:
   which ones persist.
 - Installed packages, registered under the names Mudlet knew them by, so
   `getPackages()` and package managers like `mpkg` behave.
-- Your map — the newest file in `map/`. It is read into Mudlet Web's own map
+- Your map — the newest file in `map/`, by modification time, as desktop
+  picks it (a `.zip` keeps those times too). It is read into Mudlet Web's own map
   store rather than the profile's filesystem, so there is no `map/` folder under
   `getMudletHomeDir()` afterwards.
 - Profile settings: command separator, wrap width, borders, foreground /
   background / command / input colours, the full 16-colour ANSI palette, display
-  font family and size, and the protocol toggles.
+  font family and size, the protocol toggles, and the server data encoding.
+- Preferences: whether sent commands are echoed, how blank lines show, the
+  "fix unnecessary linebreaks" and "force line feed after prompt" fixes, "force
+  GA/EOR off", Unix line endings for commands, how many commands of history to
+  keep, the compact input line, F3 search, the caret-switching shortcut, and
+  control-character display.
 - Connection settings: the game's address and port, secure connection (TLS) and
-  its certificate exceptions, your character name, the profile description, and
-  the *auto-open* and *auto-reconnect* checkboxes.
+  its certificate exceptions, your character name (sent on its own after
+  connecting, as desktop does), the profile description, and the *auto-open*
+  and *auto-reconnect* checkboxes.
+- Your command-line history, so the Up arrow recalls what you typed on desktop.
 - Modules, which stay modules — with their priority and sync setting. A module
   installed from an `.mpackage` keeps its images and other files.
 - Every other file in the profile folder, into the profile's own filesystem — so
   `io.open`, `lfs`, images, sounds and fonts keep working at the same paths.
-  `current/` and `map/` are handled as above, and saved passwords are left
-  out (see below).
+  `current/` and `map/` are handled as above. The small files desktop keeps
+  `login`, `ssl_tsl` and `encoding` in are read into the profile's settings
+  instead, and saved passwords are left out (see below).
 
 ## What doesn't
 
-- **Passwords.** Desktop Mudlet usually keeps them in your operating system's
-  keychain. When it can't, it keeps them inside the profile folder — and those
-  files are deliberately left behind, by desktop's export and by the import
-  alike, rather than copied anywhere a script could read them. Enter your
-  password again on first connect.
+- **Passwords kept in your keychain.** Desktop Mudlet normally keeps passwords
+  in your operating system's keychain, not in the profile, so there is nothing
+  to copy — enter it again on first connect. A password desktop kept in the
+  profile folder instead *is* imported, into Mudlet Web's encrypted saved
+  logins (you're asked to set them up or unlock them if need be), never as a
+  plain file. The profile's other sign-in files — the IRC password, and the
+  password store with its key — are left behind, rather than copied anywhere a
+  script could read them.
 - **The link between a module and its file.** Mudlet syncs a module to a file
   elsewhere on your disk; a browser can't keep that link alive, so the module's
   file is copied into the new profile and syncs there instead. If a module's file

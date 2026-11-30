@@ -7,7 +7,6 @@ import {
     formatSaveStamp,
     sanitizeFolderName,
     CONNECTION_SIDECAR_PATH,
-    encodeProfileDataItem,
     type ProfileExportSource,
 } from '../../src/import/mudletProfileExport';
 import {
@@ -16,7 +15,8 @@ import {
     buildMudletProfileBundle,
     resolveModulesFromTree,
 } from '../../src/import/mudletProfileImport';
-import { bundleToConnectionData, bundleToConnectionRecord, decodeProfileDataItem } from '../../src/import/applyMudletProfile';
+import { bundleToConnectionData, bundleToConnectionRecord } from '../../src/import/applyMudletProfile';
+import { decodeProfileData, encodeProfileData } from '../../src/import/qtProfileData';
 import { parseInstalledModules, parseInstalledPackages } from '../../src/import/mudletHost';
 import { serializeMudletXml } from '../../src/import/mudletXmlExport';
 import type { PersistedProfileData } from '../../src/storage/profileVfsData';
@@ -266,7 +266,7 @@ describe('export → import round-trip', () => {
 // write the same files; a re-import has to keep what was changed there
 describe('a profile changed on desktop or Android after export', () => {
     const edit = (folder: Record<string, Uint8Array>, items: Record<string, string>) => {
-        for (const [name, text] of Object.entries(items)) folder[name] = encodeProfileDataItem(text);
+        for (const [name, text] of Object.entries(items)) folder[name] = encodeProfileData(text);
         return bundleToConnectionRecord(buildMudletProfileBundle(folder));
     };
 
@@ -292,9 +292,9 @@ describe('a profile changed on desktop or Android after export', () => {
     // <Host> sit in the VFS; the export has to write over every one of them
     it('keeps a setting the user cleared after importing from desktop', () => {
         const stale = {
-            login: encodeProfileDataItem('Héro'), description: encodeProfileDataItem('My main'),
-            autologin: encodeProfileDataItem('2'), autoreconnect: encodeProfileDataItem('2'), ssl_tsl: encodeProfileDataItem('2'),
-            url: encodeProfileDataItem('old.example.com'), port: encodeProfileDataItem('23'),
+            login: encodeProfileData('Héro'), description: encodeProfileData('My main'),
+            autologin: encodeProfileData('2'), autoreconnect: encodeProfileData('2'), ssl_tsl: encodeProfileData('2'),
+            url: encodeProfileData('old.example.com'), port: encodeProfileData('23'),
         };
         const folder = buildProfileFolder(source({
             connection: { id: 'c1', name: 'Achaea', mode: 'mud', host: 'achaea.com', port: 23 },
@@ -317,11 +317,11 @@ describe('a profile changed on desktop or Android after export', () => {
             const entries: Record<string, [Uint8Array, { mtime: Date }]> = {};
             const put = (name: string, bytes: Uint8Array, mtime = exportedAt) => { entries[`Achaea/${name}`] = [bytes, { mtime }]; };
             for (const [name, text] of Object.entries({ url: 'old.example.com', port: '23', autologin: '2', autoreconnect: '2' })) {
-                put(name, encodeProfileDataItem(text));
+                put(name, encodeProfileData(text));
             }
             put('current/2026-06-01#12-00-00.xml', strToU8('<MudletPackage><HostPackage><Host><name>Achaea</name><url>new.example.com</url><port>4000</port></Host></HostPackage></MudletPackage>'));
             put(CONNECTION_SIDECAR_PATH, strToU8(JSON.stringify(sidecar)));
-            for (const [name, [text, mtime]] of Object.entries(edited)) put(name, encodeProfileDataItem(text), mtime);
+            for (const [name, [text, mtime]] of Object.entries(edited)) put(name, encodeProfileData(text), mtime);
             return bundleToConnectionRecord(extractMudletProfileZipAll(zipSync(entries))[0]);
         };
 
@@ -339,13 +339,25 @@ describe('a profile changed on desktop or Android after export', () => {
             expect(earlierZip({ mode: 'mud', host: 'new.example.com', port: 4000 }, { url: ['phone.example.com', later], port: ['5555', later] }))
                 .toMatchObject({ mode: 'mud', host: 'phone.example.com', port: 5555 });
         });
+
+        // `login` and `ssl_tsl` are read into the profile rather than kept as files
+        it('weighs the character name and TLS against the sidecar by time too', () => {
+            const sidecar = { mode: 'mud', host: 'new.example.com', port: 4000, charLoginAccount: 'Hero', tls: true };
+            const copied = earlierZip(sidecar, { login: ['Desk', exportedAt], ssl_tsl: ['0', exportedAt] });
+            expect(copied).toMatchObject({ charLoginAccount: 'Hero', tls: true });
+            const later = new Date(2026, 5, 2, 9, 0, 0);
+            const changed = earlierZip(sidecar, { login: ['Phone', later], ssl_tsl: ['0', later] });
+            expect(changed.charLoginAccount).toBe('Phone');
+            expect(changed.tls).toBeUndefined();
+            expect(earlierZip(sidecar, { login: ['', later] }).charLoginAccount).toBeUndefined();
+        });
     });
 });
 
 describe('for desktop Mudlet', () => {
     const host = (folder: Record<string, Uint8Array>) =>
         new DOMParser().parseFromString(strFromU8(folder[`current/${STAMP}.xml`]), 'text/xml').getElementsByTagName('Host')[0];
-    const item = (folder: Record<string, Uint8Array>, name: string) => decodeProfileDataItem(folder[name]);
+    const item = (folder: Record<string, Uint8Array>, name: string) => decodeProfileData(folder[name]);
 
     it('writes the connection files desktop\'s Connect dialog reads', () => {
         const folder = buildProfileFolder(source({

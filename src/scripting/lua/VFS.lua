@@ -11,6 +11,7 @@ do
     local _profile_dir = __vfs_profile_dir__
     local _os_remove   = __vfs_os_remove__
     local _os_rename   = __vfs_os_rename__
+    local _os_tmpname  = __vfs_os_tmpname__
     local _chdir       = __vfs_lfs_chdir__
     local _currentdir  = __vfs_lfs_currentdir__
     local _mkdir       = __vfs_lfs_mkdir__
@@ -30,6 +31,7 @@ do
     __vfs_profile_dir__    = nil
     __vfs_os_remove__      = nil
     __vfs_os_rename__      = nil
+    __vfs_os_tmpname__     = nil
     __vfs_lfs_chdir__      = nil
     __vfs_lfs_currentdir__ = nil
     __vfs_lfs_mkdir__      = nil
@@ -82,8 +84,11 @@ do
 
     -- ── File handles ─────────────────────────────────────────────────────────
     -- Lua 5.1's liolib, over the VFS. A handle is userdata, as it is on
-    -- desktop (type(io.stdout) == "userdata"), sharing one metatable whose
-    -- __index holds the methods; what each one refers to lives in `files`.
+    -- desktop (type(io.stdout) == "userdata"), sharing one metatable shaped
+    -- like liolib's createmeta: the methods, __gc and __tostring live in the
+    -- metatable itself and __index is the metatable, so a script extending
+    -- every handle with `getmetatable(io.stdout).writeln = ...` works as it
+    -- does there. What each handle refers to lives in `files`.
     --   kind 'vfs'    — a VFS file (or io.tmpfile()'s unnamed one), by JS id
     --   kind 'stdin'  — always at end of file
     --   kind 'stdout' / 'stderr' — the process streams desktop writes to; here
@@ -95,8 +100,8 @@ do
     local files = setmetatable({}, { __mode = 'k' })
     local proto = newproxy(true)
     local fmeta = getmetatable(proto)
-    local methods = {}
-    fmeta.__index = methods
+    local methods = fmeta
+    fmeta.__index = fmeta
     fmeta.__tostring = function(f)
         local st = files[f]
         if st == nil or st.closed then return 'file (closed)' end
@@ -205,6 +210,17 @@ do
         st.closed = true
         if e then return nil, e end
         return true
+    end
+
+    -- io_gc: a handle collected while still open is closed, so what was
+    -- written to it reaches the file; the standard files are left alone.
+    -- Protected, because a finalizer has no caller to raise to — it can run
+    -- from any allocation, or from lua_close once the VFS is gone.
+    fmeta.__gc = function(f)
+        local st = files[f]
+        if st ~= nil and not st.closed and st.kind == 'vfs' then
+            pcall(closeFile, st)
+        end
     end
 
     function methods.read(f, ...)
@@ -440,9 +456,14 @@ do
         return name
     end
     dmethods.next = dirIter
-    dmethods.close = function(d)
+    dmethods.close = function(...)
+        local d = ...
         local st = dirs[d]
-        if st then st.closed = true end
+        if st == nil then
+            argError(1, 'close', "directory metatable expected, got "
+                .. (select('#', ...) == 0 and 'no value' or type(d)))
+        end
+        st.closed = true
     end
 
     -- lock_dir's lock: userdata with free().
@@ -701,6 +722,14 @@ do
         return true
     end
 
+    -- The name of a new, empty file in /tmp, as Lua 5.1's mkstemp-backed
+    -- tmpname gives it on desktop; raises as that one does when it can't.
+    os.tmpname = function()
+        local name = _os_tmpname()
+        if not name then error("unable to generate a unique filename", 0) end
+        return name
+    end
+
     -- ── zip ──────────────────────────────────────────────────────────────────
     -- Mudlet preloads brimworks' lua-zip as `zip`, a required rock on every
     -- platform, so bundled code indexes it without a guard — LuaGlobal's
@@ -717,7 +746,10 @@ do
         local _znames = __zip_names__
         local _zread  = __zip_read__
         local _zclose = __zip_close__
+        local _zsizes = __zip_sizes__
+        local _zerror = __zip_error__
         __zip_open__, __zip_names__, __zip_read__, __zip_close__ = nil, nil, nil, nil
+        __zip_sizes__, __zip_error__ = nil, nil
 
         -- An entry is read whole and handed out in slices: the archive is
         -- already in memory, so a chunked read is a substring, and callers that
@@ -750,13 +782,46 @@ do
                 if id == nil then
                     return nil, "could not open zip archive '" .. tostring(path) .. "'"
                 end
-                local names = _znames(id)
+                -- 0-indexed as they cross from JS.
+                local names, sizes = _znames(id), _zsizes(id)
+                local count = 0
+                while names[count] ~= nil do count = count + 1 end
+                local function indexOf(which)
+                    if type(which) == "number" then
+                        return (which >= 1 and which <= count) and math.floor(which) or nil
+                    end
+                    for i = 0, count - 1 do
+                        if names[i] == tostring(which) then return i + 1 end
+                    end
+                    return nil
+                end
                 local archive
+                -- Both libraries' surface: Mudlet loads brimworks' lua-zip, which
+                -- walks entries with get_num_files()/stat(i) and opens one by
+                -- index or name, and falls back to Kepler's luazip, whose files()
+                -- gives filename and uncompressed_size. unzip() takes either.
                 archive = {
-                    open = function(self, name)
-                        local content = _zread(id, tostring(name))
+                    get_num_files = function(self) return count end,
+                    stat = function(self, which)
+                        local i = indexOf(which)
+                        if not i then return nil, "Invalid argument" end
+                        return { name = names[i - 1], size = sizes[i - 1], index = i }
+                    end,
+                    open = function(self, which)
+                        local i = indexOf(which)
+                        if not i then
+                            return nil, "no entry named '" .. tostring(which) .. "' in the archive"
+                        end
+                        local content = _zread(id, i)
+                        -- libzip only finds a bad entry (a CRC that does not match,
+                        -- data that will not inflate) while reading it, so lua-zip
+                        -- opens it and reports the error from read().
                         if content == nil then
-                            return nil, "no entry named '" .. tostring(name) .. "' in the archive"
+                            local reason = _zerror()
+                            return {
+                                read = function() return nil, reason end,
+                                close = function() return true end,
+                            }
                         end
                         return _make_entry(_unarmor(content))
                     end,
@@ -764,14 +829,12 @@ do
                         _zclose(id)
                         return true
                     end,
-                    -- The names, 0-indexed as they cross from JS.
                     files = function(self)
                         local i = 0
                         return function()
-                            local name = names[i]
+                            if i >= count then return nil end
                             i = i + 1
-                            if name == nil then return nil end
-                            return { filename = name }
+                            return { filename = names[i - 1], uncompressed_size = sizes[i - 1] }
                         end
                     end,
                 }

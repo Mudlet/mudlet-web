@@ -12,7 +12,6 @@ export { MudletWebApp } from "./MudletWebApp";
 export {
     getBrand,
     isBrandedMode,
-    isPackageRemovable,
     getThemeChoices,
     isLightTheme,
     DEFAULT_BRAND,
@@ -39,6 +38,7 @@ export type {
 export type {
     ToolbarButtonItem, ToolbarCustomItem, ToolbarItem, ToolbarSplitItem,
 } from "./ui/menu/toolbarModel";
+export { isPackageRemovable } from "./import/defaultPackages";
 export { BrandLoginScreen } from "./ui/BrandLoginScreen";
 export { useBrandLogin, type UseBrandLoginResult } from "./ui/useBrandLogin";
 export { BrandLoginFields, type BrandLoginFieldsProps } from "./ui/BrandLoginFields";
@@ -101,7 +101,6 @@ export type { OutputRendererControls } from "./ui/output/OutputRenderer";
 // Client (lower-level API)
 export { MudClient } from "./mud/connection/MudClient";
 export type { MudClientOptions } from "./mud/connection/MudClient";
-export { PingTracker } from "./mud/connection/PingTracker";
 export { createPassthroughProcessor } from "./mud/triggers/ChunkProcessor";
 export type { ChunkProcessor } from "./mud/triggers/ChunkProcessor";
 export { TriggerEngine } from "./mud/triggers/TriggerEngine";

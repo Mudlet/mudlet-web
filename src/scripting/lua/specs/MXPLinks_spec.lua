@@ -155,11 +155,13 @@ describe("Tests the Lua an MXP link runs", function()
       end)
 
       it("opens an A href as it was given", function()
-        assertRunsOnly(actionsAfter(("<A %s>go</A>"):format(attribute("href", payload))), "openUrl", payload)
+        local href = "https://example/" .. payload
+        assertRunsOnly(actionsAfter(("<A %s>go</A>"):format(attribute("href", href))), "openUrl", href)
       end)
 
       it("opens the text a bare A wraps as it was given", function()
-        assertRunsOnly(actionsAfter(("<A>%s</A>"):format(payload)), "openUrl", payload)
+        local href = "https://example/" .. payload
+        assertRunsOnly(actionsAfter(("<A>%s</A>"):format(href)), "openUrl", href)
       end)
     end)
   end
@@ -170,6 +172,68 @@ describe("Tests the Lua an MXP link runs", function()
       {"send", "look"},
       {"send", "say hi there"},
     })
+  end)
+
+  -- colour codes cut the text a SEND wraps into pieces, and it keeps them all
+  it("sends all the text a bare SEND wraps when colour codes break it up", function()
+    assertRunsOnly(actionsAfter("<SEND>north \27[31mgate\27[0m road</SEND>"), "send", "north gate road")
+  end)
+
+  -- an & that starts no entity is put back as text the MXP parser skips, and
+  -- none of it may reach the SEND as text after the parser skipped it
+  it("hands a SEND the text after an unknown entity only once", function()
+    for data, allowed in pairs({
+      ["<SEND>salt & pepper</SEND>"] = {"salt pepper", "salt & pepper"},
+      ["<SEND>MXPLIT &bogus;tail</SEND>"] = {"MXPLIT tail", "MXPLIT &bogus;tail"},
+    }) do
+      local actions = actionsAfter(data)
+      assert.is_table(actions, data)
+      local sent = run(actions[1])[1][2][1]
+      assert.is_true(sent == allowed[1] or sent == allowed[2], ("%s sent %q"):format(data, sent))
+    end
+  end)
+
+  -- the address is the game's choice; only web and mail schemes open, as others can launch local programs
+  describe("Tests which addresses an A opens", function()
+    for _, href in ipairs({"http://example.com/", "https://example.com/", "ftp://files.example.com/", "mailto:admin@example.com", "HTTPS://example.com/"}) do
+      it(("opens %s"):format(href), function()
+        assertRunsOnly(actionsAfter(("<A href=\"%s\">go</A>"):format(href)), "openUrl", href)
+      end)
+    end
+
+    for _, href in ipairs({"file:///etc/hosts", "steam://run/1", "javascript:alert(1)", "www.example.com"}) do
+      it(("does not open %s"):format(href), function()
+        local actions = actionsAfter(("<A href=\"%s\">go</A>"):format(href))
+        assert.is_table(actions)
+        assert.are.same({}, run(actions[1]))
+      end)
+
+      it(("does not open %s from the text a bare A wraps"):format(href), function()
+        local actions = actionsAfter(("<A>%s</A>"):format(href))
+        assert.is_table(actions)
+        assert.are.same({}, run(actions[1]))
+      end)
+    end
+
+    -- a mail address can name local files for the mail client to attach, so only the recipient, subject and body go through
+    for href, opened in pairs({
+      ["mailto:x@example.invalid?attachment=/etc/hostname"] = "mailto:x@example.invalid",
+      ["mailto:x@example.invalid?subject=Hi&attach=/etc/hostname&body=Text"] = "mailto:x@example.invalid?subject=Hi&body=Text",
+      ["MAILTO:x@example.invalid?%61ttachment=/etc/hostname&SUBJECT=Hi"] = "mailto:x@example.invalid?SUBJECT=Hi",
+      ["mailto:x@example.invalid?subject=a%26attachment%3D/etc/hostname"] = "mailto:x@example.invalid?subject=a%26attachment%3D/etc/hostname",
+      ["mailto:x@example.invalid#?attachment=/etc/hostname"] = "mailto:x@example.invalid",
+    }) do
+      it(("opens %s as %s"):format(href, opened), function()
+        assertRunsOnly(actionsAfter(("<A href=\"%s\">go</A>"):format(href)), "openUrl", opened)
+      end)
+
+      -- in the text a bare A wraps, an & starts an MXP entity rather than a new field
+      if not href:find("&", 1, true) then
+        it(("opens %s as %s from the text a bare A wraps"):format(href, opened), function()
+          assertRunsOnly(actionsAfter(("<A>%s</A>"):format(href)), "openUrl", opened)
+        end)
+      end
+    end
   end)
 
   -- a bare <A> takes its address from the text it wraps; none of that text may

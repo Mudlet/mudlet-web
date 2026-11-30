@@ -1,4 +1,5 @@
 import { cursorForwardCount, scanEscape } from "../text/ansiEscapes";
+import { workerClock } from "../timers/workerClock";
 import {
     SERVER_WRAP_FLUSH_DELAY_MS,
     SERVER_WRAP_MAX_JOINED_LENGTH,
@@ -151,6 +152,18 @@ export class LineAssembler {
         return stripLeadingPromptNewline(block);
     }
 
+    /**
+     * The fix-up above for text posted ahead of an encoding change in a read
+     * (cTelnet::postHeldDataBeforeEncodingChange): it may open a prompt whose
+     * GA the posting hides it from, so once GA-driven its leading newline is
+     * dropped there instead. Null when the fix does not apply — then the GA
+     * still judges the rest of the block.
+     */
+    stripPostedPromptStart(text: string): string | null {
+        if (!this.fixUnnecessaryLinebreaks || !this._gaDriver) return null;
+        return stripLeadingPromptNewline(text);
+    }
+
     /** Mudlet `setConfig("undoServerWrap", …)`. Turning it off commits anything
      *  held on the spot rather than stranding it until the next line. */
     setUndoServerWrap(enabled: boolean): void {
@@ -162,6 +175,13 @@ export class LineAssembler {
      *  the held one was already judged against the previous column. */
     setUndoServerWrapWidth(width: number): void {
         this.undoServerWrapWidth = width;
+    }
+
+    /** Nothing held back: no partial tail and no line waiting on a wrap
+     *  continuation, so no timer of ours has anything to fire on. MudClient
+     *  only pauses between slices of a large read at such a point. */
+    get idle(): boolean {
+        return this.pendingLineTail.length === 0 && this.serverWrapPending === null;
     }
 
     /** Drop all held state (call on connect and after close). */
@@ -184,7 +204,7 @@ export class LineAssembler {
         if (decoded.length > 0) {
             this.clearTailTimer();
             const combined = this.pendingLineTail + decoded;
-            const lastNl = combined.lastIndexOf('\n');
+            const lastNl = lastLineEnd(combined);
             if (lastNl === -1) {
                 this.pendingLineTail = combined;
             } else {
@@ -276,15 +296,26 @@ export class LineAssembler {
      */
     private emitServerLines(ready: string, ts: number): void {
         if (!this.undoServerWrap) {
-            this.callbacks.onChunk(ready, ts);
+            this.callbacks.onChunk(ready.replace(EOT_PATTERN, '\n'), ts);
             return;
         }
-        // `ready` always ends in '\n', so the split's last element is the empty
-        // string after it rather than a line of its own.
-        const lines = ready.split('\n');
-        lines.pop();
+        // `ready` always ends in a line end, so the split's last element is the
+        // empty string after it rather than a line of its own.
+        const parts = ready.split(LINE_END_SPLIT);
         let out = '';
-        for (const line of lines) out += this.consumeServerLine(line);
+        for (let i = 0; i + 1 < parts.length; i += 2) {
+            const line = parts[i];
+            if (parts[i + 1] === '\n') {
+                out += this.consumeServerLine(line);
+                continue;
+            }
+            // An EOT is never a wrap the game made: Mudlet's server-wrap join
+            // looks only at '\n', and any other line ending commits the held
+            // line on its own first (TBuffer::flushPendingServerWrapJoin).
+            const pending = this.takeServerWrapPending();
+            if (pending !== null) out += pending + '\n';
+            out += line + '\n';
+        }
         if (out.length > 0) this.callbacks.onChunk(out, ts);
     }
 
@@ -378,7 +409,7 @@ export class LineAssembler {
     private startServerWrapTimer(): void {
         this.clearServerWrapTimer();
         this.serverWrapDeadline = Date.now() + SERVER_WRAP_FLUSH_DELAY_MS;
-        this.serverWrapTimer = window.setTimeout(() => {
+        this.serverWrapTimer = workerClock.setTimeout(() => {
             this.serverWrapTimer = null;
             this.serverWrapDeadline = null;
             if (this.commitServerWrapPending(Date.now())) this.callbacks.onIdleFlush();
@@ -387,15 +418,18 @@ export class LineAssembler {
 
     private clearServerWrapTimer(): void {
         if (this.serverWrapTimer !== null) {
-            clearTimeout(this.serverWrapTimer);
+            workerClock.clearTimeout(this.serverWrapTimer);
             this.serverWrapTimer = null;
         }
         this.serverWrapDeadline = null;
     }
 
+    // Both idle flushes run on the worker clock: a prompt without GA reaches
+    // prompt triggers after promptTimeoutMs in a hidden tab too, not on the
+    // next throttled main-thread wake-up (mudlet-web#441).
     private scheduleTailFlush(): void {
         if (this.pendingTailTimer !== null) return;
-        this.pendingTailTimer = window.setTimeout(() => {
+        this.pendingTailTimer = workerClock.setTimeout(() => {
             this.pendingTailTimer = null;
             if (this.pendingLineTail.length === 0) return;
             // A fragment with nothing to show — colour changes and other
@@ -413,10 +447,25 @@ export class LineAssembler {
 
     private clearTailTimer(): void {
         if (this.pendingTailTimer !== null) {
-            clearTimeout(this.pendingTailTimer);
+            workerClock.clearTimeout(this.pendingTailTimer);
             this.pendingTailTimer = null;
         }
     }
+}
+
+/**
+ * EOT (0x04) from the game ends a line exactly as '\n' does: Mudlet's TBuffer
+ * counts it among the characters that commit a line (CHAR_IS_COMMIT_CHAR), drops
+ * the byte, and stores the line as an ordinary, non-prompt one. Unlike '\n' it is
+ * never taken for a server wrap, and the "fix unnecessary linebreaks" strip —
+ * done on the raw block before this — does not touch it.
+ */
+const EOT_PATTERN = /\x04/g;
+const LINE_END_SPLIT = /([\n\x04])/;
+
+/** Index of the last line end ('\n' or EOT) in `s`, or -1. */
+function lastLineEnd(s: string): number {
+    return Math.max(s.lastIndexOf('\n'), s.lastIndexOf('\x04'));
 }
 
 /**

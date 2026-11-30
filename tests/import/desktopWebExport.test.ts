@@ -8,7 +8,8 @@ import {
     type MudletProfileBundle,
 } from '../../src/import/mudletProfileImport';
 import { parseMudletProfile } from '../../src/import/mudletHost';
-import { bundleToConnectionData, bundleToConnectionRecord, decodeProfileDataItem } from '../../src/import/applyMudletProfile';
+import { bundleToConnectionData, bundleToConnectionRecord } from '../../src/import/applyMudletProfile';
+import { decodeProfileData } from '../../src/import/qtProfileData';
 import { CONNECTION_SIDECAR_PATH } from '../../src/import/mudletProfileExport';
 import { reloadModuleFromVfs } from '../../src/import/packageInstaller';
 import type { ProfileVFS } from '../../src/scripting/vfs/ProfileVFS';
@@ -257,16 +258,16 @@ describe('the connection sidecar', () => {
     });
 });
 
-describe('decodeProfileDataItem', () => {
+describe('decodeProfileData', () => {
     it('reads what QDataStream wrote', () => {
-        expect(decodeProfileDataItem(qstring('Héro ⚔'))).toBe('Héro ⚔');
-        expect(decodeProfileDataItem(qstring(''))).toBe('');
-        expect(decodeProfileDataItem(qstring(null))).toBe('');
+        expect(decodeProfileData(qstring('Héro ⚔'))).toBe('Héro ⚔');
+        expect(decodeProfileData(qstring(''))).toBe('');
+        expect(decodeProfileData(qstring(null))).toBe('');
     });
 
     it('takes anything else as plain text', () => {
-        expect(decodeProfileDataItem(strToU8('Hero\n'))).toBe('Hero\n');
-        expect(decodeProfileDataItem(strToU8('2'))).toBe('2');
+        expect(decodeProfileData(strToU8('Hero\n'))).toBe('Hero\n');
+        expect(decodeProfileData(strToU8('2'))).toBe('2');
     });
 
     it('decodes the empty login a real desktop profile writes', () => {

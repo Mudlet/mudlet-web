@@ -1,6 +1,9 @@
 import type { AnsiAwareBuffer } from './text/FormatState';
 import type { MspCommand } from './protocol';
 import type { ScriptLogSource } from './MudSession';
+import type {
+    CharLoginCapabilities, CharLoginResult, CharLoginToken, CharLoginUrl,
+} from './protocol/charLoginFlow';
 
 export type SessionStatus = 'disconnected' | 'connecting' | 'connected';
 
@@ -82,6 +85,10 @@ export type MudClientEvents = {
      *  (ctelnet.cpp slot_socketDisconnected), so the notice hangs off this. */
     'client.disconnected': void;
     'client.error': [message: string];
+    /** One of cTelnet's `[ WARN  ]` notices about the data stream (a broken
+     *  MCCP stream, a read too big to inflate), in desktop's words: the first
+     *  line carries the prefix, any after a `\n` are its continuation. */
+    'client.warning': [message: string];
     /** The link to the *game* is up — the point in Mudlet's
      *  `slot_socketConnected` where `mConnectionTimer` starts (ctelnet.cpp:723).
      *  Emitted immediately after `client.connect`, for the same socket; kept as
@@ -154,7 +161,13 @@ export type MudClientEvents = {
     'charset.negotiated': [encoding: string, acceptedRequest?: boolean];
     'socket.incoming': [data: string];
     'socket.outgoing': [data: string];
-    'message': [text?: string | AnsiAwareBuffer, type?: string, timestamp?: number, isPrompt?: boolean];
+    /** `joinedTo`: the buffer lines this text was written onto instead of a
+     *  line of its own — a command echoed onto the GA prompt line it was typed
+     *  at (TConsole::printCommand's insertInLine branch). */
+    'message': [text?: string | AnsiAwareBuffer, type?: string, timestamp?: number, isPrompt?: boolean, joinedTo?: AnsiAwareBuffer[]];
+    /** A line from the game that a trigger deleted before it was shown, so
+     *  no `message` carries it (TBuffer::commitLine's gagged branch). */
+    'line.gagged': [];
     'flushLines': [groups: { text: string; type: string }[]];
     'gmcp': [payload: { path: string; value: unknown }];
     /** A `Client.GUI` server package-install request, in either wire format:
@@ -169,17 +182,28 @@ export type MudClientEvents = {
      *  exactly two bytes: Aardwolf's variable number and its value. Reaches Lua
      *  as the `channel102` table plus a `channel102Message` event. */
     'channel102': [payload: { variable: number; value: number }];
-    'gmcp.core.ping': [value: unknown];
-    /** Fires when the server requests GMCP login (Char.Login.Default). The
-     *  argument is the list of supported authentication methods it advertised
-     *  (e.g. `["password-credentials"]`). The UI shows a credentials popup and
-     *  replies via `sendCharLoginCredentials` — or an empty reply (cancel) to
-     *  fall back to the server's text login prompt. */
-    'charLogin.request': [methods: string[]];
+    /** An inbound ATCP message (telnet option 200), split as desktop's
+     *  `setATCPVariables` does: `name` keys the Lua `atcp` table and is the
+     *  event raised, `value` the string both carry. */
+    'atcp': [payload: { name: string; value: string }];
+    /** Fires when the server requests GMCP login (Char.Login.Default), with
+     *  everything the frame advertised: the negotiated version, the methods
+     *  (e.g. `["password-credentials", "oauth"]`) and any client-driven OAuth
+     *  capability. `CharLoginController` decides how to answer. */
+    'charLogin.request': [capabilities: CharLoginCapabilities];
+    /** Fires on `Char.Login.URL` — the game offering a page to sign in on.
+     *  `null` when the address was missing, unparseable or not http(s), which
+     *  is reported rather than rendered: it arrives unauthenticated. Can arrive
+     *  at any point in a session, not just at login. */
+    'charLogin.url': [link: CharLoginUrl | null];
+    /** Fires on `Char.Login.Token` — a password-less reconnect token, issued at
+     *  the game's discretion. A bearer secret: never log it. A malformed frame
+     *  raises nothing. */
+    'charLogin.token': [token: CharLoginToken];
     /** Fires when the server reports a GMCP login outcome (Char.Login.Result).
      *  `success` is true on a successful authentication; on failure `message`
      *  carries the server's human-readable reason (e.g. "Invalid credentials"). */
-    'charLogin.result': [result: { success: boolean; message?: string }];
+    'charLogin.result': [result: CharLoginResult];
     /** Fires when the command input should switch in/out of password masking.
      *  True only for a genuine password prompt (server enabled ECHO *after* it
      *  began sending output); a connect-time server-wide ECHO suppresses local
@@ -193,7 +217,8 @@ export type MudClientEvents = {
     /** Mudlet `sysTelnetEvent(type, option, message)` — fired for every
      *  telnet IAC command except GA/EOR, handled options included. `type` is
      *  the command byte (251 WILL, 252 WONT, 253 DO, 254 DONT, 250 SB, …),
-     *  `message` the SB body for a subnegotiation. */
+     *  `message` a byte-string: a subnegotiation's unescaped payload without
+     *  its framing, any other command whole. */
     'telnet.event': [type: number, option: number, message: string];
     /** Mudlet `raiseProtocolEvent("sysProtocolRejected", name)` — a telnet
      *  option Mudlet Web deliberately refuses. Mudlet Web, like Mudlet, operates in line

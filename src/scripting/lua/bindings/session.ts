@@ -2,7 +2,7 @@ import { LuaType } from 'wasmoon-lua5.1';
 import type { GlobalEventChannel } from '../../GlobalEventChannel';
 import type { BindingContext, LuaState } from './context';
 import { isRefusal, type StopwatchRefusal, type StopwatchSubject } from '../../StopwatchManager';
-import { timeZoneAbbreviation } from '../../../utils/timeZone';
+import { timeZoneAbbreviation, timeZoneOffset } from '../../../utils/timeZone';
 
 /**
  * Session-level introspection and event raising: stopwatches, the console
@@ -163,6 +163,10 @@ export function installSessionBindings(
     // which Bridge.lua's os.date wrapper substitutes for emscripten's full name.
     lua.global.set('__mudlet_tz_abbrev', (seconds: unknown) =>
         timeZoneAbbreviation(new Date(Number(seconds) * 1000)));
+    // Its offset from UTC as glibc's %z prints it ("+0530"); emscripten's
+    // gives the minutes as a fraction of an hour.
+    lua.global.set('__mudlet_tz_offset', (seconds: unknown) =>
+        timeZoneOffset(new Date(Number(seconds) * 1000)));
 
     // Helpers for the user-dictionary functions in Bridge.lua, which need the
     // Unicode case mappings and the collation Lua's C-locale string library
@@ -223,6 +227,10 @@ export function installSessionBindings(
     // the sending profile's name as the final arg; args are limited to
     // string/number/boolean/nil. The channel itself is constructed by the
     // runtime and handed in, since it needs the runtime's event emitter.
+    // The other tabs handle it on a later task, where desktop has run every
+    // other profile's handlers before this returns — a known divergence
+    // (e2e/knownDivergences.ts, mudlet-web#453): one tab cannot run another's
+    // Lua synchronously.
     lua.global.set('raiseGlobalEvent', (event: unknown, ...args: unknown[]) => {
         if (typeof event !== 'string' || event.length === 0) {
             throw new Error('raiseGlobalEvent: missing argument #1 (eventName as a string expected!)');

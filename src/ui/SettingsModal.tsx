@@ -1,12 +1,12 @@
 import { Fragment, useMemo, useState } from 'react';
-import { useAppStore, useEditorSettings, selectProfileField, MAPPER_DEFAULTS, symbolFontSource, PLAYER_MARKER_DEFAULTS, MAP_INFO_BG_DEFAULT, PROTOCOL_DEFAULTS, WS_SUBPROTOCOL_CHOICES, SEARCH_ENGINES, resolveSearchEngine, type Theme, type OutputFontSource, type ProfileSettings, type MapperSettings, type EditorSettings, type PlayerMarkerSettings, type MapInfoBgColor, type ProtocolSettings } from '../storage';
+import { useAppStore, useEditorSettings, selectProfileField, PROFILE_DEFAULTS, MAPPER_DEFAULTS, symbolFontSource, PLAYER_MARKER_DEFAULTS, MAP_INFO_BG_DEFAULT, PROTOCOL_DEFAULTS, WS_SUBPROTOCOL_CHOICES, SEARCH_ENGINES, resolveSearchEngine, type Theme, type OutputFontSource, type ProfileSettings, type MapperSettings, type EditorSettings, type PlayerMarkerSettings, type MapInfoBgColor, type ProtocolSettings } from '../storage';
 import { PlayerMarkerPreview } from './PlayerMarkerPreview';
 import { Input, FontPicker, Toggle, HelpTip, Button, useConfirm } from './components';
 import { getThemeChoices, isBrandedMode } from '../branding';
 import { useModalFocus } from './components/useModalFocus';
 import { DEFAULT_ANSI_PALETTE } from '../mud/text/colors';
 import { SERVER_WRAP_WIDTH_MIN, SERVER_WRAP_WIDTH_MAX, SERVER_WRAP_WIDTH_DEFAULT } from '../mud/text/serverWrap';
-import { DEFAULT_CONSOLE_BUFFER_SIZE, MIN_CONSOLE_BUFFER_SIZE, MAX_CONSOLE_BUFFER_SIZE } from '../mud/text/Console';
+import { MAIN_CONSOLE_BUFFER_SIZE, MIN_CONSOLE_BUFFER_SIZE, MAX_CONSOLE_BUFFER_SIZE } from '../mud/text/Console';
 import { DEFAULT_HISTORY_SAVE_SIZE, MAX_HISTORY } from './commandHistory';
 import type { ShowSentTextMode, ControlCharacterMode, BlankLinesBehaviour } from '../mud/MudSession';
 
@@ -58,7 +58,6 @@ const DEFAULT_PROMPT_TIMEOUT_MS = 300;
 // placeholder show what is actually drawn when the profile sets neither.
 const DEFAULT_GRID_COLOR = '#c8c8c8';
 const DEFAULT_GRID_LINE_WIDTH = 0.02;
-const DEFAULT_FONT_SIZE = 13;
 const MIN_FONT_SIZE = 6;
 const MAX_FONT_SIZE = 48;
 const MAX_BORDER_PX = 1000;
@@ -647,12 +646,12 @@ export function SettingsModal({ onClose, connectionId, vfs = null, tlsStatus = n
     // size — so an unparseable entry reverts and anything else is clamped into
     // Mudlet's 100 … maximum range.
     const [bufferSizeText, setBufferSizeText] = useState(
-        String(consoleBufferSize ?? DEFAULT_CONSOLE_BUFFER_SIZE),
+        String(consoleBufferSize ?? MAIN_CONSOLE_BUFFER_SIZE),
     );
 
     const handleBufferSizeBlur = () => {
         const parsed = parseInt(bufferSizeText.trim(), 10);
-        const fallback = String(consoleBufferSize ?? DEFAULT_CONSOLE_BUFFER_SIZE);
+        const fallback = String(consoleBufferSize ?? MAIN_CONSOLE_BUFFER_SIZE);
         if (!Number.isFinite(parsed)) { setBufferSizeText(fallback); return; }
         const clamped = Math.min(MAX_CONSOLE_BUFFER_SIZE, Math.max(MIN_CONSOLE_BUFFER_SIZE, parsed));
         setBufferSizeText(String(clamped));
@@ -1101,7 +1100,7 @@ export function SettingsModal({ onClose, connectionId, vfs = null, tlsStatus = n
                                 max={MAX_FONT_SIZE}
                                 step={1}
                                 value={fontSizeText}
-                                placeholder={String(DEFAULT_FONT_SIZE)}
+                                placeholder={String(PROFILE_DEFAULTS.fontSize)}
                                 onChange={e => setFontSizeText(e.target.value)}
                                 onBlur={handleFontSizeBlur}
                             />
@@ -1133,8 +1132,8 @@ export function SettingsModal({ onClose, connectionId, vfs = null, tlsStatus = n
                         <span className="settings-label" id="server-redefine-colors-label">
                             Server allowed to redefine these colors
                             <HelpTip label="About server color redefinition">
-                                When on, the MUD server may remap the ANSI and 256-color
-                                palette at runtime (via OSC 4 / 104 escape sequences) to
+                                When on, the MUD server may remap the 16 ANSI colors at
+                                runtime (via the OSC P / OSC R escape sequences) to
                                 theme its own output. When off, those sequences are ignored
                                 and your palette always wins. Matches Mudlet's option of the
                                 same name.
@@ -1282,10 +1281,10 @@ export function SettingsModal({ onClose, connectionId, vfs = null, tlsStatus = n
                                 scrollback (Mudlet's <code>consoleBufferSize</code>). When
                                 it is exceeded the oldest lines are dropped in batches.
                                 Minimum 100 lines; the default is
-                                {' '}<code>{DEFAULT_CONSOLE_BUFFER_SIZE.toLocaleString()}</code>.
-                                Scripts can resize the live buffer with
-                                {' '}<code>setConsoleBufferSize()</code> without changing
-                                this setting.
+                                {' '}<code>{MAIN_CONSOLE_BUFFER_SIZE.toLocaleString()}</code>.
+                                A script's
+                                {' '}<code>setConsoleBufferSize()</code> on the main
+                                window changes this setting too, as in Mudlet.
                             </HelpTip>
                         </label>
                         <div className="settings-color-field">
@@ -1297,7 +1296,7 @@ export function SettingsModal({ onClose, connectionId, vfs = null, tlsStatus = n
                                 step={100}
                                 disabled={useMaxBufferSize}
                                 value={useMaxBufferSize ? String(MAX_CONSOLE_BUFFER_SIZE) : bufferSizeText}
-                                placeholder={String(DEFAULT_CONSOLE_BUFFER_SIZE)}
+                                placeholder={String(MAIN_CONSOLE_BUFFER_SIZE)}
                                 onChange={e => setBufferSizeText(e.target.value)}
                                 onBlur={handleBufferSizeBlur}
                             />

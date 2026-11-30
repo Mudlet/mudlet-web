@@ -5,10 +5,12 @@ import { saveProfileData } from '../storage/profileVfsData';
 import { saveMap } from '../storage/mapStorage';
 import { saveFolderHandle } from '../scripting/vfs/folderHandleStore';
 import { parseMudletProfile, type MudletProfileIdentity } from './mudletHost';
-import { buildMudletProfileBundle, type MudletProfileBundle } from './mudletProfileImport';
+import { buildMudletProfileBundle, CONSUMED_PROFILE_FILES, DESKTOP_HISTORY_FILE, readDesktopProfileFiles, type MudletProfileBundle } from './mudletProfileImport';
 import { CONNECTION_SIDECAR_PATH, LEGACY_CONNECTION_SIDECAR_PATH, RETAINED_HOST_PATH, SIDECAR_FLAGS, SIDECAR_TEXTS, type ConnectionSidecar } from './mudletProfileExport';
+import { decodeProfileData } from './qtProfileData';
 import type { MudConnection } from '../storage/schema';
 import { describeThrown } from '../utils/describeThrown';
+import { DEFAULT_HISTORY_SAVE_SIZE, historyStorageKey, saveHistory } from '../ui/commandHistory';
 
 // Apply a parsed Mudlet profile bundle (see mudletProfileImport.ts) as a NEW
 // native Mudlet Web profile: create the connection, provision its VFS (copy map +
@@ -52,45 +54,18 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
-/**
- * Read one of the single-value files desktop keeps beside `current/`.
- * `MudletApp::writeProfileData` streams a QString through QDataStream: a
- * big-endian byte count (0xFFFFFFFF for a null string), then UTF-16BE. Anything
- * not shaped like that is taken as plain text, as a hand-made file would be.
- */
-export function decodeProfileDataItem(raw: Uint8Array): string {
-    if (raw.length >= 4) {
-        const size = ((raw[0] << 24) | (raw[1] << 16) | (raw[2] << 8) | raw[3]) >>> 0;
-        if (size === 0xffffffff && raw.length === 4) return '';
-        if (size % 2 === 0 && raw.length === 4 + size) {
-            let out = '';
-            for (let i = 4; i < raw.length; i += 2) out += String.fromCharCode((raw[i] << 8) | raw[i + 1]);
-            return out;
-        }
-    }
-    return strFromU8(raw);
-}
-
 /** A profile data item's text, trimmed; undefined when the file is absent. */
 function profileDataFile(bundle: MudletProfileBundle, item: string): string | undefined {
     const raw = bundle.files[item];
-    return raw ? decodeProfileDataItem(raw).trim() : undefined;
+    return raw ? decodeProfileData(raw).trim() : undefined;
 }
 
 /** Desktop stores its connection checkboxes as `Qt::CheckState` numbers. */
 const QT_CHECKED = '2';
 
-/** An `ssl_tsl` file as on/off, or undefined when it holds no check state. */
-function sslTslState(text: string | undefined): boolean | undefined {
-    return text && /^\d+$/.test(text) ? text === QT_CHECKED : undefined;
-}
-
-/** The TLS half of a desktop connection, set fields only. The connection
- *  dialog writes `ssl_tsl` the moment its box changes and desktop dials with
- *  it, so it is newer than the save's attribute, which only fills in for it. */
-function tlsFromIdentity(identity: MudletProfileIdentity, sslTslFile?: string): Partial<MudConnection> {
+/** The certificate exceptions desktop keeps as `<Host>` attributes, set ones only. */
+function certificateExceptions(identity: MudletProfileIdentity): Partial<MudConnection> {
     const out: Partial<MudConnection> = {};
-    if (sslTslState(sslTslFile) ?? identity.tls) out.tls = true;
     if (identity.sslIgnoreExpired) out.sslIgnoreExpired = true;
     if (identity.sslIgnoreSelfSigned) out.sslIgnoreSelfSigned = true;
     if (identity.sslIgnoreAll) out.sslIgnoreAll = true;
@@ -116,13 +91,13 @@ const SIDECAR_TEXT_SOURCE: Record<typeof SIDECAR_TEXTS[number], string> = {
  * The connection record for an imported bundle.
  *
  * Desktop's Connect dialog keeps each field in a file of its own beside
- * `current/` (see {@link decodeProfileDataItem}), and dials what they hold: the
+ * `current/` (see qtProfileData.ts), and dials what they hold: the
  * address (`url`, `port`), the character name (`login`), the profile's
  * `description`, TLS (`ssl_tsl`) and the two checkboxes — `autologin` (open
  * connected) and `autoreconnect` (redial a dropped connection). The save's
  * `<Host>` fills in where a file is missing. The password is not among them:
- * desktop keeps it in the system keychain. Mudlet for Android edits the same
- * files.
+ * it goes to the credential vault, if anywhere. Mudlet for Android edits the
+ * same files.
  *
  * A profile exported from Mudlet Web also carries `.mudlet/connection.json`,
  * for what desktop's folder can't express — websocket mode and its ws(s):// URL,
@@ -148,10 +123,13 @@ export function bundleToConnectionRecord(bundle: MudletProfileBundle): Omit<MudC
         // profile that doesn't already carry them.
         mudletImported: true,
     };
-    const sslTsl = file('ssl_tsl');
-    Object.assign(base, tlsFromIdentity(identity, sslTsl));
-    const login = file('login');
-    if (login) base.charLoginAccount = login;
+    // TLS goes through the proxy in `mud` mode, which is what desktop's
+    // "secure connection" amounts to here (see MudConnection.tls).
+    if (bundle.tls) base.tls = true;
+    Object.assign(base, certificateExceptions(identity));
+    // Desktop sends this name two seconds after connecting; TextAutoLogin does
+    // the same with it, and the GMCP Char.Login path offers it as the account.
+    if (bundle.login) base.charLoginAccount = bundle.login;
     const description = file('description');
     if (description) base.description = description;
     if (file('autologin') === QT_CHECKED) base.autoReconnect = true;
@@ -171,13 +149,17 @@ export function bundleToConnectionRecord(bundle: MudletProfileBundle): Omit<MudC
     // a file outranks it only once desktop or Android has changed it since
     const legacy = (['host', 'port', ...SIDECAR_FLAGS, ...SIDECAR_TEXTS] as string[]).some(key => key in side);
     const sidecarTime = bundle.fileMtimes?.[sidecarPath];
-    const current = (item: string) => {
-        if (!legacy) return file(item);
+    const fresh = (item: string) => {
+        if (!legacy) return true;
         const time = bundle.fileMtimes?.[item];
-        return time !== undefined && sidecarTime !== undefined && time > sidecarTime ? file(item) : undefined;
+        return time !== undefined && sidecarTime !== undefined && time > sidecarTime;
     };
+    const current = (item: string) => (fresh(item) ? file(item) : undefined);
     const said = (source: string) => {
-        if (source === 'ssl_tsl') return sslTslState(current('ssl_tsl')) !== undefined || identity.tls !== undefined;
+        // `ssl_tsl` and `login` are read into the bundle, not kept as files
+        // (CONSUMED_PROFILE_FILES), but their times are kept
+        if (source === 'ssl_tsl') return identity.tls !== undefined || (bundle.tls !== undefined && fresh('ssl_tsl'));
+        if (source === 'login') return legacy ? fresh('login') : bundle.login !== undefined;
         if (source in identity) return identity[source as keyof MudletProfileIdentity] !== undefined;
         return current(source) !== undefined;
     };
@@ -202,8 +184,26 @@ export function bundleToConnectionRecord(bundle: MudletProfileBundle): Omit<MudC
     if (out.mode === 'websocket') {
         if (!out.url && base.host) out.url = base.host;
         delete out.host;
+        // The ws(s):// scheme decides it there.
+        delete out.tls;
     }
     return out;
+}
+
+/**
+ * Seed a new profile's command-bar history from the bundle's
+ * `command_history_main`, so Up arrow recalls what it did on desktop. Capped at
+ * the profile's own `commandLineHistorySaveSize` when it has one, as every
+ * later save of that history is.
+ */
+export function seedCommandHistory(connectionId: string, bundle: MudletProfileBundle): void {
+    if (!bundle.commandHistory?.length) return;
+    const size = bundle.profile.settings.config?.commandLineHistorySaveSize;
+    saveHistory(
+        bundle.commandHistory,
+        historyStorageKey(connectionId),
+        typeof size === 'number' && Number.isFinite(size) ? size : DEFAULT_HISTORY_SAVE_SIZE,
+    );
 }
 
 /**
@@ -252,6 +252,7 @@ export async function importMudletProfile(bundle: MudletProfileBundle): Promise<
     } finally {
         vfs.unmount();
     }
+    seedCommandHistory(connectionId, bundle);
 
     if (bundle.mapBytes) {
         try {
@@ -328,24 +329,54 @@ async function newestFileIn(
     return newest;
 }
 
+/** A file at the root of a picked directory, or undefined when it has none. */
+async function readRootFileOf(dir: FileSystemDirectoryHandle, name: string): Promise<Uint8Array | undefined> {
+    try {
+        const file = await (await dir.getFileHandle(name)).getFile();
+        return new Uint8Array(await file.arrayBuffer());
+    } catch {
+        return undefined;
+    }
+}
+
+/** What {@link linkMudletFolder} made, and what it leaves to the caller. */
+export interface LinkedFolderResult {
+    connectionId: string;
+    /** Desktop's saved password (the folder's `password` file), for the
+     *  caller to hand to the credential vault. The folder's copy is left
+     *  where it is: desktop still reads it. */
+    password?: string;
+    /** What could not be carried over, for the import UI to show. */
+    warnings: string[];
+}
+
 /**
  * Link a Mudlet profile *directory* as a new Mudlet Web profile (Link mode): the
  * folder stays the source of truth — its `current/*.xml` is re-read on every
  * open — rather than being copied in. Reads the connection identity from the
- * newest save, registers the connection, persists the folder handle so the VFS
- * mounts it, and copies the current map. Returns the new connection id.
+ * newest save, and TLS and the character name from desktop's own files for
+ * them, as an import does (#450); registers the connection, persists the
+ * folder handle so the VFS mounts it, and copies the current map. The server
+ * encoding and command history are read when the profile opens
+ * (loadMudletLinkedProfile), every time, so desktop's later changes arrive too.
  */
-export async function linkMudletFolder(dir: FileSystemDirectoryHandle): Promise<string> {
+export async function linkMudletFolder(dir: FileSystemDirectoryHandle): Promise<LinkedFolderResult> {
     const xmlFile = await newestFileIn(dir, 'current', n => n.toLowerCase().endsWith('.xml'));
     if (!xmlFile) throw new Error('Not a Mudlet profile: no current/*.xml found in the selected folder');
     const profile = parseMudletProfile(await xmlFile.text());
+
+    const rootFiles: Record<string, Uint8Array | undefined> = {};
+    for (const name of [...CONSUMED_PROFILE_FILES, DESKTOP_HISTORY_FILE]) rootFiles[name] = await readRootFileOf(dir, name);
+    const desktop = readDesktopProfileFiles(name => rootFiles[name], profile.connection.tls);
 
     const connectionId = useAppStore.getState().addConnection({
         name: profile.connection.name || dir.name || 'Linked profile',
         mode: 'mud',
         host: profile.connection.host ?? '',
         port: profile.connection.port ?? 23,
-        ...tlsFromIdentity(profile.connection),
+        ...(desktop.tls !== undefined ? { tls: desktop.tls } : {}),
+        ...certificateExceptions(profile.connection),
+        ...(desktop.login ? { charLoginAccount: desktop.login } : {}),
         mudletLinked: true,
     });
 
@@ -362,5 +393,9 @@ export async function linkMudletFolder(dir: FileSystemDirectoryHandle): Promise<
         }
     }
 
-    return connectionId;
+    return {
+        connectionId,
+        ...(desktop.password ? { password: desktop.password } : {}),
+        warnings: desktop.warnings,
+    };
 }

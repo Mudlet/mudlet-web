@@ -130,6 +130,17 @@ export const BUNDLED_GAMES: readonly BundledGame[] = [
         "iconFile": "banner_darkmists.png"
     },
     {
+        "name": "DreamLand",
+        "hostUrl": "dreamland.rocks",
+        "port": 9000,
+        "tlsEnabled": false,
+        "websiteInfo": "<a href='https://dreamland.rocks'>Website</a><br><a href='https://discord.gg/Ds46EpdKaF'>Discord</a>",
+        "icon": ":/icons/banner_dreamland.png",
+        "description": "Two gods built Thera as a mirror copy of someone else's world. Several epochs and a great many funerals later, the copy has stopped taking notes and started taking lives.\n\n23 races, 13 classes, alignment, ethos and 44 gods and cults add up to over 30,000 builds, and each one plays differently. Every random drop, quest reward and crafted piece sits on one power scale. Forge your own blades, cut gems, ink tattoos. Endless personal quests, 56 area quests, tiered mobs that call their friends and cast at you from the next room, remort, and ten clans, most with skills nobody else gets.\n\nThe whole game is in English, Ukrainian and Russian: one world, and every player sees it in their own language. Many of our regulars are blind, so everything works with a screen reader. Mudlet gets our own interface on connect: bars, chat tabs and the panels from our web client.\n\nDying is part of the tutorial.",
+        "ownUi": "clientGui",
+        "iconFile": "banner_dreamland.png"
+    },
+    {
         "name": "God Wars II",
         "hostUrl": "godwars2.org",
         "port": 3000,
@@ -307,10 +318,10 @@ export const BUNDLED_GAMES: readonly BundledGame[] = [
         "port": 7670,
         "tlsEnabled": true,
         "websiteInfo": "<a href='http://www.stickmud.com/'>stickmud.com</a>",
-        "icon": ":/icons/stickmud_icon.jpg",
-        "description": "StickMUD is a free, medieval fantasy game with a graphical user interface and a depth of features. You are welcomed into the game world with maps and dashboards to complement your imagination. Newbies escape quickly into game play with minimal study time. Awaken under the wondrous Mallorn Tree in the center of Newbie Park and learn by playing. Challenge non-player characters to gain experience, advance level and maximize your stats. Between battles, sit on the enchanted bench under the Tree to rapidly heal and reduce wait time. Signs in the park present game features such as races, clans and guilds. Read up on teasers about the adventures on the path ahead like dragons, castles and sailing. Join a guild and learn the ways of a Bard, Fighter, Mage, Necromancer, Ninja, Thief, Healer or Priest. Train skills in both craft and combat aligned with your guild. Participate in frequent game-wide events to earn points exchanged for gold, experience or skill training. Heroes and villains alike are invited! Role play is optional and player vs. player combat is allowed in much of the game. StickMUD was born in Finland in June 1991 and is now hosted in Canada. Our diverse community of players and active game engineers are ready to welcome new players like you to one of the best text-based multi-player games ever!",
+        "icon": ":/icons/stickmud_480x120.png",
+        "description": "StickMUD is a free medieval fantasy world that opened its doors on 17 June 1991. It was born in Finland, is now hosted in Canada, and after 35 years is busier than ever.\n\nNew adventurers begin at the Adventurers' Academy in the city of Tristeza, where trainers teach the basics before you head out. Type hint anywhere to see what you can do there, and if you mistype a command, the game asks \"Did you mean...?\"\n\nJoin one of ten guilds: Bard, Druid, Fighter, Healer, Mage, Necromancer, Ninja, Priest, Psionicist or Thief. Climb toward a level cap of 300, fish from ship decks on the open ocean, explore sixteen race-themed settlements, and travel fast to wherever you're headed. Live events run all year, from solo hunts and town raids to sailing races and boss fights. Role play is optional, and player versus player combat is allowed in much of the game.\n\nStickMUD is built for everyone. Its screen reader mode gives you a spoken map and quiet room descriptions, every command can be said aloud, and its displays are colorblind-friendly. Connect securely, sign in once and stay signed in, and optionally load StickMUD's own Mudlet interface, with maps, gauges and sound.",
         "ownUi": "clientGui",
-        "iconFile": "stickmud_icon.jpg"
+        "iconFile": "stickmud_480x120.png"
     },
     {
         "name": "Clessidra",
@@ -509,6 +520,28 @@ export const BUNDLED_GAMES: readonly BundledGame[] = [
         "description": "PhoenixMUD is a free classic DikuMUD, online since 1996. 20,685 rooms across 276 zones, 16 classes and 15 races, and 400+ levels of progression: 1-100 to Hero, then three full remort climbs.\n\nOur official Mudlet package installs itself on connect: GMCP vitals and effects panes, channel routing into chat windows, and an embedded mapper preloaded with the whole world. The browser client adds a World Atlas: a live map with fog-of-war and route-finding.\n\nNo payment of any kind, and character creation is open. Actively developed, with a friendly community that makes room for newcomers. New players welcome.",
         "ownUi": "clientGui",
         "iconFile": "phoenixmud_480x120.png"
+    },
+    {
+        "name": "ClamberMUD",
+        "hostUrl": "clambermud.com",
+        "port": 4445,
+        "tlsEnabled": true,
+        "websiteInfo": "<a href='https://clambermud.com'>Website</a><br><a href='https://discord.gg/Mrb44RSsA9'>Discord</a>",
+        "icon": ":/icons/clambermud_480x120.png",
+        "description": "ClamberMUD is a free LitRPG text game: climb a deadly dungeon tower before your time runs out, on an alien game show nobody agreed to be on.\n\nEvery run is a new climber with one life and a ticking timer. Fight up through tiers of medieval fantasy, alien worlds, and cosmic horror while the show's host plays your best and worst moments for the viewers. Sponsors back the climbers they like, and retiring climbers unlocks new races and classes, over 100 in all.\n\nIn Mudlet, the game's own interface installs itself when you log in: a map that draws itself as you explore, health, mana, and movement gauges, a hotbar for your specials, and chat tabs. Free, in live development, for ages 16 and up. New climbers welcome.",
+        "ownUi": "clientGui",
+        "iconFile": "clambermud_480x120.png"
+    },
+    {
+        "name": "Fablerift",
+        "hostUrl": "mud.fablerift.net",
+        "port": 4443,
+        "tlsEnabled": true,
+        "websiteInfo": "<a href='https://fablerift.net/'>Website</a><br><a href='https://play.fablerift.net/'>Play in the browser</a><br><a href='https://discord.gg/ecq88z7H9A'>Discord</a>",
+        "icon": ":/icons/fablerift_480x120.png",
+        "description": "Fablerift is a free multiplayer text RPG in the classic MUD tradition, on one shared server: a name, a password and a colour choice, and you are walking the Mistwood beside everyone else. The browser client and telnet reach the same world, so a player who installed nothing is in the room next to you.\n\nSeven regions of forest, coast, desert and frozen peak each carry their own weather, and a day/night cycle changes what comes out after dark. Chop, mine and fish, craft at shared workbenches, and cook meals that keep you warm on the mountain. Classes have their own abilities with mana costs and cooldowns, bosses telegraph their heaviest blows, and a party can clear instanced dungeons - with heroic versions once the story is done. There are guilds, player-to-player trading, a market board that sells while its owner is away, mail with items attached, land you can claim, and a five-chapter story that runs to a final boss.\n\nIn Mudlet the game's own interface installs itself on login through GMCP Client.GUI: vitals, chat windows with timestamps, clickable text, item and quest panels, and a mapper fed by GMCP Room.Info with fixed coordinates, with the starting region's safe rooms already on your map. GA is on by default after every prompt, and gui off or mudlet off turns the interface back off. Screen-reader, large-text, ASCII-only and colour-free modes are built in.\n\nThe server is MIT-licensed and self-hostable, so you can run your own world and invite people to it. New players welcome.",
+        "ownUi": "clientGui",
+        "iconFile": "fablerift_480x120.png"
     }
 ];
 

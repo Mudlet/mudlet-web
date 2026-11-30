@@ -25,6 +25,36 @@ export interface KnownDivergence {
     reason: string;
 }
 
+// Specs that need a SECOND profile running beside the one under test, which
+// they make by hand: a folder beside getMudletHomeDir(), a saved profile XML
+// in its current/ folder, then loadProfile(name) and pumpEvents() while that
+// profile runs and closes. Recorded once here because the reason is the same
+// for each, whichever subsystem the spec is really about.
+const SECOND_PROFILE_FROM_A_FOLDER =
+    'The spec builds a second profile on disk — lfs.mkdir() of a folder beside getMudletHomeDir(), a '
+    + 'saved profile XML written into its current/ folder — then loadProfile()s it and pumps the event loop '
+    + 'while that profile runs and closes. In Mudlet that is fair: a folder holding current/<date>.xml IS a '
+    + 'profile, and every profile shares one process and one event loop. Here it meets two walls, and the '
+    + 'spec stops at the first. (1) A profile VFS is mounted AT its own directory and cannot reach its '
+    + 'siblings — the boundary the "leaves no file or folder of its own behind" and Package "refuses a name '
+    + 'that trims down to a step out of the profile" entries already rest on: a profile writing into another '
+    + 'profile\'s storage is what the mount exists to prevent, so the mkdir answers "No such file or '
+    + 'directory". (2) Even past that, a profile is an app-store record, not a folder (see "lists a profile '
+    + 'that is not loaded"), and loadProfile() opens it in a new browser tab: its own page, its own Lua state, '
+    + 'its own event loop. Nothing this tab\'s pumpEvents() drives reaches it. Passing would take a script '
+    + 'that can write into every other profile, profiles conjured out of folders, and a second profile run '
+    + 'inside one page — three things the app never does for a player, built to satisfy a test. ';
+
+// The four teardown specs share one reason; see SECOND_PROFILE_FROM_A_FOLDER.
+const TORN_DOWN_REASON =
+    SECOND_PROFILE_FROM_A_FOLDER
+    + 'These need the second profile only because the self-test profile cannot close or reset itself; what '
+    + 'they guard is closeProfile()/resetProfile() queueing the lua_close() of a state whose script is still '
+    + 'running a nested event loop. Mudlet Web defers both the same way — closeProfile() of the running '
+    + 'profile closes after the calling script returns, and a reset is armed and run later behind a teardown '
+    + 'guard (ScriptingEngine.resetProfile) — but a second profile here is another tab, so there is no shared '
+    + 'loop for one profile\'s teardown to happen underneath another\'s script.';
+
 export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
     Mapper: [
         {
@@ -58,6 +88,15 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
                 + 'mudlet-map-binary-reader reads 16-20 but every legacy model\'s write throws, by its author\'s '
                 + 'decision, so saveMap accepts the version argument and writes 20 regardless (see the map format '
                 + 'version row of docs/settings-divergence.md). Saving for an older Mudlet stays a job for desktop.',
+        },
+        {
+            name: 'Tests closing another profile that opened a map widget / survives the main window being activated again after the close',
+            reason:
+                SECOND_PROFILE_FROM_A_FOLDER
+                + 'What the spec guards is a desktop crash: the main window keeping a pointer to the closed '
+                + 'profile\'s command line, to give focus back to when the mapper-script reminder dialog lets go. '
+                + 'There is no shared main window here for a closed profile to leave a pointer in — each profile '
+                + 'is its own tab, and closing one takes its whole page with it.',
         },
     ],
     Media: (() => {
@@ -113,6 +152,17 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
     ],
     Miscallaneous: [
         {
+            name: 'Tests C++ functions in the Miscallaneous category / Tests the functionality of saveProfile / writes the application-wide settings to Mudlet.ini as well',
+            reason:
+                'Reads Mudlet.ini beside the profiles folder, above getMudletHomeDir(). Mudlet keeps its '
+                + 'application-wide settings in that file; Mudlet Web keeps settings in its app store (in '
+                + 'localStorage, outside any profile VFS) and writes no Mudlet.ini at all. Even a written one '
+                + 'could not be read here: a profile VFS is mounted AT its own directory and cannot see above it '
+                + '(the boundary the "leaves no file or folder of its own behind" entry rests on). What the spec '
+                + 'cares about — a setting such as showTabConnectionIndicators surviving a save — holds: '
+                + 'setConfig writes it straight to the store, which persists it without a save.',
+        },
+        {
             name: 'Tests C++ functions in the Miscallaneous category / Tests the functionality of getProfiles / lists a profile that is not loaded',
             reason:
                 'The spec mkdir()s a bare folder under the profiles directory and expects getProfiles() to list it. '
@@ -137,8 +187,94 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
                 + 'it must, and lfs.dir() over the parent answers nil, which the spec\'s `for entry in lfs.dir(...)` '
                 + 'calls. There is nothing of a profile\'s own that could be left up there to find.',
         },
+        {
+            name: 'Tests C++ functions in the Miscallaneous category / Tests the functionality of unzipAsync / survives the profile that asked for it closing before the extraction reports back',
+            reason:
+                SECOND_PROFILE_FROM_A_FOLDER
+                + 'The hazard itself — an extraction reporting back to a profile that has gone — cannot cross '
+                + 'profiles here: an unzipAsync() belongs to the runtime of the tab that asked for it, and that '
+                + 'tab closing takes the extraction, and anything it would report to, down with it.',
+        },
+        {
+            name: 'Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / loads another profile after closeProfile(), then closes',
+            reason: TORN_DOWN_REASON,
+        },
+        {
+            name: 'Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / loads another profile after resetProfile(), then resets',
+            reason: TORN_DOWN_REASON,
+        },
+        {
+            name: 'Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / never runs another function for a timer made while its state closed',
+            reason:
+                TORN_DOWN_REASON
+                + ' The hazard this one adds — a __gc finaliser making a timer while lua_close() runs, which then '
+                + 'outlives the state it was made in — is guarded here too, within one profile: once LuaRuntime.destroy() '
+                + 'has begun, tempTimer() from a finaliser makes no timer, so the timer engine a reset reuses is '
+                + 'never handed a callback into the closed state.',
+        },
+        {
+            name: 'Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / closes another profile after closeProfile(), then closes',
+            reason: TORN_DOWN_REASON,
+        },
+        {
+            name: 'Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / closes after resetProfile() then closeProfile()',
+            reason: TORN_DOWN_REASON,
+        },
+    ],
+    Networking: [
+        {
+            name: 'MMCP chat with a profile that closes / should hang up its calls when the profile running the server closes',
+            reason:
+                SECOND_PROFILE_FROM_A_FOLDER
+                + 'And past both, the spec needs that profile to auto-start an MMCP chat server and this one to '
+                + 'call it — peer-to-peer TCP, listening as well as dialing, which a browser tab can do neither of '
+                + '(see the MMCP entry in UNSUPPORTED_AREAS). It is not caught by that entry\'s skip because it '
+                + 'is gated on MUDLET_TEST_MODE rather than on the peer fixture, so it runs and fails instead.',
+        },
+    ],
+    Other: [
+        {
+            name: 'Tests the timer API / Tests the functionality of tempTimer / runs nothing and reports nothing for a timer with no code',
+            reason:
+                SECOND_PROFILE_FROM_A_FOLDER
+                + 'What it pins — a timer whose code is empty runs nothing and reports nothing — is the same here as '
+                + 'in this profile; only the second profile it builds to watch that on a fresh console cannot be made.',
+        },
+        {
+            name: 'Tests Other.lua functions / Tests getConfig and setConfig round-trips / round-trips every boolean configuration option',
+            reason:
+                'Every boolean option round-trips except lazyCaptureGlobals, which setConfig refuses to set true. '
+                + 'That is the decision recorded under Trigger below: Mudlet Web always sets matches, multimatches '
+                + 'and line up front, which is Mudlet with lazyCaptureGlobals off, so getConfig answers false and '
+                + 'a true is refused rather than stored and then not honoured — a script reading the setting back '
+                + 'would otherwise be told about a deferral that never happens.',
+        },
     ],
     Package: [
+        ...[
+            'Tests opening a profile whose script fails as it loads / names the scripts that failed on that profile\'s console, once',
+            'Tests opening a profile whose script fails as it loads / names them again after a reset, leaving out those fixed or disabled since',
+            'Tests opening a profile whose script fails as it loads / names a package\'s script when a module has the package\'s name too',
+            'Tests opening a profile whose script fails as it loads / runs a failing body of a module loaded before the profile\'s scripts only once',
+        ].map(name => ({
+            name,
+            reason:
+                SECOND_PROFILE_FROM_A_FOLDER
+                + 'The report itself is made here, as desktop words it — the switched-on scripts that failed as the '
+                + 'profile loaded or reset are named once on its console (tests/scripting/scriptItemDrift338.test.ts) '
+                + '— but for the profile this tab runs; the spec watches it happen on another.',
+        })),
+        {
+            name: 'Tests exporting the profile to a file with saveProfile / says so on the console when the write fails after the call has answered',
+            reason:
+                'Desktop writes a profile save on a worker thread: saveProfile() answers first, and the spec moves '
+                + 'the target folder away before the write lands, then expects the console to report the late '
+                + 'failure. Here the XML is built and written before saveProfile() answers, so there is no window '
+                + 'between the answer and the write — the spec\'s own setup says so ("the write finished before '
+                + 'its folder was moved away") and stops. A failure here is reported synchronously instead, as '
+                + 'saveProfile\'s nil and message and the console line the neighbouring specs check. Making the '
+                + 'write late just to open that window would make every save slower to land for no gain.',
+        },
         {
             name: 'Tests installing an archive whose config.lua will not run / refuses a name that trims down to a step out of the profile',
             reason:
@@ -175,32 +311,39 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
             + 'offer reaches the downloader (an incomplete one does not), its notice is on the main console, '
             + 'and a raw telnet offer leaves the gmcp table alone. The failure notice Mudlet posts ("Package download failed from ...") '
             + 'is implemented and is asserted instead by tests/scripting/clientGuiNotices.test.ts.';
-        return [
+        // These serve the package themselves, from a file:// url inside the
+        // profile, and need the install to have finished when the offer
+        // returns. The file is read straight from the VFS, but the install
+        // still settles later: it registers the package only once the VFS
+        // flush has landed (ScriptingEngine.handleClientGuiInstall), so a page
+        // killed mid-install leaves "not installed" rather than a package on
+        // record with its files missing — the f2ce-tools failure that ordering
+        // was written for. That flush is IndexedDB, so it resolves through the
+        // event loop the busted run is sitting on, as the download above does.
+        const servedReason =
+            'Needs a Client.GUI install to have finished before the spec looks. Mudlet Web registers a '
+            + 'downloaded package only once its files are flushed to the profile VFS, so a page closed mid-install '
+            + 'leaves it not installed rather than recorded with its files missing (which is how f2ce-tools lost '
+            + 'its bundled databases). That flush is IndexedDB and settles through the browser\'s event loop, which '
+            + 'a synchronous busted run is sitting on top of — the same wall as the download entries beside these. '
+            + 'Registering before the flush to let a synchronous test see it would bring the half-install back.';
+        const served = [
+            'Tests the Client.GUI package offer / installs nothing from a Client.GUI download that came back empty',
+            'Tests the Client.GUI package offer / installs a Client.GUI package downloaded from a file URL',
+            'Tests the Client.GUI package offer / leaves an installed Client.GUI package alone when it is offered at the same version',
+            'Tests the Client.GUI package offer / forgets the recorded Client.GUI version once that package is uninstalled',
+            'Tests the Client.GUI package offer / upgrades a Client.GUI package after another one was installed',
+            'Tests the Client.GUI package offer / announces a Client.GUI package only once it is installed when a save was running',
+            'Tests the Client.GUI package offer / records the Client.GUI package that installed, not an offer made while it installed',
+            'Tests the Client.GUI package offer / records no version for a Client.GUI download that installed nothing',
+        ].map(name => ({ name, reason: servedReason }));
+        return [...served, ...[
             'Tests the Client.GUI package offer / acts on a Client.GUI offer sent as raw telnet rather than JSON (#7704)',
             'Tests the Client.GUI package offer / keeps a raw telnet Client.GUI out of the gmcp table (#7034)',
             'Tests the Client.GUI package offer / acts on a JSON Client.GUI offer whose version is a number',
             'Tests the Client.GUI package offer / ignores a Client.GUI offer that is missing its version or its URL',
-        ].map(name => ({ name, reason }));
+        ].map(name => ({ name, reason }))];
     })(),
-    STT: [
-        {
-            name: 'stt bridge / getInfo / names the engine it would use',
-            reason:
-                'The spec pins getInfo().backend to "Vosk", and its own comment says why that is the right test '
-                + 'THERE: "the contract worth holding is that the name is one this build actually has". mudlet has '
-                + 'none. Vosk is a native library Mudlet dlopen()s beside a language-model directory on disk, and '
-                + 'neither survives the move to a browser tab — half of stt.* exists to manage exactly those two '
-                + 'things (getLibraryPath, getPlatformKey, reloadLibrary, unloadLibrary). Answering "Vosk" to '
-                + 'satisfy this line would be the very thing the spec guards against: a build claiming an engine '
-                + 'it does not have. That is worse than a truthful "none", because backend is what a package reads '
-                + 'to decide what it can do. Everything else in STT_spec passes, because the spec is written to '
-                + 'run on a machine with no engine installed and mudlet is permanently in that state: available() '
-                + 'is false, mudlet.supports.stt is false, and every call refuses clearly — engine refusals also '
-                + 'announcing on sysSTTError, a script\'s own mistakes not (Bridge.lua). If speech recognition is '
-                + 'ever wired up here it will be the Web Speech API, so the honest name then is that — still not '
-                + '"Vosk".',
-        },
-    ],
     Trigger: (() => {
         // Mudlet leaves `matches`, `multimatches` and `line` out of the globals
         // table until a script reads them (Mudlet/Mudlet's lazyCaptureGlobals,
@@ -251,12 +394,42 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
                 'the handlers once the metatable is handed out / come off the globals metatable at the next line',
                 'the lazyCaptureGlobals setting / is on by default',
                 'the lazyCaptureGlobals setting / leaves them out again once switched back on',
+                // Mudlet's own Lua carries a write barrier (MUDLET_LUA_WATCH) the
+                // deferral leans on to know an empty `matches` was left alone
+                // between dispatches; these read its state off rearmLazyGlobals(),
+                // which with the deferral off answers a lone false, as desktop's
+                // does with the setting off
+                'leaves the checks to the write barrier of Mudlet\'s own Lua',
+                'hands a script the empty matches after the collector cleared it from a weak registry',
+                'hands a script its captures after the collector cleared __index from a weak globals metatable',
             ].map(name => ({ name: lazy + name, reason })),
-            {
-                name: 'Trigger processing / triggers ruled out from a copy of their pattern / leaves the pinned filters alone when a trigger creates another trigger',
+            // The same cases as their "(built up front)" twins, which pass, run a
+            // second time with the deferral re-armed — and they assert that it
+            // is, which with no deferral to arm they cannot
+            ...[
+                'keeps a regex fire\'s groups in order, unset and empty ones as empty strings',
+                'keeps every match of a match-all regex in order',
+                'hands a substring, start-of-line or exact-match fire its pattern',
+                'hands a colour fire the text of the run',
+                'hands a filter child the capture of its parent',
+                'hands a multiline fire the groups of each line',
+                'hands a multiline filter\'s script its groups, and its children the groups after',
+                'keeps its own captures across a nested pass in its script',
+            ].map(name => ({
+                name: 'Trigger processing / the captures a fire hands its script / ' + name + ' (read on demand)',
+                reason,
+            })),
+            ...[
+                'leaves the pinned filters alone when a trigger creates another trigger',
+                // the same, through triggers.unfilterableEpoch: how often a line in
+                // flight was made to drop its prefiltered candidate list
+                'drops a line\'s candidate list for a trigger its own match held open only on a line that fed it',
+            ].map(name => ({
+                name: 'Trigger processing / triggers ruled out from a copy of their pattern / ' + name,
                 reason:
-                    'Reads getProfileStats().triggers.rootFilterEpoch, a test-mode-only counter of how often '
-                    + 'TriggerUnit invalidated the per-pass copies of its root triggers\' bigram prefilters — the '
+                    'Reads getProfileStats().triggers.rootFilterEpoch or unfilterableEpoch, test-mode-only '
+                    + 'counters of how often TriggerUnit invalidated the per-pass copies of its root triggers\' bigram '
+                    + 'prefilters, or a line\'s list of candidates they left — the '
                     + 'summaries Mudlet uses to rule a trigger out of a line without running its pattern. mudlet '
                     + 'has no such prefilter (TriggerEngine runs each active pattern), so there are no pinned '
                     + 'copies to invalidate and no epoch to count; reporting one would be a number that measures '
@@ -265,7 +438,7 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
                     + 'processed" block, which passes. The sibling prefilter probes in TriggerFlood_spec '
                     + '(prescanWorkers) find the field absent and pend themselves; this one has no such gate '
                     + 'beyond MUDLET_TEST_MODE, which the busted build sets.',
-            },
+            })),
         ];
     })(),
 };
@@ -379,6 +552,94 @@ export interface PlatformDivergence {
 }
 
 export const PLATFORM_DIVERGENCES: PlatformDivergence[] = [
+    {
+        api: 'files written in sysExitEvent on a profile linked to a local folder',
+        behaviour:
+            'Desktop: a file a sysExitEvent handler writes as Mudlet closes is on disk afterwards. Mudlet Web: '
+            + 'the same on an ordinary (IndexedDB) profile; on a profile linked to a folder on disk, a write made '
+            + 'as the tab closes or reloads can be lost. Writes made while playing reach the folder as before.',
+        reason:
+            'The folder link goes through the File System Access API, which has no synchronous write: every '
+            + 'write opens a writable stream and closes it over several turns of the event loop, and a page that '
+            + 'is closing gets none. IndexedDB can be told to finish on its own (the profile VFS commits each '
+            + 'write\'s transaction explicitly, so the database completes it after the page is gone), and that is '
+            + 'what closes the gap for the default storage; the File System Access API offers no equivalent. '
+            + 'Holding the tab open until the writes land would take a "Leave site?" prompt on every close. '
+            + 'Pinned for IndexedDB by tests/scripting/vfsUnloadCommit438.test.ts.',
+        issue: '#438',
+    },
+    {
+        api: 'trigger and alias regex: PCRE2 10.34 in 16-bit mode',
+        behaviour:
+            'Desktop matches with PCRE2 10.39 over UTF-8; Mudlet Web with 10.34 over UTF-16. So: letters '
+            + 'added in Unicode 13 (Yezidi, U+10E80…) are not \\p{L} or \\w here, and \\p{Yezidi} does not compile; '
+            + '\\K inside a lookaround (^KL a(?=b\\K)) compiles and fires here where desktop (10.38+) rejects the '
+            + 'pattern; and \\C matches one UTF-16 code unit here (é) where desktop matches one byte (<C3>). '
+            + 'Everything else the #361 comparison covered matches.',
+        reason:
+            'These are properties of the PCRE2 build itself: its Unicode tables, its compile rules and its '
+            + 'code-unit width. pcre2-wasm-universal is the only WebAssembly PCRE2 there is and ships 10.34 as '
+            + 'the 16-bit library; its wasm is also byte-patched at build time (vite-plugin/pcre2Wasm.ts), so a '
+            + 'newer one is a rebuild of the library, not a version bump. Rewriting patterns to imitate a newer '
+            + 'release (rejecting \\K in lookarounds, say) would need a PCRE pattern parser in front of PCRE and '
+            + 'still could not supply the newer Unicode tables. Pinned by tests/triggers/regexDrift361.test.ts.',
+        issue: '#361',
+    },
+    {
+        api: 'trigger and alias regex: match limit',
+        behaviour:
+            'Desktop compiles trigger and alias patterns with PCRE2\'s default match limit (10 000 000) and runs '
+            + 'them through the JIT. Mudlet Web caps them at 500 000 steps (ENGINE_MATCH_LIMIT in '
+            + 'src/mud/triggers/pcre/Pcre2.ts). A pattern that needs between the two to decide a line matches on '
+            + 'desktop and counts as no match here, silently on both clients (TTrigger::match_perl treats a match '
+            + 'error as no match). Ordinary patterns need a few tens of thousands of steps even on a 20 kB line, '
+            + 'so in practice only nested-quantifier patterns like ^(\\w+\\s?)+$ reach the limit, and those fail '
+            + 'on such lines on both clients anyway. Lua rex keeps the library default.',
+        reason:
+            'The wasm build has no JIT (sljit has no WebAssembly backend) and its interpreter takes about 50 ns '
+            + 'a step, so 10 000 000 steps froze the page for one to several seconds per line, for a pattern that '
+            + 'then failed anyway (#435). 500 000 gives up in tens of milliseconds. Matching the default would '
+            + 'bring the freeze back; running matching off the main thread would not shorten it, only hide it. '
+            + 'Pinned by tests/triggers/pcreLeadingDotPlus.test.ts.',
+        issue: '#435',
+    },
+    {
+        api: 'order of lines, GMCP, input and timers within one large network read',
+        behaviour:
+            'Desktop reads the socket in large chunks and processes each read in full '
+            + 'before typed input or a timer can run; GMCP and telnet negotiation in a read are handled before '
+            + 'its text lines. Mudlet Web processes a read of more than 32 lines in slices of 32 lines, handing '
+            + 'the page back to input and timers once a slice has run for 12 ms, and handles GMCP before the '
+            + 'lines of its own slice rather than of the whole read. Nothing is reordered: lines, prompts, GMCP '
+            + 'and sends keep their order, and a slice boundary is always between whole lines.',
+        reason:
+            'A browser tab is single-threaded, so processing a 5 000-line flood in one go blocked typing, '
+            + 'timers and rendering for seconds where desktop stays responsive (#435). Read boundaries already '
+            + 'differ from desktop\'s (the proxy and the WebSocket frame the stream their own way), so scripts '
+            + 'cannot depend on them on either client; slicing only adds more of them. Pinned by '
+            + 'tests/mud/connection/inboundSlices.test.ts.',
+        issue: '#435',
+    },
+    {
+        api: 'postHTTP / putHTTP / deleteHTTP / customHTTP answered by a redirect',
+        behaviour:
+            'Desktop: a 301/302/303 is followed with a GET and finishes as sysGetHttpDone; a 307/308 repeats '
+            + 'the verb and finishes as that verb\'s event. Mudlet Web: any redirected request finishes as '
+            + 'sysGetHttpDone with the final url, so a 307/308 reports sysGetHttpDone where desktop reports '
+            + 'the verb\'s event; and a PUT (with its body), DELETE or custom verb answered by a 301/302 is '
+            + 're-sent with its own method, so the server sees that verb, not desktop\'s GET. A POST is '
+            + 'followed with a GET as on desktop.',
+        reason:
+            'Redirects are followed under the Fetch standard - by the browser for a direct request, by the '
+            + 'proxy\'s own fetch for a proxied one - which keeps every verb but POST on a 301/302 and hides '
+            + 'the redirect\'s status from script (redirect: "manual" in a browser answers an opaque response '
+            + 'with neither status nor Location), so neither the follow-up\'s method nor which status was '
+            + 'followed can be chosen or known. The event is picked for the 301/302/303 that answer nearly '
+            + 'every redirected POST/PUT/DELETE. Following redirects by hand in the proxy would close the gap '
+            + 'for proxied requests only, at the cost of the proxy fetching Location urls itself. Pinned by '
+            + 'tests/scripting/httpRedirectParity.test.ts.',
+        issue: '#349',
+    },
     {
         api: 'os.clock()',
         behaviour:
@@ -555,14 +816,46 @@ export const PLATFORM_DIVERGENCES: PlatformDivergence[] = [
         issue: '#276',
     },
     {
+        api: 'loadProfile(name)',
+        behaviour:
+            'Opens the profile in a new browser tab. Desktop opens every profile a script asks for; here the '
+            + 'browser allows one new tab per user gesture, so the second loadProfile() in one alias, and any '
+            + 'loadProfile() from a trigger, timer or event handler, answers nil plus "the browser blocked the new '
+            + 'tab". That refusal also leaves a line in the main console with an "Open profile <name>" link, '
+            + 'which opens the profile when clicked.',
+        reason:
+            'Each profile lives in its own browser tab, and a page may only open a tab while handling a click or '
+            + 'key press - once per gesture, and never from code the game\'s output started. No page can lift '
+            + 'that, so the link turns the refused call into one click instead of a silent failure.',
+        issue: '#453',
+    },
+    {
         api: 'setActiveProfile(name)',
         behaviour:
-            'For a profile open in another browser tab it answers true, as desktop does, but that tab is not '
-            + 'brought to the front. For this tab\'s own profile it asks for window focus.',
+            'For a profile open in another browser tab it answers false plus "is open in another browser tab, '
+            + 'which a page cannot bring to the front", where desktop switches to it and answers true; the other '
+            + 'tab flashes its title until the user switches to it, and sysProfileFocusChangeEvent fires when '
+            + 'they do. For this tab\'s own profile it asks for window focus and answers true.',
         reason:
             'Each profile lives in its own browser tab, and browsers only let the user switch tabs - a page '
-            + 'cannot focus another tab. The refusals (empty name, no such profile, not loaded) match.',
-        issue: '#276',
+            + 'cannot focus another tab. Answering true would tell a "jump to the profile that needs attention" '
+            + 'script it had worked when nothing moved. The refusals (empty name, no such profile, not loaded) '
+            + 'match.',
+        issue: '#453',
+    },
+    {
+        api: 'raiseGlobalEvent(name, ...)',
+        behaviour:
+            'Other profiles\' handlers run a task later, not during the call: desktop has run them all by the '
+            + 'time raiseGlobalEvent returns, so a profile that asks another for a value and reads the reply on '
+            + 'the next line sees it there, and sees the old value here. Have the reply raise an event of its '
+            + 'own and act on it in that handler.',
+        reason:
+            'Desktop\'s profiles share one process, and HostManager::postInterHostEvent calls raiseEvent on each '
+            + 'host in turn. Here each profile is a separate browser tab with its own Lua state, and the only way '
+            + 'between tabs is a BroadcastChannel message, which the receiving tab handles on a later task. One '
+            + 'tab cannot run another tab\'s Lua synchronously.',
+        issue: '#453',
     },
     {
         api: 'rex.config()',
@@ -573,6 +866,32 @@ export const PLATFORM_DIVERGENCES: PlatformDivergence[] = [
             'The table describes the PCRE2 library in use, and the WebAssembly build has no JIT (rex.jit_compile '
             + 'is not provided either). Reporting desktop\'s values would describe a library that is not there.',
         issue: '#276',
+    },
+    {
+        api: 'rex, CASELESS in byte mode',
+        behaviour:
+            'Without UTF, a caseless pattern also matches bytes 0xC0-0xDE against 0xE0-0xFE (Latin-1\'s '
+            + 'letter pairs, e.g. "\\195" against "\\227"); desktop\'s C-locale tables only fold ASCII. Whole '
+            + 'UTF-8 characters still compare as desktop compares them: rex.find("É", "é", 1, "i") is nil.',
+        reason:
+            'The WebAssembly PCRE2 is the 16-bit library and its compile always sets PCRE2_UTF, so byte mode '
+            + 'runs on one code unit per byte, and caseless matching of units 0x80-0xFF uses Unicode case '
+            + 'folding. Mapping those bytes elsewhere would need every \\x escape, octal and class range in '
+            + 'the pattern rewritten to match; the gap only touches a caseless pattern that itself holds such '
+            + 'a byte.',
+        issue: '#333',
+    },
+    {
+        api: 'rex compile flags DOLLAR_ENDONLY, FIRSTLINE, ALT_*, MATCH_UNSET_BACKREF, ALLOW_EMPTY_CLASS, NEVER_*',
+        behaviour:
+            'Accepted and ignored as numeric compile flags. The rest take effect: CASELESS, MULTILINE, DOTALL, '
+            + 'EXTENDED, UNGREEDY, DUPNAMES, NO_AUTO_CAPTURE, UTF, UCP, ANCHORED, LITERAL and the NO_* '
+            + 'optimisation switches.',
+        reason:
+            'The WebAssembly library\'s compile takes a pattern and nothing else, so a flag only reaches it '
+            + 'when it has an in-pattern spelling ((?i), (*UCP), …) or is also a match option (ANCHORED). '
+            + 'These have neither.',
+        issue: '#333',
     },
     {
         api: 'lfs.lock / lfs.unlock',
@@ -646,6 +965,37 @@ export const PLATFORM_DIVERGENCES: PlatformDivergence[] = [
             + 'it raises depends on state Mudlet Web does not have (no Discord integration) or rarely has. '
             + 'The rest of the #277 sweep is enforced by src/scripting/lua/argContracts.ts.',
         issue: '#277',
+    },
+    {
+        api: 'luasql / db:* SQL newer than SQLite 3.37',
+        behaviour:
+            'Desktop links SQLite 3.37.2; Mudlet Web ships 3.53. SQL that 3.37 does not know - the -> and ->> '
+            + 'JSON operators, format(), unixepoch(), concat()/concat_ws(), the newer strftime specifiers - runs '
+            + 'here and fails on desktop with a syntax or "no such function" error. What the two versions both '
+            + 'run gives the same answers: a REAL turned into text has desktop\'s 15 significant digits '
+            + '(SQLITE_DBCONFIG_FP_DIGITS), and round() is replaced with 3.37\'s arithmetic, so round(2.675, 2) '
+            + 'is 2.68 on both.',
+        reason:
+            'The operators and specifiers live in 3.53\'s parser and date code, which cannot be switched off, '
+            + 'and no SQLite 3.37 WebAssembly build exists to ship instead. Shadowing only the new functions '
+            + 'with failing stand-ins would still leave the operators working, and would take SQL that works '
+            + 'away from scripts written here for no gain on desktop. A script meant for both clients has to '
+            + 'keep to 3.37\'s SQL, as it would on an older desktop build. Pinned by '
+            + 'tests/scripting/luasqlDrift335.test.ts.',
+        issue: '#335',
+    },
+    {
+        api: 'mudlet.translations.en_US.e',
+        behaviour:
+            'Desktop: nil — the table has 23 keys. Mudlet Web: "e", with all 24 direction names.',
+        reason:
+            'TLuaInterpreter::setupLanguageData stores the translation of "e" under the key "s", where the '
+            + 'next line overwrites it with "s"\'s own; it sizes the table for 24 entries and sets every other '
+            + 'short name, so the missing "e" is a typo rather than a choice. A script indexing it on desktop '
+            + 'gets nil, and translateTable() falls back to the key, so "e" reads as "e" on both clients that '
+            + 'way. Leaving the key out here would only reproduce the slip. The rest of the table, i and o '
+            + 'included, matches; tests/scripting/consoleConfigDrift341.test.ts pins it.',
+        issue: '#341',
     },
     {
         api: 'highlightRoom: missing alpha arguments',

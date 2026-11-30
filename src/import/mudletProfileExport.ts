@@ -8,6 +8,8 @@ import {
     applyHostIdentity, applyHostTls, applyInstalledModules, extractHostPackageXml, MUDLET_XML_PROLOG,
     type MudletModuleEntry,
 } from './mudletHost';
+import { savedServerEncoding } from '../mud/protocol/charset';
+import { encodeProfileData } from './qtProfileData';
 
 // The inverse of mudletProfileImport: turn a Mudlet Web profile back into a *Mudlet
 // profile folder* — `current/<stamp>.xml`, `map/`, and the profile's loose VFS
@@ -90,24 +92,6 @@ export function buildConnectionSidecar(c: MudConnection): ConnectionSidecar {
     return out;
 }
 
-/** Desktop keeps each connection-dialog field in a file of its own beside
- *  `current/`, written by `MudletApp::writeProfileData` as one `QDataStream`
- *  `QString`: a big-endian byte count, then UTF-16BE. */
-export function encodeProfileDataItem(text: string): Uint8Array {
-    const out = new Uint8Array(4 + text.length * 2);
-    const size = text.length * 2;
-    out[0] = size >>> 24;
-    out[1] = (size >>> 16) & 0xff;
-    out[2] = (size >>> 8) & 0xff;
-    out[3] = size & 0xff;
-    for (let i = 0; i < text.length; i++) {
-        const unit = text.charCodeAt(i);
-        out[4 + i * 2] = unit >>> 8;
-        out[5 + i * 2] = unit & 0xff;
-    }
-    return out;
-}
-
 /** Desktop's checkboxes are stored as `Qt::CheckState` numbers. */
 const checkState = (on: boolean | undefined) => (on ? '2' : '0');
 
@@ -130,7 +114,7 @@ export function buildDesktopConnectionFiles(c: MudConnection): Record<string, Ui
         ssl_tsl: checkState(c.tls),
     };
     const out: Record<string, Uint8Array> = {};
-    for (const [name, text] of Object.entries(items)) out[name] = encodeProfileDataItem(text);
+    for (const [name, text] of Object.entries(items)) out[name] = encodeProfileData(text);
     return out;
 }
 
@@ -369,6 +353,9 @@ export function buildProfileFolder(src: ProfileExportSource, stamp: string): Rec
     Object.assign(out, buildDesktopConnectionFiles(src.connection));
     out[`current/${stamp}.xml`] = strToU8(buildProfileXml(src.connection, src.data, src.hostBaseXml, modules.entries));
     out[CONNECTION_SIDECAR_PATH] = strToU8(JSON.stringify(buildConnectionSidecar(src.connection), null, 2));
+    // Host's constructor reads the server encoding from this file, not the save
+    const encoding = src.data.profile?.serverEncoding;
+    if (encoding) out.encoding = encodeProfileData(savedServerEncoding(encoding));
     if (src.mapBytes) out[`map/${stamp}map.dat`] = src.mapBytes;
     for (const log of src.logs ?? []) {
         out[`log/${sanitizeFolderName(log.name, 'session')}.html`] = strToU8(log.html);
