@@ -542,6 +542,17 @@ export const BUNDLED_GAMES: readonly BundledGame[] = [
         "description": "Fablerift is a free multiplayer text RPG in the classic MUD tradition, on one shared server: a name, a password and a colour choice, and you are walking the Mistwood beside everyone else. The browser client and telnet reach the same world, so a player who installed nothing is in the room next to you.\n\nSeven regions of forest, coast, desert and frozen peak each carry their own weather, and a day/night cycle changes what comes out after dark. Chop, mine and fish, craft at shared workbenches, and cook meals that keep you warm on the mountain. Classes have their own abilities with mana costs and cooldowns, bosses telegraph their heaviest blows, and a party can clear instanced dungeons - with heroic versions once the story is done. There are guilds, player-to-player trading, a market board that sells while its owner is away, mail with items attached, land you can claim, and a five-chapter story that runs to a final boss.\n\nIn Mudlet the game's own interface installs itself on login through GMCP Client.GUI: vitals, chat windows with timestamps, clickable text, item and quest panels, and a mapper fed by GMCP Room.Info with fixed coordinates, with the starting region's safe rooms already on your map. GA is on by default after every prompt, and gui off or mudlet off turns the interface back off. Screen-reader, large-text, ASCII-only and colour-free modes are built in.\n\nThe server is MIT-licensed and self-hostable, so you can run your own world and invite people to it. New players welcome.",
         "ownUi": "clientGui",
         "iconFile": "fablerift_480x120.png"
+    },
+    {
+        "name": "Realm of Magic",
+        "hostUrl": "realmofmagic.org",
+        "port": 4000,
+        "tlsEnabled": false,
+        "websiteInfo": "<a href='https://realmofmagic.org/'>Website</a><br><a href='https://realmofmagic.org/lore'>Wiki</a>",
+        "icon": ":/icons/realmofmagic_480x120.png",
+        "description": "Realm of Magic is a free text-based fantasy role-playing game that has been running since 1993. Its social heart is Moonglow, a harbour town where adventurers meet, trade and set out from.\n\nLearn spells and alchemy, fight your way through more than fifty scripted quests and randomly generated assignments, join quests the immortals run live, and help defend the coast when the vikings raid. Join an order or a family, or take on a role such as judge or lord of the realm.\n\nRole play is encouraged, with detailed character descriptions and an extended emote command. A reduced-text port, 4002, is there for players using a screen reader.",
+        "ownUi": "clientGui",
+        "iconFile": "realmofmagic_480x120.png"
     }
 ];
 
