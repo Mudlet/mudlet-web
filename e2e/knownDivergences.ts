@@ -118,38 +118,18 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
                 + 'callback\'s stack reads rather than to GMCP.',
         },
     ],
-    Media: (() => {
-        // Three specs that need an utterance to FINISH. Everything up to that
-        // point works and is asserted by the specs around these — the state goes
-        // to speaking, the text is reported, the queue advances on demand.
-        //
-        // What cannot happen is the ending. Web Speech reports completion by
-        // firing `end` on the utterance, and a browser delivers that through the
-        // event loop — which a busted run, being one synchronous call, is
-        // sitting on top of. Every other queue a spec waits on turned out to be
-        // one Mudlet Web owns and could therefore pump by hand: its own timers, its
-        // own replay scheduler, its own unzip. This one belongs to the platform,
-        // and no amount of pumping reaches it.
-        //
-        // Recorded rather than worked around because the alternative is inventing
-        // an ending: a watchdog that declares the utterance over after an
-        // estimated duration would make these pass while telling every script a
-        // time that has nothing to do with when the speech actually stopped.
-        // (There is a real argument for such a watchdog — Chrome is known to drop
-        // `end` for long utterances, which leaves the queue wedged for good — but
-        // that is a fix for that bug, not for this, and it should be built and
-        // judged as one.)
-        const reason =
-            'Needs the utterance to finish. Web Speech reports that by firing `end` through the '
-            + "browser's event loop, which a synchronous busted run is sitting on top of — unlike the "
-            + 'timer, replay and unzip queues, it is not one mudlet owns and can pump by hand. Everything '
-            + 'before the ending is implemented and is asserted by the neighbouring specs.';
-        return [
-            'Tests the text-to-speech Lua API / Tests the text-to-speech family / ttsSpeak speaks the text and reports it until the engine goes ready again',
-            'Tests the text-to-speech Lua API / Tests the text-to-speech family / ttsPause holds the utterance and ttsResume runs it to the end',
-            'Tests the text-to-speech Lua API / Tests the text-to-speech family / a queued line starts speaking when the current one ends',
-        ].map(name => ({ name, reason }));
-    })(),
+    Media: [
+        {
+            name: 'FFmpeg\'s hardware device types / are named on Linux and Windows, unless already set, so Qt does not try each one when the first sound plays',
+            reason:
+                'The spec checks that desktop set QT_FFMPEG_DECODING_HW_DEVICE_TYPES and its encoding twin in its own '
+                + 'process environment at startup, so Qt Multimedia\'s FFmpeg backend does not probe every hardware '
+                + 'decoder when the first sound plays. Nothing here has that backend or that environment: sound is '
+                + 'decoded by the browser\'s own media stack, which picks its decoders itself, and a page has no '
+                + 'process environment for os.getenv to read (only MUDLET_TEST_MODE is answered, in the busted build). '
+                + 'Answering these two names with desktop\'s strings would report a setting that configures nothing.',
+        },
+    ],
     MXPTags: [
         {
             name: 'Tests the tags MXP handles / Tests what MXP tells the game about the client / answers a VERSION tag with the client name and its version',
@@ -270,6 +250,18 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
         },
     ],
     Package: [
+        {
+            name: 'Tests the functionality of uninstallPackage / frees the compiled scripts of the package\'s trigger, alias, key and button',
+            reason:
+                'Desktop compiles each item\'s code into a global function named after the item\'s ID (Trigger208, '
+                + 'Alias12, Key7, Action3 — TTrigger::compileScript and kin), so an uninstall that forgot to nil them '
+                + 'would leak one set per reinstall; the spec first looks those globals up, then checks they are gone. '
+                + 'Mudlet Web never puts item code in _G: it compiles an item\'s code from the item itself when it runs, '
+                + 'so there is no Trigger<ID> to find before the uninstall, and nothing that could outlive the item '
+                + 'after it. Publishing one global per item only so it can be freed again would put thousands of '
+                + 'names into every profile\'s _G that a script could collide with or clobber, to reproduce a leak '
+                + 'this design cannot have.',
+        },
         ...[
             'Tests opening a profile whose script fails as it loads / names the scripts that failed on that profile\'s console, once',
             'Tests opening a profile whose script fails as it loads / names them again after a reset, leaving out those fixed or disabled since',

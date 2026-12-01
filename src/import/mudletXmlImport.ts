@@ -509,9 +509,23 @@ export function parseMudletXml(xml: string, opts: ParseOptions = {}): MudletImpo
     // a schema this build does not know cannot be partially trusted, so nothing
     // in it is installed. The package itself stays registered, exactly as a
     // malformed one does.
+    // A version this build cannot even hold is refused the same way: Mudlet
+    // keeps the major version in a byte (256 would wrap round to a readable
+    // 0) after converting the whole part to an int, so a negative, an inf, a
+    // nan or anything past either range cannot name a format it knows.
+    // Spelled the way Qt's toDouble() reads them — JS's Number() reads
+    // neither "inf" nor "nan" — while other text that is not a number at all
+    // stays readable, as before.
     const declared = doc.documentElement?.getAttribute('version');
-    const declaredMajor = declared ? Math.floor(Number(declared)) : 1;
-    if (Number.isFinite(declaredMajor) && declaredMajor > 1) {
+    const declaredText = declared?.trim() ?? '';
+    const declaredValue = /^[+-]?nan$/i.test(declaredText) ? NaN
+        : /^[+-]?inf(inity)?$/i.test(declaredText) ? (declaredText.startsWith('-') ? -Infinity : Infinity)
+        : Number(declaredText);
+    const outOfRange = /^[+-]?nan$/i.test(declaredText)
+        || Math.abs(declaredValue) === Infinity
+        || declaredValue < 0 || declaredValue >= 256;
+    const declaredMajor = declared ? Math.floor(declaredValue) : 1;
+    if (outOfRange || (Number.isFinite(declaredMajor) && declaredMajor > 1)) {
         const reason = `[ ALERT ] - Sorry, the file being read reports it has a version (${declared})`
             + ' it must have come from a later Mudlet version, and this one cannot read it,'
             + ' you need a newer Mudlet!';

@@ -2535,6 +2535,20 @@ export class LuaRuntime implements IScriptingRuntime {
             const saveTo = `${this.vfs.profilePath}/media/${rel}`;
             if (this.vfs.exists(saveTo)) return null;
             const fileUrl = !joined ? u : `${u.endsWith('/') ? u : `${u}/`}${rel}`;
+            // A scheme no download can take is refused before any request,
+            // in downloadFile's shape — message, file, url — but with nil for
+            // the response, body and request id, as no request was ever made
+            // (Media_spec "a refused url carries ...").
+            const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(fileUrl)?.[1]?.toLowerCase();
+            if (scheme && scheme !== 'http' && scheme !== 'https' && scheme !== 'file') {
+                // On the timer queue, as HttpService defers its own refusals,
+                // so a script blocked in waitForEvent still sees it.
+                this.api.timers.addTemp(0, () => this.emitEvent('sysDownloadError', [
+                    `'${scheme}' urls cannot be downloaded, only http and https`,
+                    saveTo, fileUrl, null, null, null,
+                ]));
+                return saveTo;
+            }
             this.http.downloadFile(saveTo, fileUrl);
             return saveTo;
         });
