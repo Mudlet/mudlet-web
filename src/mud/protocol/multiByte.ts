@@ -83,11 +83,12 @@ function isGbTwoByte(b1: number, b2: number): boolean {
     if (b1 >= 0xA8 && b1 <= 0xA9 && b2 >= 0x40 && b2 <= 0xA0 && b2 !== 0x7F) return true;
     // Area 4
     if (b1 >= 0xAA && b1 <= 0xFE && b2 >= 0x40 && b2 <= 0xA0 && b2 !== 0x7F) return true;
-    // User-defined areas 1-3. Not characters this client can draw on its own,
-    // but a game shipping its own font uses them, so they are passed through.
+    // User-defined areas 1-3 (AAA1-AFFE, F8A1-FEFE, A140-A7A0). Not characters
+    // this client can draw on its own, but a game shipping its own font uses
+    // them, so they are passed through.
     if (b1 >= 0xAA && b1 <= 0xAF && b2 >= 0xA1 && b2 <= 0xFE) return true;
     if (b1 >= 0xF8 && b1 <= 0xFE && b2 >= 0xA1 && b2 <= 0xFE) return true;
-    if (b1 >= 0xA1 && b1 <= 0xA7 && b2 >= 0xA1 && b2 <= 0xFE && b2 !== 0x7F) return true;
+    if (b1 >= 0xA1 && b1 <= 0xA7 && b2 >= 0x40 && b2 <= 0xA0 && b2 !== 0x7F) return true;
     return false;
 }
 
