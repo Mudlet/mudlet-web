@@ -1029,6 +1029,16 @@ export function asButtonRotation(n: number): ButtonRotation {
     return n === 1 || n === 2 ? n : 0;
 }
 
+/** The editor's spinbox range for a toolbar's `<buttonColumn>` (desktop's
+ *  spinBox_action_bar_columns runs 0..99). A package can ask for anything, so
+ *  the value is tamed as it is read and again as it is written: tamed only
+ *  while laying the bar out, an impossible count would come back on every load. */
+export const MAX_BUTTON_COLUMNS = 99;
+export function clampButtonColumns(n: number): number {
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(MAX_BUTTON_COLUMNS, Math.trunc(n)));
+}
+
 /**
  * Clamp a toolbar's filler offset to what its grid can hold: Mudlet allows up to
  * one less than the row/column count, and disables the control entirely below 2
