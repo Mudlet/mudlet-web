@@ -251,6 +251,19 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
     ],
     Networking: [
         {
+            name: 'a connection attempt after disconnect() found nothing to disconnect / still reports the attempt failing',
+            reason:
+                'Needs the refused connection to come back while the spec waits in pumpEvents(). Here a dial is '
+                + 'a WebSocket to the telnet proxy, and its open, close and error events are delivered through the '
+                + 'browser\'s event loop, which a synchronous busted run is sitting on top of — pumpEvents drives '
+                + 'the queues Mudlet Web owns (its timers), not the network, so the attempt neither fails nor '
+                + 'connects before the spec gives up. What it guards holds: the flags a Disconnect raises are '
+                + 'cleared by the next dial rather than by a disconnection, so the attempt is still reported as '
+                + '"Unable to connect" and raises sysDisconnectionEvent — pinned by '
+                + 'tests/mud/connectionNotices.test.ts ("still reports an attempt made after a disconnect() that '
+                + 'found nothing to end").',
+        },
+        {
             name: 'MMCP chat with a profile that closes / should hang up its calls when the profile running the server closes',
             reason:
                 SECOND_PROFILE_FROM_A_FOLDER

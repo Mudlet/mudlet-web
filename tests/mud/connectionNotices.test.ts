@@ -336,6 +336,22 @@ describe('connect/disconnect console notices', () => {
             expect(session.status).toBe('disconnected');
         });
 
+        // Networking_spec "a connection attempt after disconnect() found nothing
+        // to disconnect": the flags a Disconnect raises are cleared by the next
+        // dial, not by a disconnection that never comes. The spec itself waits
+        // on the socket through pumpEvents(), which cannot deliver it (see
+        // e2e/knownDivergences.ts), so the contract is pinned here.
+        it('still reports an attempt made after a disconnect() that found nothing to end', () => {
+            const sock = dial();
+            sock.onopen?.({});
+            session.disconnect();
+            sock.onclose?.({ code: 1000, reason: '', wasClean: true });
+            session.disconnect();
+            messages = [];
+            refuse(dial(), 'Proxy: connect to achaea.com:23 failed: ECONNREFUSED');
+            expect(lines()).toContain('[ ERROR ] - Unable to connect to achaea.com:23 - Connection refused.');
+        });
+
         it('says nothing about an attempt abandoned for a new dial', () => {
             dial().onopen?.({});
             messages = [];

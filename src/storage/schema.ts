@@ -243,9 +243,8 @@ export interface ProfileSettings {
      *  (TBuffer::decodeOSC and cTelnet::getNewEnvironOSCHyperlinks*). A
      *  *closing* sequence is always honoured, or a link open when the toggle
      *  flipped would never end. On by default: only an explicit `false`
-     *  disables it, matching Mudlet's `= true` default. Unlike most of these,
-     *  Mudlet exposes no `setConfig` key for it — preferences and the profile
-     *  XML only — so Mudlet Web doesn't invent one either. */
+     *  disables it, matching Mudlet's `= true` default. Also readable and
+     *  writable from Lua as `getConfig`/`setConfig("enableOSC8Hyperlinks", …)`. */
     osc8Hyperlinks?: boolean;
     /** Mudlet 5.0's `Host::mUndoServerWrap` ("Undo the game's own wrapping",
      *  experimental). Rejoins the lines a game hard-wrapped itself before
