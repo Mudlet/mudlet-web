@@ -230,6 +230,7 @@ const MUDLET_GLOBALS: Completion[] = [
     fn('disconnect',   '()',               'Drop the current connection'),
     fn('closeMudlet',  '()',               'Close the active profile: disconnect and return to the connection screen (mudlet maps Mudlet\'s closeMudlet to closing the open profile).'),
     fn('resetProfile', '() → boolean',    'Reload the entire profile as if just reopened: clears all UI (windows, labels, gauges, command lines, scroll boxes), recreates the Lua runtime, and re-runs every script/alias/trigger/timer/key. Deferred internally, so call it from an alias or the command line — not from a script-item being reloaded.'),
+    fn('connectFromGameLink', '(url) → bool', 'Connect to a telnet:// or telnets:// game address after asking the player — what an MXP link to one runs.'),
     fn('connectToServer', '(host, port [, save]) → bool', 'Connect the session to host:port through the proxy. With save=true the host/port are persisted onto the active connection (mud mode).'),
     fn('denyCurrentSend', '()',            'Inside a sysDataSendRequest handler, cancels the command it is handling; elsewhere returns nil and a message'),
     fn('echo',         '([window,] text)', 'Print plain text (optional window name as 1st arg)'),

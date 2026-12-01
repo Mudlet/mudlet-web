@@ -60,6 +60,11 @@ export function parseMssp(body: string, decode: (bytes: string) => string = defa
             if (i < n && body.charCodeAt(i) === VAL) { i++; continue; }
             break;
         }
+        // A game that writes a value one line at a time (a description, say)
+        // ends each line, and sometimes leads the value, with a CRLF. Mudlet
+        // keeps the breaks inside a value as plain newlines and drops the ones
+        // either side of it.
+        value = value.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
         if (name) out.push({ name, value });
     }
     return out;

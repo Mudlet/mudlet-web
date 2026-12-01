@@ -532,8 +532,14 @@ export class FormatState {
                     this.background = undefined;
                     break;
                 case 38:
-                case 48: {
+                case 48:
+                case 58: {
                     const isForeground = code === 38;
+                    // 58 is the underline colour, which Mudlet does not draw —
+                    // but it is spelled like the other two, and its arguments
+                    // must be stepped over the same way or `58;5;9` reads the 5
+                    // as blink.
+                    const draw = code !== 58;
                     // The `38;5;n` spelling puts each piece in its own
                     // parameter, so this reads the ones that follow — and only
                     // plain numbers count, since a sub-parameter group belongs
@@ -569,7 +575,7 @@ export class FormatState {
                         // is a zero — the same as writing `38;5;0`.
                         const index = present(2) ? at(2) : 0;
                         const color = index === undefined ? undefined : xtermColor(index);
-                        if (color) {
+                        if (color && draw) {
                             // decodeSGR38 and decodeSGR48 both clear
                             // mIsDefaultColor for an index below 16.
                             if (index! < 16) this.ansiColored = true;
@@ -591,7 +597,8 @@ export class FormatState {
                             g: channel(3 + shift),
                             b: channel(4 + shift),
                         };
-                        if (isForeground) this.setForeground(color, color);
+                        if (!draw) { /* underline colour: not drawn */ }
+                        else if (isForeground) this.setForeground(color, color);
                         else this.background = color;
                         i += 4 + shift;
                     } else if (mode === 3 || mode === 4) {

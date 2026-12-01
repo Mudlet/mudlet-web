@@ -1,7 +1,7 @@
 import type { MudSession, ScriptLogSource, ShowSentTextMode, BlankLinesBehaviour } from '../mud/MudSession';
 import type { TelnetNegotiatorFlags } from '../mud/connection/TelnetNegotiator';
 import { splitSentCommands } from '../mud/commandSplit';
-import { mxpOpenableAddress } from '../mud/protocol/mxp';
+import { mxpGameLinkAddress, mxpOpenableAddress, parseGameLinkAddress } from '../mud/protocol/mxp';
 import type { AliasEngine } from '../mud/aliases/AliasEngine';
 import type { TriggerEngine } from '../mud/triggers/TriggerEngine';
 import type { TimerEngine } from '../mud/timers/TimerEngine';
@@ -128,23 +128,23 @@ const RGB_KEY_NONE: RgbKey = NaN;
 /**
  * The OSC 8 link style a cell is drawn in, as TBuffer commits it onto the
  * cell: the link's own style, and for a link the game marks as already
- * selected its selected style over that — which then `replaces` the
- * formatting the game wrapped the link in rather than adding to it. Any other
- * link is committed in its `:link` state, so its `:any-link` and `:link`
- * styles go over its own (TBuffer::getEffectiveHyperlinkStyling for
- * StateDefault). Undefined for a cell with no styled link.
+ * selected its selected style over that. Any other link is committed in its
+ * `:link` state, so its `:any-link` and `:link` styles go over its own
+ * (TBuffer::getEffectiveHyperlinkStyling for StateDefault). Either way the
+ * style goes over the formatting the game wrapped the link in — what it does
+ * not set, such as an italic, is kept. Undefined for a cell with no styled link.
  */
-function linkStyleOf(state: FormatStateSnapshot | undefined): { style: LinkStateStyle; replaces: boolean } | undefined {
+function linkStyleOf(state: FormatStateSnapshot | undefined): { style: LinkStateStyle } | undefined {
     const config = state?.hyperlink?.config;
     const base = config?.style;
     if (!base) return undefined;
     const states = base.states;
     const selected = config.selection?.selected ? states?.selected : undefined;
-    if (selected) return { style: { ...base, ...selected }, replaces: true };
+    if (selected) return { style: { ...base, ...selected } };
     const anyLink = states?.['any-link'];
     const unvisited = states?.link;
-    if (!anyLink && !unvisited) return { style: base, replaces: false };
-    return { style: { ...base, ...anyLink, ...unvisited }, replaces: false };
+    if (!anyLink && !unvisited) return { style: base };
+    return { style: { ...base, ...anyLink, ...unvisited } };
 }
 
 /**
@@ -1394,6 +1394,8 @@ export class ScriptingAPI {
         // Mudlet `sysBufferShrinkEvent("main", linesRemoved)` — named user
         // windows have the same hook wired in WindowManager.registerConsole.
         this.mainConsole.onBufferShrink = (n) => {
+            // A view held mid batch stands after the same lines it did.
+            if (this.heldScrollEnd !== null) this.heldScrollEnd = Math.max(0, this.heldScrollEnd - n);
             this.session.windows.noteLinesRemoved('main', n);
             this.host.raiseEvent('sysBufferShrinkEvent', ['main', n]);
         };
@@ -3577,6 +3579,9 @@ export class ScriptingAPI {
         }
         if (!win || win === 'main') {
             this.drainMain();
+            // Desktop draws a link as soon as it is echoed, which takes a view
+            // held mid batch on to the end.
+            this.showMainEnd();
         } else {
             this.drainWindowConsole(win, con);
         }
@@ -3702,8 +3707,10 @@ export class ScriptingAPI {
             // nothing, as an address the desktop cannot open does nothing.
             return {
                 onClick: () => {
+                    if (!isLive()) return;
                     const address = mxpOpenableAddress(payload);
-                    if (isLive() && address) this.openUrl(address);
+                    if (address) this.openUrl(address);
+                    else if (mxpGameLinkAddress(payload)) this.connectFromGameLink(payload);
                 },
                 title: hint || undefined,
                 autoUnderline: true,
@@ -4306,8 +4313,8 @@ export class ScriptingAPI {
         const state = buf.getStateAt(pos);
         const link = linkStyleOf(state);
         return channel === 'foreground'
-            ? link?.style.foreground ?? (link?.replaces ? undefined : state?.foreground)
-            : link?.style.background ?? (link?.replaces ? undefined : state?.background);
+            ? link?.style.foreground ?? state?.foreground
+            : link?.style.background ?? state?.background;
     }
 
     /** The background setBackgroundColor gave a miniconsole or user window,
@@ -4408,11 +4415,10 @@ export class ScriptingAPI {
         const background = this.readColorAt(buf, pos, 'background', console);
         const backgroundAlpha = this.readBackgroundAlphaAt(buf, pos, console);
         const state = buf.getStateAt(pos);
-        // A link's own style wins over the run's; a link drawn in its selected
-        // style has that in place of the formatting the game wrapped it in.
-        const link = linkStyleOf(state);
-        const linkStyle = link?.style;
-        const sgr = link?.replaces ? undefined : state;
+        // A link's own style wins over the run's, its selected style included;
+        // what it leaves unset is the formatting the game wrapped it in.
+        const linkStyle = linkStyleOf(state)?.style;
+        const sgr = state;
         // A link's own styling adds an underline to the cell without clearing
         // the one SGR put there, so the cell can carry two at once and only what
         // the painter draws is the honest answer. Mudlet resolves it in
@@ -4508,7 +4514,11 @@ export class ScriptingAPI {
         // Which line the cursor was on before this one was appended, so a line
         // fed from inside a trigger can hand the outer pass its own line back.
         this.outerTriggerLines.push(this.triggerLineDepth > 0 ? this.mainConsole.getLineNumber() : -1);
-        if (this.triggerLineDepth === 0) this.passStartLastLine = this.mainConsole.lastLineNumber();
+        // The view stays where it was when the batch began — just past its
+        // lines from before — until the batch is handled; see heldScrollEnd.
+        if (this.triggerLineDepth === 0 && this.heldScrollEnd === null) {
+            this.heldScrollEnd = this.mainConsole.lastLineNumber() + 1;
+        }
         this.mainConsole.appendLine(buffer);
         this.mainConsole.suspendOpenLine(true);
         this.inTriggerProcessing = true;
@@ -4565,6 +4575,16 @@ export class ScriptingAPI {
         this.mainConsole.suspendOpenLine(false);
         this.echoOnMatchedLine = false;
         this.triggerEchoLines = 0;
+        if (this.scrollHolds === 0) this.heldScrollEnd = null;
+        // A trigger cleared the console from this line, leaving it as the one
+        // empty line. Desktop's line ends there and stays, so the next line
+        // comes after it — unless the trigger deleted it or wrote past it.
+        const cleared = this.clearedPassLine;
+        this.clearedPassLine = null;
+        if (cleared && this.mainConsole.getLineCount() === -1 && this.mainConsole.getLines(0, 1)[0] === '') {
+            cleared.clear();
+            this.mainConsole.appendLine(cleared);
+        }
         // NB: the trigger selection is intentionally NOT cleared here. Mudlet
         // leaves a selection made inside a trigger in place, so a script can read
         // it back via getSelection() after the line is processed (e.g. UI_spec's
@@ -4819,11 +4839,38 @@ export class ScriptingAPI {
      *  processed rather than opening lines, so the line count leaves them out
      *  until the pass is over. See {@link getLineCount}. */
     private triggerEchoLines = 0;
-    /** The main console's last line when the outermost trigger pass began.
-     *  The view is not moved on until the pass is over (desktop finalises the
-     *  main console only at depth 0), so getScroll() reports no further than
-     *  this while it runs, however many lines a trigger feeds in meanwhile. */
-    private passStartLastLine = 0;
+    /** Where the main console's view stands while a batch of lines — a
+     *  feedTriggers call, a packet from the game — is handled: just past the
+     *  lines it held before the batch began. Desktop moves the view on to the
+     *  new lines only once the whole batch is handled, so getScroll() reports
+     *  no further than this while triggers run, however many lines the batch
+     *  or a trigger's own feed adds meanwhile. It follows the lines it stands
+     *  after — less any the scrollback trims — and moves to the end at once
+     *  when a trigger adds to the console the way desktop draws immediately
+     *  (echoLink, appendBuffer, paste), scrolls it to the end, or clears it.
+     *  Null outside a batch. */
+    private heldScrollEnd: number | null = null;
+    /** The line a trigger pass cleared the main console from; see endLine. */
+    private clearedPassLine: AnsiAwareBuffer | null = null;
+    /** How many batches are being handled — more than one when a trigger
+     *  calls feedTriggers. The view is let go when the outermost one ends. */
+    private scrollHolds = 0;
+
+    /** Brackets one batch of lines (ScriptingEngine.processFlushBatch); see
+     *  {@link heldScrollEnd}. */
+    holdMainScroll(): void {
+        this.scrollHolds++;
+    }
+
+    releaseMainScroll(): void {
+        this.scrollHolds = Math.max(0, this.scrollHolds - 1);
+        if (this.scrollHolds === 0 && this.triggerLineDepth === 0) this.heldScrollEnd = null;
+    }
+
+    /** Move a held view on to the main console's end now. */
+    private showMainEnd(): void {
+        if (this.heldScrollEnd !== null) this.heldScrollEnd = this.getLastLineNumber('main') + 1;
+    }
     /** Per nested line, the line the outer pass was on. See beginLine. */
     private outerTriggerLines: number[] = [];
 
@@ -5268,7 +5315,7 @@ export class ScriptingAPI {
     getScroll(windowName?: string): number {
         const name = windowName || 'main';
         let last = Math.max(0, this.getLastLineNumber(name));
-        if (name === 'main' && this.triggerLineDepth > 0) last = Math.min(last, this.passStartLastLine);
+        if (name === 'main' && this.triggerLineDepth > 0 && this.heldScrollEnd !== null) last = Math.min(last, this.heldScrollEnd);
         // getScrollLine measures the DOM, and a console whose panel hasn't been
         // laid out measures as 0 — which would claim a 30-line buffer is
         // scrolled to the very top. Nothing has scrolled it, so it is at the
@@ -5291,6 +5338,7 @@ export class ScriptingAPI {
         // trigger's scrollDown() to it goes on following the output. Mid pass
         // that count is the script's, not the renderer's.
         if (lineNumber !== undefined && lineNumber >= 0 && lineNumber >= this.getLastLineNumber(name)) lineNumber = undefined;
+        if (name === 'main' && lineNumber === undefined) this.showMainEnd();
         return this.session.windows.scrollToLine(name, lineNumber);
     }
 
@@ -5884,9 +5932,16 @@ export class ScriptingAPI {
             // behind it is emptied too. Clearing only the view left getLines /
             // getLineCount / the cursor reporting lines the player could no
             // longer see — Mudlet's clearWindow empties the buffer itself.
+            // Mid trigger pass the line being processed is the buffer's last
+            // line, and desktop's clear empties it rather than taking it away:
+            // it is the one line left, and once its pass ends it stays, so the
+            // lines after it follow it. See endLine.
+            const live = this.triggerLineDepth === 1 ? this.lineColorLive[0] : undefined;
+            this.clearedPassLine = live && this.mainConsole.lineIndexOf(live) >= 0 ? live : null;
             this.mainConsole.clear();
             // The lines the pass's echoes completed went with the rest.
             this.triggerEchoLines = 0;
+            this.showMainEnd();
             this.session.events.emit('script.clearwindow');
             this.session.windows.clearSplit('main');
         } else if (this.buffers.has(name)) {
@@ -6316,11 +6371,14 @@ export class ScriptingAPI {
                 if (!matched) buf.rerender();
                 this.echoMain('\n');
                 this.drainMain();
+                this.showMainEnd();
                 return;
             }
         }
         con.appendBuffer(this.clipboard.clone());
-        if (isMain) this.drainMain();
+        // TConsole::appendBuffer draws what it added at once, taking a view
+        // held mid batch on to the end.
+        if (isMain) { this.drainMain(); this.showMainEnd(); }
         else this.drainWindowConsole(windowName!, con);
     }
 
@@ -6359,7 +6417,7 @@ export class ScriptingAPI {
             return;
         }
         con.appendBuffer(this.clipboard.clone());
-        if (isMain) this.drainMain();
+        if (isMain) { this.drainMain(); this.showMainEnd(); }
         else this.drainWindowConsole(windowName!, con);
     }
 
@@ -7766,14 +7824,15 @@ export class ScriptingAPI {
      * mud-mode) so they survive a reload — the analogue of Mudlet's profile
      * write. Returns false for an out-of-range port.
      */
-    connectToServer(host: string, port = 23, save = false): boolean {
+    connectToServer(host: string, port = 23, save = false, tls?: boolean): boolean {
         if (!Number.isFinite(port) || port < 1 || port > 65535) return false;
         const state = useAppStore.getState();
         const conn = state.connections.find(c => c.id === this.connectionId);
+        const tlsOverride = tls === undefined ? {} : { tls };
         const url = connectionUrl(
             conn
-                ? { ...conn, mode: 'mud', host, port }
-                : { id: this.connectionId, name: '', mode: 'mud', host, port },
+                ? { ...conn, mode: 'mud', host, port, ...tlsOverride }
+                : { id: this.connectionId, name: '', mode: 'mud', host, port, ...tlsOverride },
             state.client.userProxyUrl,
         );
         if (!url) return false;
@@ -7783,6 +7842,22 @@ export class ScriptingAPI {
         this.connectTarget = { host, port, url, dials: this.session.dialCount };
         this.dialConnect(url);
         return true;
+    }
+
+    /**
+     * Mudlet `connectFromGameLink(url)` — what an MXP `<A>` to a `telnet://` or
+     * `telnets://` address runs. The game chose the address, so the player is
+     * asked before the profile is moved to it; a `telnets://` one is dialled
+     * with TLS. Answers false, connecting nowhere, for anything that is not a
+     * game address with a host, or when the player declines.
+     */
+    connectFromGameLink(url: string): boolean {
+        const target = parseGameLinkAddress(String(url ?? ''));
+        if (!target) return false;
+        const where = `${target.host}:${target.port}${target.tls ? ' (secure)' : ''}`;
+        if (typeof window === 'undefined' || typeof window.confirm !== 'function') return false;
+        if (!window.confirm(`The game is asking to connect you to ${where}. Connect?`)) return false;
+        return this.connectToServer(target.host, target.port, false, target.tls);
     }
 
     /**

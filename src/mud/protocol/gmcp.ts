@@ -174,15 +174,13 @@ const parseGmcpPayload = (
     const { text: gmcpData, malformed } = fromByteString(rawBody);
     if (!gmcpData.length) return;
 
-    // Name and body are separated by the first space — unless a newline comes
-    // first, in which case that is the separator instead. Games do pretty-print
+    // Name and body are separated by the first space — or newline, whichever
+    // comes first. Games do pretty-print
     // their GMCP, and `Room.Info\n{...}` is a name and a body, not a module name
     // with a newline in it (cTelnet::setGMCPVariables makes the same choice).
-    const firstSpace = gmcpData.indexOf(" ");
-    const firstNewline = gmcpData.indexOf("\n");
-    const sep = (firstSpace !== -1 && (firstNewline === -1 || firstSpace < firstNewline))
-        ? firstSpace
-        : firstNewline;
+    // A tab or the CR of a CRLF separates them the same way, and none of the
+    // separator is kept in the name.
+    const sep = gmcpData.search(/[ \t\r\n]/);
     const type = (sep === -1 ? gmcpData : gmcpData.substring(0, sep)).trim();
     let payload = sep === -1 ? "" : gmcpData.substring(sep + 1);
 

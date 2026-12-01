@@ -341,6 +341,25 @@ export function mxpOpenableAddress(href: string): string {
     return kept.length ? `${recipients}?${kept.join("&")}` : recipients;
 }
 
+/** The game address an `<A>` to `href` connects to — a `telnet://` or
+ *  `telnets://` one with a host — or `""` when it is not one. Desktop connects
+ *  to these itself, asking the player first, rather than handing them to the
+ *  system's opener (TMxpLinkTagHandler::actionFor). */
+export function mxpGameLinkAddress(href: string): string {
+    return /^telnets?:\/\/[^/:?#@\s]+(?::\d*)?(?:[/?#]|$)/i.test(href) ? href : "";
+}
+
+/** The host, port and TLS flag of a {@link mxpGameLinkAddress} address, or
+ *  null when it is not one. A port left off is the scheme's own (23, 992). */
+export function parseGameLinkAddress(href: string): { host: string; port: number; tls: boolean } | null {
+    const m = /^(telnets?):\/\/([^/:?#@\s]+)(?::(\d*))?(?:[/?#]|$)/i.exec(href);
+    if (!m) return null;
+    const tls = m[1].toLowerCase() === "telnets";
+    const port = m[3] ? Number(m[3]) : tls ? 992 : 23;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return { host: m[2], port, tls };
+}
+
 const MAX_PENDING = 256;
 /** How many links that carry an `EXPIRE` name are remembered. A link that
  *  falls off the end can no longer be retired — Mudlet's store recycles its ids
@@ -1370,7 +1389,9 @@ export class MxpParser {
         const target = link.href.replace(/&text;/gi, text);
         if (link.tag === "a") {
             const address = mxpOpenableAddress(target);
-            return [address ? `openUrl(${quoteLuaLiteral(address)})` : ""];
+            if (address) return [`openUrl(${quoteLuaLiteral(address)})`];
+            const game = mxpGameLinkAddress(target);
+            return [game ? `connectFromGameLink(${quoteLuaLiteral(game)})` : ""];
         }
         const command = link.kind === "prompt" ? "printCmdLine" : "send";
         const cmds = target.split("|").filter(c => c.trim().length > 0);
@@ -1480,7 +1501,8 @@ export class MxpParser {
             const actions = this.linkActions(link, link.content);
             if (this.currentLink?.id === link.id && this.isLinkLive(link.id)) this.currentLink.actions = actions;
             // An <A> keeps its "url" kind whatever its address: Mudlet's action
-            // for one is always openUrl(…), so nothing in it reaches the game.
+            // for one is openUrl(…) or connectFromGameLink(…), so nothing in it
+            // reaches the game.
             const kind = link.kind;
             if (payload && end > link.start) {
                 // Split, but not trimmed: a trailing space is part of the command a
@@ -1582,7 +1604,7 @@ export class MxpParser {
         if (toks.length === 0) return false;
         const name = toks[0].value;
         if (!name) return false;
-        let del = false;
+        let del = false, add = false, remove = false;
         let value = "";
         let valueSeen = false;
         for (let k = 1; k < toks.length; k++) {
@@ -1590,11 +1612,28 @@ export class MxpParser {
             if (t.key !== undefined) continue;
             const up = t.value.toUpperCase();
             if (up === "DELETE") del = true;
-            else if (up === "PRIVATE" || up === "PUBLISH" || up === "ADD" || up === "REMOVE") continue;
+            else if (up === "ADD") add = true;
+            else if (up === "REMOVE") remove = true;
+            else if (up === "PRIVATE" || up === "PUBLISH") continue;
             else if (!valueSeen) { value = t.value; valueSeen = true; }
         }
-        if (del) { this.entities.delete(name.toLowerCase()); return true; }
-        this.entities.set(name.toLowerCase(), value);
+        const key = name.toLowerCase();
+        if (del) { this.entities.delete(key); return true; }
+        // ADD and REMOVE treat the entity as a `|`-separated list. A list is
+        // built from the entity's custom value only — one never defined, or a
+        // standard entity no custom one has replaced, starts from nothing — and
+        // an empty value is a list with no items, so the first ADD is not
+        // preceded by a separator. REMOVE from an entity with no custom value
+        // has nothing to remove and leaves it as it was.
+        if (add || remove) {
+            const current = this.entities.get(key);
+            if (current === undefined && remove) return true;
+            const items = current ? current.split("|") : [];
+            if (add) items.push(value);
+            this.entities.set(key, (remove ? items.filter(item => item !== value) : items).join("|"));
+            return true;
+        }
+        this.entities.set(key, value);
         return true;
     }
 
