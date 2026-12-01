@@ -251,11 +251,11 @@ describe('Lua error handling matches desktop (#330)', () => {
       expect(record()).toBe('fired');
     });
 
-    it('tempKey is made but not active, and does not fire', () => {
-      const id = t.run(`return tempKey(0x41, "x = = 1")`) as number;
-      expect(typeof id).toBe('number');
-      expect(t.api.keys.hasTemp(id)).toBe(true);
-      expect(t.api.keys.isTempEnabled(id)).toBe(false);
+    // Unlike the triggers, a key whose body does not compile is not made at
+    // all: tempKey answers -1 and the reason, as tempTimer does (KeyBinds_spec).
+    it('tempKey is refused with -1 and the reason, and nothing fires', () => {
+      expect(t.run(`return tempKey(0x41, "x = = 1")`)).toBe(-1);
+      expect(t.run(`return select(2, tempKey(0x41, "x = = 1"))`)).toMatch(/^unable to compile "x = = 1", reason: /);
       const event = { code: 'KeyA', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false } as KeyboardEvent;
       expect(t.api.keys.processTemp(event)).toBe(false);
       const good = t.run(`return tempKey(0x41, "rec('key')")`) as number;

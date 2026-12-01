@@ -14,8 +14,11 @@ All 133 `*_spec.lua` files from Mudlet's tests directory are synced verbatim,
 together with the `fixtures/` several of them read — a map to import, packages
 to install. A spec without its fixture fails on a missing file rather than on a
 parity gap, so the fixtures are as much part of the corpus as the specs.
-`LuaRuntime.ts` serves both at `/lua/specs/…`, which is where a spec's
-`debug.getinfo(1, "S").source` points it.
+`LuaRuntime.ts` serves both at `/specs/…`, which is where a spec's
+`debug.getinfo(1, "S").source` points it — beside the bundled Lua's `/lua/`,
+not under it, as desktop keeps `tests/` beside `lua/`: DebugTools.lua takes
+every file under its own folder for Mudlet's library when it names the line
+that called printError() or printDebug().
 
 Not copied: `.busted`, the readmes, and `fixtures/packages/build-fixtures.sh` —
 Mudlet's own runner housekeeping. The `fixtures/packages/sources/` tree that

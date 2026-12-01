@@ -218,7 +218,12 @@ export class SessionLogger {
     private logBackground = DEFAULT_LOG_BG;
     private logForeground = DEFAULT_LOG_FG;
 
+    /** Why the last {@link startFileLog} opened no file, when it refused one
+     *  rather than failed: shown to the script that asked. */
+    openRefusal: string | null = null;
+
     private openLogFile(format?: LogFormat): void {
+        this.openRefusal = null;
         if (!this.vfs) return;
         const d = new Date();
         const p = (n: number, w = 2) => String(n).padStart(w, '0');
@@ -238,6 +243,15 @@ export class SessionLogger {
             if (this.logHtml) {
                 const lines = existing.split('\n');
                 const open = lines.findIndex(l => l.includes('<body><div>'));
+                // A file with something in it that is not one of Mudlet's HTML
+                // logs is someone's own document: rebuilding it as a log would
+                // throw its contents away, so logging is refused instead. An
+                // editor's leftover newline or byte order mark is not content.
+                if (open < 0 && existing.replace(/^\xef\xbb\xbf|^\ufeff/, '').trim() !== '') {
+                    this.openRefusal = `${path} is not a Mudlet HTML log, so logging was not started over it`;
+                    this.logFilePath = null;
+                    return;
+                }
                 let body = '  <body><div>\n';
                 if (open >= 0) {
                     const close = lines.findIndex((l, i) => i > open && l.includes('</div></body>'));

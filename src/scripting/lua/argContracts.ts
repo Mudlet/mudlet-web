@@ -695,7 +695,7 @@ function checkLua(fn: string, arg: Arg, v: string, p: string): string {
             break;
         case 'i':
             body = `do local x = ${v} if type(x) ~= 'number' then if not isN(x) then ${fail} end x = tonumber(x) end`
-                + ` if x >= 2147483648 or x <= -2147483649 then error(MO(${luaStr(fn)}, ${p}, ${what}, ${v}), 2) end end`;
+                + ` if not (x < 2147483648 and x > -2147483649) then error(MO(${luaStr(fn)}, ${p}, ${what}, ${v}), 2) end end`;
             break;
         case 'b':
             body = `if type(${v}) ~= 'boolean' then ${fail} end`;

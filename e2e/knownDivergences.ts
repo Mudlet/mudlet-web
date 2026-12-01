@@ -251,8 +251,30 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
             name: 'Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / closes after resetProfile() then closeProfile()',
             reason: TORN_DOWN_REASON,
         },
+        {
+            name: 'Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / does not reuse an http request id after resetProfile()',
+            reason:
+                TORN_DOWN_REASON
+                + ' What this one adds holds within one profile here: request ids come from a counter kept for '
+                + 'the life of the page (HttpService), not of the runtime, so the fresh runtime a resetProfile() '
+                + 'builds goes on counting where the old one stopped and a reply still in flight from before the '
+                + 'reset never shares an id with a request made after it.',
+        },
     ],
     Networking: [
+        {
+            name: 'a connection attempt after disconnect() found nothing to disconnect / still reports the attempt failing',
+            reason:
+                'Needs the refused connection to come back while the spec waits in pumpEvents(). Here a dial is '
+                + 'a WebSocket to the telnet proxy, and its open, close and error events are delivered through the '
+                + 'browser\'s event loop, which a synchronous busted run is sitting on top of — pumpEvents drives '
+                + 'the queues Mudlet Web owns (its timers), not the network, so the attempt neither fails nor '
+                + 'connects before the spec gives up. What it guards holds: the flags a Disconnect raises are '
+                + 'cleared by the next dial rather than by a disconnection, so the attempt is still reported as '
+                + '"Unable to connect" and raises sysDisconnectionEvent — pinned by '
+                + 'tests/mud/connectionNotices.test.ts ("still reports an attempt made after a disconnect() that '
+                + 'found nothing to end").',
+        },
         {
             name: 'MMCP chat with a profile that closes / should hang up its calls when the profile running the server closes',
             reason:
@@ -331,6 +353,18 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
                 + 'siblings is what the mount exists to prevent, and opening it to satisfy a test would hand every '
                 + 'script in every profile the run of the others. The refusal itself is covered by a unit test '
                 + 'instead (tests/import/packageConfigRename.test.ts), which can assert it directly.',
+        },
+    ],
+    LuaErrorObjects: [
+        {
+            name: 'Tests reporting errors raised with something other than a string / should report each one with the type of what was raised',
+            reason:
+                SECOND_PROFILE_FROM_A_FOLDER
+                + 'It needs the second profile only to read back an error console with echoing to the main '
+                + 'console switched on, which nothing in Lua can do for the profile running the spec. What it '
+                + 'guards — an error raised with a table, a boolean, a function or nothing at all is reported '
+                + 'with the type of what was raised rather than dropped — is covered in this profile by Other_spec '
+                + '"still runs the handlers after one that raises a table, and reports it".',
         },
     ],
     ProfileFocus: [
