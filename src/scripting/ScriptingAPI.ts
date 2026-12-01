@@ -4846,8 +4846,9 @@ export class ScriptingAPI {
         const cleared = this.clearedPassLine;
         this.clearedPassLine = null;
         if (cleared && this.mainConsole.getLineCount() === -1 && this.mainConsole.getLines(0, 1)[0] === '') {
-            cleared.clear();
-            this.mainConsole.appendLine(cleared);
+            // A fresh empty line rather than the cleared one emptied in place:
+            // the line object is still what the session logger writes out.
+            this.mainConsole.appendLine(new AnsiAwareBuffer(''));
         }
         // NB: the trigger selection is intentionally NOT cleared here. Mudlet
         // leaves a selection made inside a trigger in place, so a script can read
