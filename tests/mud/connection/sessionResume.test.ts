@@ -300,6 +300,30 @@ describe('session resumption (client)', () => {
         expect(BrowserMockWebSocket.all.flatMap(s => s.controls()).some(c => c.type === 'session.resume')).toBe(false);
     });
 
+    it('times out an unanswered live end and retries it through the resume endpoint', () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+        try {
+            enable();
+            client.disconnect();
+            expect(ws.controls().at(-1)).toMatchObject({ type: 'session.end', ...sameSession });
+            vi.advanceTimersByTime(9_999);
+            expect(BrowserMockWebSocket.all).toHaveLength(1);
+            expect(warnings).toEqual([]);
+            vi.advanceTimersByTime(1);                       // the bounded end handshake expires
+            expect(ws.readyState).toBe(BrowserMockWebSocket.CLOSED);
+            expect(warnings.join()).toMatch(/to end the game session/);
+            expect(BrowserMockWebSocket.all).toHaveLength(2);
+            const retry = BrowserMockWebSocket.all[1];
+            expect(retry.url).toBe('wss://relay.test/relay/resume');
+            retry.onopen?.({});
+            expect(retry.controls()).toMatchObject([{ type: 'session.end', ...sameSession }]);
+            retry.text({ type: 'session.ended' });
+        } finally {
+            client.disconnect();
+            vi.useRealTimers();
+        }
+    });
+
     it('ends through the resume endpoint while away without flushing input, and reports an unanswered end', () => {
         enable();
         ws.drop();

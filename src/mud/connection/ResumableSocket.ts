@@ -4,6 +4,9 @@
 
 // A chosen memory ceiling, not a traffic-rate estimate.
 const MAX_UNSETTLED_BYTES = 1024 * 1024;
+// A network change can leave a socket reading OPEN but unable to answer. Bound only
+// the explicit end handshake, without imposing a lifetime on the retained session.
+const END_HANDSHAKE_TIMEOUT_MS = 10_000;
 
 type Control = Record<string, unknown>;
 type MessageData = ArrayBuffer | string;
@@ -59,6 +62,7 @@ export class ResumableSocket {
     private held: Uint8Array[] = [];
     private heldBytes = 0;
     private failure = false;
+    private endTimeout: ReturnType<typeof setTimeout> | null = null;
 
     constructor(private readonly baseUrl: string, protocols: string[] = []) {
         // Omit the empty subprotocol header, as on a plain connection.
@@ -242,9 +246,8 @@ export class ResumableSocket {
         ws.binaryType = 'arraybuffer';
         ws.onopen = () => {
             const { id: sessionId, secret } = session;
-            ws.send(JSON.stringify(this.phase === 'ended'
-                ? { type: 'session.end', sessionId, secret }
-                : { type: 'session.resume', sessionId, secret, output: this.received.toString(), inputAcked: this.acked.toString(), inputEnd: this.sent.toString() }));
+            if (this.phase === 'ended') this.sendEnd(ws, session);
+            else ws.send(JSON.stringify({ type: 'session.resume', sessionId, secret, output: this.received.toString(), inputAcked: this.acked.toString(), inputEnd: this.sent.toString() }));
         };
         this.follow(ws);
     }
@@ -255,8 +258,27 @@ export class ResumableSocket {
         ws.onclose = () => {
             if (this.dialing !== ws) return;
             this.dialing = null;
+            this.clearEndTimeout();
             this.onunreachable?.();
         };
+    }
+
+    private sendEnd(ws: WebSocket, session: { id: string; secret: string }): void {
+        ws.send(JSON.stringify({ type: 'session.end', sessionId: session.id, secret: session.secret }));
+        this.clearEndTimeout();
+        this.endTimeout = setTimeout(() => {
+            if (this.dialing !== ws) return;
+            this.dialing = null;
+            this.endTimeout = null;
+            ws.close();
+            this.onunreachable?.();
+            this.attempt();
+        }, END_HANDSHAKE_TIMEOUT_MS);
+    }
+
+    private clearEndTimeout(): void {
+        if (this.endTimeout !== null) clearTimeout(this.endTimeout);
+        this.endTimeout = null;
     }
 
     private verdict(ws: WebSocket, data: MessageData): void {
@@ -288,6 +310,7 @@ export class ResumableSocket {
         const ws = this.ws;
         const session = this.session;
         this.ws = null;
+        this.clearEndTimeout();
         this.dialing?.close();
         this.dialing = null;
         this.phase = 'ended';
@@ -299,7 +322,7 @@ export class ResumableSocket {
         }
         if (session !== null && ws?.readyState === WebSocket.OPEN) {
             this.follow(ws);                               // left open: a socket already closing drops the answer
-            ws.send(JSON.stringify({ type: 'session.end', sessionId: session.id, secret: session.secret }));
+            this.sendEnd(ws, session);
         } else {
             if (session !== null) this.attempt();
             ws?.close();
@@ -309,6 +332,7 @@ export class ResumableSocket {
 
     private finish(): void {
         this.phase = 'ended';
+        this.clearEndTimeout();
         this.session = null;
         this.held = [];
         this.heldBytes = 0;
