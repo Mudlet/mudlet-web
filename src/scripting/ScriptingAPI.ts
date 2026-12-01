@@ -7446,8 +7446,10 @@ export class ScriptingAPI {
     /** The counterpart of the extras {@link saveJsonMap} writes: an imported
      *  file's map-level settings, applied after the rooms have loaded. */
     applyJsonMapSettings(doc: Record<string, unknown>): void {
+        // Desktop clamps a hand-edited factor into the setting's own range
+        // rather than ignoring it: a file saying 1e300 loads as the largest.
         const scaling = Number(doc.mapSymbolFontFudgeFactor);
-        if (Number.isFinite(scaling)) this.setConfig('mapSymbolFontScaling', scaling);
+        if (Number.isFinite(scaling)) this.setConfig('mapSymbolFontScaling', Math.min(2, Math.max(0.5, scaling)));
         if (typeof doc.mapSymbolFontDetails === 'string' && doc.mapSymbolFontDetails) {
             // QFont::toString's first field is the family; the rest (size,
             // weight, style…) has nowhere to go in a family-only setting.
@@ -7458,7 +7460,13 @@ export class ScriptingAPI {
             this.setConfig('mapSymbolFontOnlyUseSelected', doc.onlyMapSymbolFontToBeUsed);
         }
         const marker = { ...this.jsonPlayerRoom };
-        const int = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : undefined);
+        // A hand-edited fraction rounds as qRound does (half away from zero);
+        // a number no int can hold reads as 0.
+        const int = (v: unknown) => {
+            if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+            const r = Math.sign(v) * Math.round(Math.abs(v));
+            return r >= -2147483648 && r <= 2147483647 ? r : 0;
+        };
         marker.style = int(doc.playerRoomStyle) ?? marker.style;
         marker.outerDiameter = int(doc.playerRoomOuterDiameterPercentage) ?? marker.outerDiameter;
         marker.innerDiameter = int(doc.playerRoomInnerDiameterPercentage) ?? marker.innerDiameter;
