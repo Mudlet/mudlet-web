@@ -128,23 +128,23 @@ const RGB_KEY_NONE: RgbKey = NaN;
 /**
  * The OSC 8 link style a cell is drawn in, as TBuffer commits it onto the
  * cell: the link's own style, and for a link the game marks as already
- * selected its selected style over that — which then `replaces` the
- * formatting the game wrapped the link in rather than adding to it. Any other
- * link is committed in its `:link` state, so its `:any-link` and `:link`
- * styles go over its own (TBuffer::getEffectiveHyperlinkStyling for
- * StateDefault). Undefined for a cell with no styled link.
+ * selected its selected style over that. Any other link is committed in its
+ * `:link` state, so its `:any-link` and `:link` styles go over its own
+ * (TBuffer::getEffectiveHyperlinkStyling for StateDefault). Either way the
+ * style goes over the formatting the game wrapped the link in — what it does
+ * not set, such as an italic, is kept. Undefined for a cell with no styled link.
  */
-function linkStyleOf(state: FormatStateSnapshot | undefined): { style: LinkStateStyle; replaces: boolean } | undefined {
+function linkStyleOf(state: FormatStateSnapshot | undefined): { style: LinkStateStyle } | undefined {
     const config = state?.hyperlink?.config;
     const base = config?.style;
     if (!base) return undefined;
     const states = base.states;
     const selected = config.selection?.selected ? states?.selected : undefined;
-    if (selected) return { style: { ...base, ...selected }, replaces: true };
+    if (selected) return { style: { ...base, ...selected } };
     const anyLink = states?.['any-link'];
     const unvisited = states?.link;
-    if (!anyLink && !unvisited) return { style: base, replaces: false };
-    return { style: { ...base, ...anyLink, ...unvisited }, replaces: false };
+    if (!anyLink && !unvisited) return { style: base };
+    return { style: { ...base, ...anyLink, ...unvisited } };
 }
 
 /**
@@ -4302,8 +4302,8 @@ export class ScriptingAPI {
         const state = buf.getStateAt(pos);
         const link = linkStyleOf(state);
         return channel === 'foreground'
-            ? link?.style.foreground ?? (link?.replaces ? undefined : state?.foreground)
-            : link?.style.background ?? (link?.replaces ? undefined : state?.background);
+            ? link?.style.foreground ?? state?.foreground
+            : link?.style.background ?? state?.background;
     }
 
     /** The background setBackgroundColor gave a miniconsole or user window,
@@ -4404,11 +4404,10 @@ export class ScriptingAPI {
         const background = this.readColorAt(buf, pos, 'background', console);
         const backgroundAlpha = this.readBackgroundAlphaAt(buf, pos, console);
         const state = buf.getStateAt(pos);
-        // A link's own style wins over the run's; a link drawn in its selected
-        // style has that in place of the formatting the game wrapped it in.
-        const link = linkStyleOf(state);
-        const linkStyle = link?.style;
-        const sgr = link?.replaces ? undefined : state;
+        // A link's own style wins over the run's, its selected style included;
+        // what it leaves unset is the formatting the game wrapped it in.
+        const linkStyle = linkStyleOf(state)?.style;
+        const sgr = state;
         // A link's own styling adds an underline to the cell without clearing
         // the one SGR put there, so the cell can carry two at once and only what
         // the painter draws is the honest answer. Mudlet resolves it in
