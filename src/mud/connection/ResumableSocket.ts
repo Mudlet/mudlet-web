@@ -111,11 +111,20 @@ export class ResumableSocket {
 
     private attach(ws: WebSocket): void {
         this.ws = ws;
+        let pendingError: Event | null = null;
         ws.binaryType = 'arraybuffer';
         ws.onopen = event => { if (this.ws === ws) this.onopen?.(event); };
         ws.onmessage = (event: MessageEvent<MessageData>) => { if (this.ws === ws) this.message(event); };
-        ws.onclose = event => { if (this.ws === ws) this.closed(event); };
-        ws.onerror = event => { if (this.ws === ws) this.onerror?.(event); };
+        ws.onclose = event => {
+            if (this.ws !== ws) return;
+            if (pendingError !== null && this.phase !== 'live' && this.phase !== 'away') this.onerror?.(pendingError);
+            this.closed(event);
+        };
+        ws.onerror = event => {
+            if (this.ws !== ws) return;
+            if (this.phase === 'live') pendingError = event;
+            else this.onerror?.(event);
+        };
     }
 
     private message(event: MessageEvent<MessageData>): void {

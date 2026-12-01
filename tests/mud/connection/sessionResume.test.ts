@@ -14,6 +14,7 @@ describe('session resumption (client)', () => {
     let events: string[];
     let errors: string[];
     let warnings: string[];
+    let transportErrors: unknown[];
     let shown: string;
     let ws: BrowserMockWebSocket;
 
@@ -25,12 +26,14 @@ describe('session resumption (client)', () => {
         events = [];
         errors = [];
         warnings = [];
+        transportErrors = [];
         shown = '';
         for (const name of ['client.connect', 'client.established', 'client.disconnect', 'client.detached', 'client.resumed', 'charmode.detected'] as const) {
             bus.on(name, () => events.push(name));
         }
         bus.on('client.error', m => errors.push(m));
         bus.on('client.warning', m => warnings.push(m));
+        bus.on('error', error => transportErrors.push(error));
         bus.on('flushLines', groups => { shown += groups.map(g => g.text).join(''); });
         client = new MudClient({ url: PROXY }, bus);
         client.connect();
@@ -237,6 +240,24 @@ describe('session resumption (client)', () => {
         dial.drop();
         expect(events.at(-1)).toBe('client.detached');
         expect(resume().url).toBe('wss://relay.test/relay/resume');
+    });
+
+    it('forwards a live socket error only when the following close ends the session', () => {
+        enable();
+        const transient = new Event('error');
+        ws.onerror?.(transient);
+        expect(transportErrors).toEqual([]);
+        ws.drop();
+        expect(transportErrors).toEqual([]);                 // a detach is not a disconnected game
+        const dial = resume();
+        dial.text({ type: 'session.resumed', input: '0', backendConnected: true });
+        const terminal = new Event('error');
+        dial.onerror?.(terminal);
+        expect(transportErrors).toEqual([]);
+        dial.text({ type: 'session.ended' });
+        dial.drop();
+        expect(transportErrors).toEqual([terminal]);
+        expect(events).toEqual(['client.detached', 'client.resumed', 'client.disconnect']);
     });
 
     it('lets a socket replaced by a later connect() report nothing about the one that replaced it', () => {
