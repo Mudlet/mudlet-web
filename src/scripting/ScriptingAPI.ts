@@ -520,7 +520,8 @@ const CONFIG_PERSIST_ONLY: Record<string, {
     // vetted by Bridge.lua. The map's sixteen environment colours start as the
     // console's defaults, as Host's do.
     mapRoomBorderColor:             { type: 'str',  default: '#000000' },
-    mapRoomBorderSize:              { type: 'num',  default: 1, range: [1, 100] },
+    // TLuaInterpreter::setConfig: any finite number of at least 1 (Host::mRoomBorderSize, 10 by default)
+    mapRoomBorderSize:              { type: 'num',  default: 10, range: [1, Number.MAX_VALUE] },
     mapLargeAreaExitArrows:         { type: 'bool', default: false },
     mapShowSpecialExitMarkers:      { type: 'bool', default: true },
     ...Object.fromEntries(ANSI_CONFIG_NAMES.map((name, i) =>
@@ -589,7 +590,8 @@ const PLAYER_ROOM_STYLES = ['original', 'redRing', 'blueYellowRing', 'customRing
 /** Bounds of the numeric preference keys, as the refusal names them. */
 const PREFERENCE_RANGES: Record<string, readonly [number, number]> = {
     consoleBufferSize: [MIN_CONSOLE_BUFFER_SIZE, MAX_CONSOLE_BUFFER_SIZE],
-    mapPlayerRoomOuterDiameter: [0, 200],
+    // the preferences' spin boxes, which TLuaInterpreter::setConfig checks against
+    mapPlayerRoomOuterDiameter: [50, 200],
     mapPlayerRoomInnerDiameter: [0, 96],
 };
 

@@ -7993,6 +7993,23 @@ do
                 return "mapExitSize must be a number of at least 1, got " .. qtNumber(n)
             end
         end,
+        mapRoomBorderSize = function(n)
+            if not (n >= 1 and n < math.huge) then
+                return "mapRoomBorderSize must be a number of at least 1, got " .. qtNumber(n)
+            end
+        end,
+        mapPlayerRoomOuterDiameter = function(n)
+            n = int(n)
+            if not (n >= 50 and n <= 200) then
+                return "mapPlayerRoomOuterDiameter must be from 50 to 200, got " .. n
+            end
+        end,
+        mapPlayerRoomInnerDiameter = function(n)
+            n = int(n)
+            if not (n >= 0 and n <= 96) then
+                return "mapPlayerRoomInnerDiameter must be from 0 to 96, got " .. n
+            end
+        end,
         undoServerWrapWidth = function(n)
             n = int(n)
             if not (n >= 20 and n <= 500) then
