@@ -1380,6 +1380,13 @@ export class LuaRuntime implements IScriptingRuntime {
             this.api.labels.setAccessibleButton(name, role === 'button' ? true : role === 'text' ? false : undefined));
         this.lua.global.set('__mudlet_getLabelAccessibleRole', (name: string) =>
             this.api.labels.getAccessibleRole(name) ?? 'text');
+        // setLabelAccessibleValue's reading; Bridge.lua has checked the numbers.
+        this.lua.global.set('__mudlet_setLabelAccessibleValue', (name: string, value: number, min: number, max: number) =>
+            this.api.labels.setAccessibleValue(name, { value, min, max }));
+        this.lua.global.set('__mudlet_clearLabelAccessibleValue', (name: string) =>
+            this.api.labels.setAccessibleValue(name, undefined));
+        this.lua.global.set('__mudlet_getLabelAccessibleValue', (name: string) =>
+            this.api.labels.getAccessibleValue(name) ?? null);
         this.lua.global.set('__mudlet_setLabelLiveRegion', (name: string, mode: string) =>
             this.api.labels.setLiveRegion(name, mode as 'off' | 'polite' | 'assertive'));
         this.lua.global.set('__mudlet_getLabelLiveRegion', (name: string) =>

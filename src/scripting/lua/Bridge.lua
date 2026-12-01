@@ -2916,6 +2916,40 @@ do
             end
         end)
         getLabelLiveRegion = getter(__mudlet_getLabelLiveRegion)
+
+        -- A reading for a screen reader to give, as for a gauge's back label;
+        -- the role becomes "progressbar" while it is set (a button stays one).
+        local function finite(x) return x == x and x ~= math.huge and x ~= -math.huge end
+        function setLabelAccessibleValue(name, value, minimum, maximum)
+            name = __mudlet_str(name) or name
+            if name == "" then return nil, EMPTY end
+            value, minimum, maximum = tonumber(value), tonumber(minimum) or 0, tonumber(maximum) or 100
+            if not (finite(value) and finite(minimum) and finite(maximum)) then
+                return nil, "the value, minimum and maximum must be finite numbers"
+            end
+            if minimum >= maximum then
+                return nil, string.format("the minimum (%s) must be less than the maximum (%s)", minimum, maximum)
+            end
+            local err = lookup(name)
+            if err then return nil, err end
+            __mudlet_setLabelAccessibleValue(name, value, minimum, maximum)
+            return true
+        end
+        function getLabelAccessibleValue(name)
+            name = __mudlet_str(name) or name
+            local err = lookup(name)
+            if err then return nil, err end
+            local reading = __mudlet_getLabelAccessibleValue(name)
+            if not reading then return nil end
+            return reading.value, reading.min, reading.max
+        end
+        function clearLabelAccessibleValue(name)
+            name = __mudlet_str(name) or name
+            local err = lookup(name)
+            if err then return nil, err end
+            __mudlet_clearLabelAccessibleValue(name)
+            return true
+        end
     end
 
     -- getLabelStyleSheet answers "" for a label that exists but has no CSS, so

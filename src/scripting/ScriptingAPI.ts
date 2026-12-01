@@ -12,7 +12,7 @@ import { timeZoneAbbreviation, timeZoneLongName, timeZoneOffset } from '../utils
 import { getBrand } from '../branding';
 import type { WindowHandle, WindowOpenOptions } from '../ui/windows/types';
 import { MAP_WIDGET_ID, MAPPER_WIDGET_ID, mapViewWindowId } from '../ui/windows/types';
-import type { LabelManager, LabelCreateOptions, LabelMouseEvent, LabelWheelEvent, LabelLiveRegion } from '../ui/labels/LabelManager';
+import type { LabelManager, LabelCreateOptions, LabelMouseEvent, LabelWheelEvent, LabelLiveRegion, LabelAccessibleValue } from '../ui/labels/LabelManager';
 import { classifyLabelLink } from '../ui/labels/labelLinks';
 import { styleSheetWithoutBackgroundImage } from '../ui/labels/labelModel';
 import { AddonCommandRegistry } from '../ui/commands/addonCommands';
@@ -1096,6 +1096,12 @@ class ScriptingLabelsAPI {
     }
     getAccessibleRole(name: string): string | undefined {
         return this.manager.getAccessibleRole(name);
+    }
+    setAccessibleValue(name: string, reading: LabelAccessibleValue | undefined): boolean {
+        return this.manager.setAccessibleValue(name, reading);
+    }
+    getAccessibleValue(name: string): LabelAccessibleValue | undefined {
+        return this.manager.getAccessibleValue(name);
     }
     setLiveRegion(name: string, liveRegion: LabelLiveRegion): boolean {
         return this.manager.setLiveRegion(name, liveRegion);
