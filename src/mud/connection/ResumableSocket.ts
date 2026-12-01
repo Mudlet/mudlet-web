@@ -90,11 +90,11 @@ export class ResumableSocket {
             this.sent += BigInt(data.length);
             this.acked = this.sent;                       // raw input is not retained for resending
             this.ws?.send(data);
-        } else if (this.phase === 'live') {
+        } else if (this.phase === 'live' && this.held.length === 0 && this.fits(data)) {
             this.submit(data);
         } else if (this.phase !== 'ended') {
-            if (this.phase === 'away' && this.heldBytes + data.length > MAX_UNSETTLED_BYTES) {
-                this.onwarning?.('[ WARN  ]  - Too much input is waiting on the game connection. This input was not sent; use Connect to resume before sending more.\n');
+            if (this.heldBytes + data.length > MAX_UNSETTLED_BYTES) {
+                this.onwarning?.('[ WARN  ]  - Too much input is waiting on the game connection. This input was not sent.\n');
                 return;
             }
             this.held.push(data);
@@ -187,10 +187,7 @@ export class ResumableSocket {
 
     private flushHeld(): void {
         this.phase = 'live';
-        const waiting = this.held;
-        this.held = [];
-        this.heldBytes = 0;
-        for (const bytes of waiting) this.submit(bytes);
+        this.drain();
     }
 
     private submit(bytes: Uint8Array): void {
@@ -205,6 +202,21 @@ export class ResumableSocket {
         let done = 0;
         while (done < this.unacked.length && this.unacked[done].offset + BigInt(this.unacked[done].bytes.length) <= upTo) done++;
         this.unacked.splice(0, done);
+        if (this.phase === 'live') this.drain();
+    }
+
+    /** Room in the unacknowledged window; one command always fits an empty one. */
+    private fits(bytes: Uint8Array): boolean {
+        return this.sent === this.acked || Number(this.sent - this.acked) + bytes.length <= MAX_UNSETTLED_BYTES;
+    }
+
+    /** Send held input, in order, while the relay's unacknowledged window has room. */
+    private drain(): void {
+        for (let next = this.held[0]; next !== undefined && this.fits(next); next = this.held[0]) {
+            this.held.shift();
+            this.heldBytes -= next.length;
+            this.submit(next);
+        }
     }
 
     /** Discard duplicate prefixes, never skip a gap. */
