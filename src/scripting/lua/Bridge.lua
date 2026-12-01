@@ -2521,6 +2521,7 @@ function deleteCommandLine(name)
 end
 
 function deleteScrollBox(name)
+    if name == '' then return false, "a scrollbox cannot have an empty string as its name" end
     __mudlet_forget_geometry(name)
     if __deleteScrollBox(name) then return true end
     return false, "scroll box \"" .. tostring(name) .. "\" does not exist"
@@ -2579,6 +2580,11 @@ do
                     .. " as boolean/number (0/1) expected, got " .. type(v) .. "!)", 2)
             end
         end
+        -- The delete functions refuse the empty name, so a label made under it
+        -- could never go (Host::createLabel refuses it first).
+        if name == '' then
+            return false, "a label cannot have an empty string as its name"
+        end
         -- The parent has to be a window that can hold a label: a user window or
         -- a scroll box. Naming anything else used to put the label in the MAIN
         -- window instead, which is nowhere the caller asked for and left them
@@ -2621,6 +2627,18 @@ do
             local a = { ... }
             local parented = type(a[1]) == 'string' and type(a[2]) == 'string'
             local name = parented and a[2] or a[1]
+            -- Refused as the delete functions refuse it: a widget made under the
+            -- empty name could never be deleted again.
+            if name == '' then
+                return false, "a " .. kind .. " cannot have an empty string as its name"
+            end
+            -- Desktop keeps the main console apart from the sub-consoles it
+            -- names, so it can make one called "main"; here "main" IS the main
+            -- console in every registry a widget is kept in, and a second
+            -- widget under it would be taken for it (e2e/knownDivergences.ts).
+            if name == 'main' then
+                return false, "a " .. kind .. " cannot be named 'main', the main console's name"
+            end
             local found = __windowType(name)
             if refuses and found == refuses then
                 return false, "miniconsole/userwindow '" .. tostring(name) .. "' already exists"

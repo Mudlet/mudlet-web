@@ -1,4 +1,5 @@
 import {Lua, LuaReturn, LuaType, LUA_GLOBALSINDEX, LUA_REGISTRYINDEX, LuaThread} from 'wasmoon-lua5.1';
+import { boundPx } from './pixelBounds';
 
 // lauxlib's sentinels: luaL_ref's answer for nil, and "no reference" (which
 // luaL_unref ignores).
@@ -1237,17 +1238,21 @@ export class LuaRuntime implements IScriptingRuntime {
             const name = args[i] as string;
             const fill = boolArg(args[i + 5], 'createLabel', hasWindow ? 7 : 6, false);
             const clickThrough = boolArg(args[i + 6], 'createLabel', hasWindow ? 8 : 7, true);
-            return this.api.labels.create(name, {
+            const made = this.api.labels.create(name, {
                 parent: window === 'main' ? 'main' : window,
                 // Truncated to whole pixels, as the C++ int parameters do in
                 // Mudlet. Geyser hands over fractions routinely — a "20%"
                 // constraint on a 632px window is 126.4 — and its own specs
                 // assert the floored value comes back out of getWindowGeometry.
-                x: Math.trunc(Number(args[i + 1])), y: Math.trunc(Number(args[i + 2])),
-                width: Math.trunc(Number(args[i + 3])), height: Math.trunc(Number(args[i + 4])),
+                // Bounded to ±2^29 as well, as desktop bounds them (pixelBounds.ts).
+                x: boundPx(args[i + 1]), y: boundPx(args[i + 2]),
+                width: boundPx(args[i + 3]), height: boundPx(args[i + 4]),
                 fillBackground: fill,
                 clickThrough,
             });
+            // A new label is polished under the sheets of what it is made in.
+            if (made) this.api.polishStyleSheets(name);
+            return made;
         });
         // Mudlet deleteLabel(name) → true on success, (false, errMsg) when the
         // label doesn't exist. Bridge.lua wraps the bool into the multi-return.
@@ -1267,6 +1272,7 @@ export class LuaRuntime implements IScriptingRuntime {
         this.lua.global.set('__setLabelStyleSheet', (name: unknown, css: unknown) => {
             if (typeof name !== 'string' || !this.api.labels.has(name)) return false;
             this.api.labels.setStyleSheet(name, css == null ? '' : String(css));
+            this.api.polishStyleSheets(name);
             return true;
         });
         // Mudlet getLabelStyleSheet(name) → the CSS string last set (or "" when

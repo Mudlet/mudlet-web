@@ -12,7 +12,7 @@ import { timeZoneAbbreviation, timeZoneLongName, timeZoneOffset } from '../utils
 import { getBrand } from '../branding';
 import type { WindowHandle, WindowOpenOptions } from '../ui/windows/types';
 import { MAP_WIDGET_ID, MAPPER_WIDGET_ID, mapViewWindowId } from '../ui/windows/types';
-import type { LabelManager, LabelCreateOptions, LabelMouseEvent, LabelWheelEvent, LabelLiveRegion } from '../ui/labels/LabelManager';
+import type { LabelManager, LabelCreateOptions, LabelMouseEvent, LabelWheelEvent, LabelLiveRegion, InheritedLabelStyle } from '../ui/labels/LabelManager';
 import { classifyLabelLink } from '../ui/labels/labelLinks';
 import { styleSheetWithoutBackgroundImage } from '../ui/labels/labelModel';
 import { AddonCommandRegistry } from '../ui/commands/addonCommands';
@@ -22,7 +22,7 @@ import { looksLikeImage, parseImageSize } from './lua/imageSize';
 import type { CommandLineManager } from '../ui/cmdline/CommandLineManager';
 import type { ScrollBoxManager } from '../ui/scrollbox/ScrollBoxManager';
 import { TextEditManager } from '../ui/textedit/TextEditManager';
-import { userWindowQssToScopedCss, cssEscape, rewriteQtSelectors, patchStyleSheetBackgroundColor } from '../ui/labels/qtCss';
+import { userWindowQssToScopedCss, cssEscape, rewriteQtSelectors, patchStyleSheetBackgroundColor, extractQtText } from '../ui/labels/qtCss';
 import type { LogFormat } from '../logging/SessionLogger';
 import { AnsiAwareBuffer, type FormatColor, type FormatStateSnapshot, type FormatHyperlink, type RgbColor } from '../mud/text/FormatState';
 import { classifyHyperlinkUri, unfinishedEscapeStart } from '../mud/text/ansiEscapes';
@@ -63,6 +63,8 @@ import { type EngineHost, type TempComplexTriggerSpec, NULL_ENGINE_HOST } from '
 import { BUNDLED_GAMES, findBundledGame } from '../mud/games/bundledGames';
 import { TAB_COMPLETION_LINES, tabCompletionPool } from '../ui/tabCompletion';
 import { decodeProfileData, encodeProfileData } from '../import/qtProfileData';
+import { cascadedValues, qssFamily, qssPixels, qssPointSize } from '../ui/qss/qssCascade';
+import { QssWidgetTree } from './qssWidgetTree';
 
 // Mudlet's TChar always carries baked-in fg/bg colors (the rendered pair), so
 // getFgColor/getBgColor never return "no color" for in-bounds positions. Mudlet Web
@@ -1058,8 +1060,8 @@ class ScriptingLabelsAPI {
     clearVisitedLinks(name: string): boolean {
         return this.manager.clearVisitedLinks(name);
     }
-    getSizeHint(name: string): { width: number; height: number } | null {
-        return this.manager.getSizeHint(name);
+    getSizeHint(name: string, inherited?: InheritedLabelStyle): { width: number; height: number } | null {
+        return this.manager.getSizeHint(name, inherited);
     }
     setClickCallback(name: string, fn: ((e: LabelMouseEvent) => void) | undefined): boolean {
         return this.manager.setClickCallback(name, fn);
@@ -5193,6 +5195,10 @@ export class ScriptingAPI {
         return this.session.windows.timeStampsEnabled(windowName);
     }
 
+    /** Consoles something resized or re-gridded while they were hidden — see
+     *  {@link syncConsoleSize}. */
+    private readonly gridDueOnShow = new Set<string>();
+
     /**
      * Raise sysConsoleSizeChanged for `id` — and for every console inside it,
      * when it is a window that has just shown — if its character grid is not
@@ -5206,9 +5212,20 @@ export class ScriptingAPI {
      */
     syncConsoleSize(id: string, withChildren = false): void {
         const wm = this.session.windows;
+        // withChildren is the show path: a console that shows reports only what
+        // happened to it while it was hidden (a resize, its timestamps turned on
+        // or off) or a grid it never reported — Qt hands a widget its pending
+        // resize as it shows, and nothing else. A font change made while it was
+        // on screen reported nothing then, and showing it again does not either.
+        const showing = withChildren;
         const report = (name: string) => {
             if (name === 'main' || !wm.isTextConsole(name)) return;
-            if (this.windowVisible(name) !== true) return;
+            if (this.windowVisible(name) !== true) {
+                this.gridDueOnShow.add(name);
+                return;
+            }
+            if (showing && !this.gridDueOnShow.has(name) && wm.hasReportedGrid(name)) return;
+            this.gridDueOnShow.delete(name);
             wm.reportConsoleGrid(name, this.getColumnCount(name), this.getRowCount(name));
         };
         report(id);
@@ -5480,8 +5497,9 @@ export class ScriptingAPI {
         // new count, as getRowCount already does.
         const profileFamily = selectProfileField(useAppStore.getState(), this.connectionId, 'outputFont')?.family ?? '';
         const profileSize   = selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize') ?? 12;
-        const family = this.session.windows.getFont(windowName!) ?? profileFamily;
-        const fontSize = this.session.windows.getFontSize(windowName!) ?? profileSize;
+        const sheet = this.qssTextFont(windowName!);
+        const family = sheet?.family ?? this.session.windows.getFont(windowName!) ?? profileFamily;
+        const fontSize = sheet?.size ?? this.session.windows.getFontSize(windowName!) ?? profileSize;
         const [cellW] = measureMonospaceCell(family, fontSize);
         if (cellW <= 0) return 0;
         if (el) {
@@ -5514,8 +5532,9 @@ export class ScriptingAPI {
 
         const profileFamily = selectProfileField(useAppStore.getState(), this.connectionId, 'outputFont')?.family ?? '';
         const profileSize   = selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize') ?? 12;
-        const family = (isMain ? null : this.session.windows.getFont(windowName!)) ?? profileFamily;
-        const fontSize = (isMain ? null : this.session.windows.getFontSize(windowName!)) ?? profileSize;
+        const sheet = isMain ? null : this.qssTextFont(windowName!);
+        const family = sheet?.family ?? (isMain ? null : this.session.windows.getFont(windowName!)) ?? profileFamily;
+        const fontSize = sheet?.size ?? (isMain ? null : this.session.windows.getFontSize(windowName!)) ?? profileSize;
         const [, cellH] = measureMonospaceCell(family, fontSize);
         if (cellH <= 0) return 0;
 
@@ -5932,6 +5951,7 @@ export class ScriptingAPI {
             wm.show(name);
         }
         wm.markAsMiniConsole(name);
+        if (created) this.takeFirstConsoleFont(name, MINICONSOLE_DEFAULT_FONT_SIZE);
         wm.setPosition(name, Math.round(x), Math.round(y));
         wm.setSize(name, Math.round(width), Math.round(height));
         // A new console reports the grid it is made with, even at the size the
@@ -6502,6 +6522,13 @@ export class ScriptingAPI {
      *  (TMainConsole::reparentWindow) rather than false, for Bridge.lua to
      *  return as (nil, message). */
     setWindow(windowName: string, name: string, x = 0, y = 0, show = true): boolean | string {
+        const moved = this.setWindowUnpolished(windowName, name, x, y, show);
+        // A widget changing parents is polished again, with all it holds.
+        if (moved === true) this.polishStyleSheets(name);
+        return moved;
+    }
+
+    private setWindowUnpolished(windowName: string, name: string, x: number, y: number, show: boolean): boolean | string {
         const wm = this.session.windows;
         if (windowName !== 'main' && !wm.has(windowName) && !this.scrollBoxes.has(windowName)) {
             return false;
@@ -7062,6 +7089,7 @@ export class ScriptingAPI {
         // costs no more than the text up to the following quote.
         const title = /qproperty-windowTitle\s*:\s*(?:"([^"]*)"|'([^']*)')/i.exec(css ?? '');
         if (title) this.session.windows.setTitle(name, title[1] ?? title[2]);
+        this.polishStyleSheets(name);
         return true;
     }
 
@@ -7133,6 +7161,7 @@ export class ScriptingAPI {
         // window had of its own; new ones are made with it.
         this.profileCss = css ?? '';
         for (const name of [...this.userWindowCss.keys()]) this.forgetUserWindowStyleSheet(name);
+        this.polishStyleSheets();
         return true;
     }
 
@@ -7759,7 +7788,146 @@ export class ScriptingAPI {
      * to Mudlet's `(nil, errMsg)` shape.
      */
     getLabelSizeHint(name: string): { width: number; height: number } | null {
-        return this.labels.getSizeHint(name);
+        if (!this.qssActive()) return this.labels.getSizeHint(name);
+        // What the profile's and its window's sheets give it, as Qt's cascade
+        // reaches it. Its own sheet is read before the font they give, so it
+        // wins over them whatever their selectors.
+        const outer = this.qssValues(this.qssTree.labelNode(name, false));
+        const full = this.qssValues(this.qssTree.labelNode(name));
+        const font = ['font-family', 'font-size', 'font-weight', 'font-style']
+            .filter(prop => outer.has(prop))
+            .map(prop => `${prop}: ${outer.get(prop)}`)
+            .join('; ');
+        return this.labels.getSizeHint(name, {
+            font,
+            minWidth: qssPixels(full.get('min-width')) ?? undefined,
+            minHeight: qssPixels(full.get('min-height')) ?? undefined,
+        });
+    }
+
+    // ── Qt style sheet reach (see ui/qss/qssCascade.ts) ─────────────────────
+    // What scripts read back of a style sheet — a console's font, a label's
+    // size hint and qproperty-text, a command line's minimum height — is what
+    // Qt's cascade gives the widget, which depends on what it sits in.
+
+    private qssTreeInstance?: QssWidgetTree;
+    private get qssTree(): QssWidgetTree {
+        if (!this.qssTreeInstance) {
+            // eslint-disable-next-line @typescript-eslint/no-this-alias
+            const api = this;
+            const wm = () => this.session.windows;
+            this.qssTreeInstance = new QssWidgetTree({
+                get profileName() { return api.profileName; },
+                get profileSheet() { return api.profileCss; },
+                userWindowSheet: name => this.userWindowCss.get(name),
+                kindOf: name => {
+                    if (this.labels.has(name)) return 'label';
+                    if (this.scrollBoxes.has(name)) return 'scrollbox';
+                    if (this.cmdLines.has(name)) return 'commandline';
+                    if (wm().has(name)) return wm().isMiniConsole(name) ? 'miniconsole' : 'userwindow';
+                    return null;
+                },
+                parentOf: name => this.parentOf(name),
+                isDocked: name => wm().isDocked(name),
+                labelSheet: name => this.labels.getStyleSheet(name),
+                labelText: name => this.labels.get(name)?.html,
+                cmdLineSheet: name => this.cmdLineCss.get(name),
+            });
+        }
+        return this.qssTreeInstance;
+    }
+
+    /** Whether a profile or user window sheet is set at all — none, and only a
+     *  widget's own sheet can reach it. */
+    private qssActive(): boolean {
+        if (this.profileCss) return true;
+        for (const css of this.userWindowCss.values()) if (css) return true;
+        return false;
+    }
+
+    private qssValues(node: ReturnType<QssWidgetTree['labelNode']>): Map<string, string> {
+        return node ? cascadedValues(node) : new Map();
+    }
+
+    /** The font the sheets give a console's text (its TTextEdit). */
+    private qssTextFont(win: string): { size: number | null; family: string | null } | null {
+        if (!this.qssActive()) return null;
+        const v = this.qssValues(this.qssTree.textNode(win || 'main'));
+        const size = qssPointSize(v.get('font-size')), family = qssFamily(v.get('font-family'));
+        return size === null && family === null ? null : { size, family };
+    }
+
+    /** The font the sheets give a console itself (its TConsole), which
+     *  TConsole::setFontSize/setFont hand its text in place of a script's. */
+    private qssConsoleFont(win: string): { size: number | null; family: string | null } | null {
+        if (!this.qssActive()) return null;
+        const v = this.qssValues(this.qssTree.consoleNode(win || 'main'));
+        const size = qssPointSize(v.get('font-size')), family = qssFamily(v.get('font-family'));
+        return size === null && family === null ? null : { size, family };
+    }
+
+    /** The size each console's script last asked setFontSize for, and the size
+     *  that gave it — TConsole::setFontSize compares with the former. */
+    private readonly scriptFontSizes = new Map<string, { size: number; applied: number }>();
+
+    /** A new miniconsole's first font, which a sheet styling consoles replaces. */
+    private takeFirstConsoleFont(name: string, size: number): void {
+        const sheet = this.qssConsoleFont(name);
+        const applied = sheet?.size ?? size;
+        if (sheet?.family) this.session.windows.setFont(name, sheet.family);
+        if (applied !== size) this.session.windows.setFontSize(name, applied);
+        this.scriptFontSizes.set(name, { size, applied });
+    }
+
+    /** Whether `name` is `root` or sits somewhere inside it. */
+    private isInside(name: string, root: string): boolean {
+        const seen = new Set<string>();
+        for (let n: string | null = name; n && !seen.has(n); n = this.parentOf(n)) {
+            if (n === root) return true;
+            seen.add(n);
+        }
+        return false;
+    }
+
+    /**
+     * Polish what a style sheet change (or a move) reaches, as Qt does: a
+     * `qproperty-text` is written into the label through its setter, so it
+     * stays once the sheet goes, and a command line grows to the
+     * `min-height` it is given. `within` limits it to one widget and what is
+     * inside it.
+     */
+    polishStyleSheets(within?: string): void {
+        const inScope = (name: string) => within === undefined || this.isInside(name, within);
+        const outerText = this.profileCss.includes('qproperty-')
+            || [...this.userWindowCss.values()].some(css => css.includes('qproperty-'));
+        // A label's own sheet writes its qproperty-text as it is set
+        // (LabelManager.setStyleSheet) and wins over the sheets around it, so
+        // only theirs is looked at here, and only for a label whose own sets none.
+        if (outerText) {
+            for (const name of this.session.labels.names()) {
+                if (!inScope(name) || extractQtText(this.labels.getStyleSheet(name) ?? '') !== undefined) continue;
+                const raw = this.qssValues(this.qssTree.labelNode(name, false)).get('qproperty-text');
+                // Read as the label's own would be, escapes and all.
+                const text = raw === undefined ? undefined : extractQtText(`qproperty-text: ${raw}`);
+                if (text !== undefined && this.labels.get(name)?.html !== text) this.labels.setHtml(name, text);
+            }
+        }
+        for (const name of this.cmdLines.names()) {
+            if (inScope(name)) this.polishCmdLine(name);
+        }
+    }
+
+    /** The `min-height` the sheets give an overlay command line, or null. */
+    cmdLineMinHeight(name: string): number | null {
+        return qssPixels(this.qssValues(this.qssTree.cmdLineNode(name)).get('min-height'));
+    }
+
+    /** Grow a command line to the minimum height its sheets give it. */
+    polishCmdLine(name: string): void {
+        const line = this.cmdLines.get(name);
+        if (!line) return;
+        const min = this.cmdLineMinHeight(name);
+        if (min !== null && line.height < min) this.cmdLines.resize(name, line.width, min);
     }
 
     /**
@@ -7874,21 +8042,40 @@ export class ScriptingAPI {
     setFontSize(size: number, win?: string): boolean {
         const whole = fontSizePoints(size);
         if (whole === null) return false;
-        if (!win || win === 'main') {
-            useAppStore.getState().patchConnectionProfile(this.connectionId, { fontSize: whole });
+        // TConsole::setFontSize: a size the script already gave changes nothing,
+        // even where a sheet laid another over it; otherwise a sheet styling the
+        // console hands the text the console's font in place of the one asked for.
+        const key = !win || win === 'main' ? 'main' : win;
+        const isConsole = key === 'main' || this.session.windows.isTextWindow(key);
+        const current = () => key === 'main'
+            ? selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize')
+            : this.session.windows.getFontSize(key);
+        const given = isConsole ? this.scriptFontSizes.get(key) : undefined;
+        if (given && given.size === whole && given.applied === current()) return true;
+        const sheet = isConsole ? this.qssConsoleFont(key) : null;
+        const applied = sheet?.size ?? whole;
+        if (sheet?.family) this.setFont(sheet.family, win);
+        if (key === 'main') {
+            useAppStore.getState().patchConnectionProfile(this.connectionId, { fontSize: applied });
+            this.scriptFontSizes.set(key, { size: whole, applied });
             return true;
         }
         // A buffer keeps the size for getFontSize; it draws nothing, and
         // desktop raises no sysFontChangeEvent for one.
-        const buf = this.buffers.get(win);
+        const buf = this.buffers.get(key);
         if (buf) {
             buf.fontSize = whole;
             return true;
         }
         // A label is reached once no console answers to the name, as setFont
         // reaches one.
-        return this.withFontChangeEvent(win, () => this.session.windows.setFontSize(win, whole))
-            || this.labels.setFontSize(win, whole);
+        if (isConsole) {
+            const ok = this.withFontChangeEvent(key, () => this.session.windows.setFontSize(key, applied));
+            if (ok) this.scriptFontSizes.set(key, { size: whole, applied });
+            return ok;
+        }
+        return this.withFontChangeEvent(key, () => this.session.windows.setFontSize(key, whole))
+            || this.labels.setFontSize(key, whole);
     }
 
     /**
@@ -7931,26 +8118,16 @@ export class ScriptingAPI {
      * if a named window doesn't exist or has no override.
      */
     getFontSize(win?: string): number | null {
-        if (!win || win === 'main') return selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize');
+        if (!win || win === 'main') {
+            return this.qssTextFont('main')?.size
+                ?? selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize');
+        }
         const buf = this.buffers.get(win);
         if (buf) return buf.fontSize ?? selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize');
         if (!this.session.windows.has(win)) return this.labels.getFontSize(win);
-        return this.userWindowStyleSheetFontSize(win)
+        return this.qssTextFont(win)?.size
             ?? this.session.windows.getFontSize(win)
             ?? selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize');
-    }
-
-    /** The point size a user window's style sheet gives its text
-     *  (`TTextEdit { font-size: … }`), which is the font its console is drawn
-     *  in on desktop — and here, once the sheet is scoped onto the window. One
-     *  in pixels is read as points at the CSS 96 dpi. */
-    private userWindowStyleSheetFontSize(win: string): number | null {
-        const css = this.userWindowCss.get(win);
-        const found = css?.match(/TTextEdit[^{]*\{[^}]*?font-size\s*:\s*([\d.]+)\s*(pt|px)?/i);
-        if (!found) return null;
-        const value = Number(found[1]);
-        if (!Number.isFinite(value) || value <= 0) return null;
-        return found[2]?.toLowerCase() === 'pt' ? value : Math.round(value * 72 / 96);
     }
 
     /**
@@ -8485,9 +8662,15 @@ export class ScriptingAPI {
      */
     setFont(family: string, win?: string): boolean {
         const fam = (family ?? '').trim();
+        // TConsole::setFont keeps the size of the console's font — the one a
+        // sheet styling the console gives it, when there is one.
+        const sheetSize = (!win || win === 'main' || this.session.windows.isTextWindow(win))
+            ? this.qssConsoleFont(win || 'main')?.size ?? null : null;
         if (!win || win === 'main') {
             const next = fam ? { kind: 'system' as const, family: fam } : undefined;
-            useAppStore.getState().patchConnectionProfile(this.connectionId, { outputFont: next });
+            useAppStore.getState().patchConnectionProfile(this.connectionId, {
+                outputFont: next, ...(sheetSize !== null ? { fontSize: sheetSize } : {}),
+            });
             return true;
         }
         // A buffer keeps the family for getFont; it draws nothing, and desktop
@@ -8502,6 +8685,10 @@ export class ScriptingAPI {
         // not reach at all, and Geyser.Label:setFont took its "Qt will pick
         // something close" branch on every call. Fall through to them rather
         // than reporting the name as unknown.
+        if (sheetSize !== null) {
+            return this.withFontChangeEvent(win, () =>
+                this.session.windows.setFont(win, fam) && this.session.windows.setFontSize(win, sheetSize));
+        }
         return this.withFontChangeEvent(win, () => this.session.windows.setFont(win, fam))
             || this.labels.setFont(win, fam);
     }
@@ -8519,7 +8706,7 @@ export class ScriptingAPI {
         const configured = (): string =>
             selectProfileField(useAppStore.getState(), this.connectionId, 'outputFont')?.family
             || DEFAULT_OUTPUT_FONT_FAMILY;
-        if (!win || win === 'main') return configured();
+        if (!win || win === 'main') return this.qssTextFont('main')?.family ?? configured();
         const buf = this.buffers.get(win);
         if (buf) return buf.fontFamily ?? configured();
         if (!this.session.windows.has(win)) {
@@ -8530,7 +8717,7 @@ export class ScriptingAPI {
             if (label === null) return null;
             return label || configured();
         }
-        return this.session.windows.getFont(win) ?? configured();
+        return this.qssTextFont(win)?.family ?? this.session.windows.getFont(win) ?? configured();
     }
 
     /**
