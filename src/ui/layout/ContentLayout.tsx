@@ -17,6 +17,7 @@ import type { ScriptingEngine } from '../../scripting/ScriptingEngine';
 import type { ProfileVFS } from '../../scripting/vfs/ProfileVFS';
 import { DEFAULT_STICKY_LINES } from '../../hooks/useOutput';
 import { useViewportMode } from '../../hooks/useViewportMode';
+import { PackageUiContext } from '../PackageUiContext';
 import './ScriptWindow.css';
 
 interface ContentLayoutProps {
@@ -50,6 +51,10 @@ export function ContentLayout({
     const [dragState,   setDragState]   = useState<DragState | null>(null);
     const [menuPos,     setMenuPos]     = useState<{ x: number; y: number } | null>(null);
     const isMobile = useViewportMode() === 'mobile';
+    useLayoutEffect(() => {
+        session.packageUi.setMobileLayout(isMobile);
+    }, [session, isMobile]);
+    useLayoutEffect(() => () => session.packageUi.setMobileLayout(false), [session]);
 
     // The main console lives here for the lifetime of this component and is
     // adopted by whichever layout branch is on screen. See ViewportSlot.
@@ -151,7 +156,7 @@ export function ContentLayout({
     // was two different portals in two different trees, which remounts.
     if (isMobile) {
         return (
-            <>
+            <PackageUiContext.Provider value={session.packageUi}>
             {outputPool}
             <div className="content-layout" ref={registerFrame}>
                 <MobileLayout
@@ -165,12 +170,13 @@ export function ContentLayout({
                 />
                 {contentPool}
             </div>
-            </>
+            </PackageUiContext.Provider>
         );
     }
 
+    // The same provider as the phone tree's, so a breakpoint crossing keeps OutputArea mounted
     return (
-        <>
+        <PackageUiContext.Provider value={session.packageUi}>
         {outputPool}
         <div className="content-layout" ref={registerFrame}>
             {buttonStrips.top}
@@ -236,7 +242,7 @@ export function ContentLayout({
 
             {contentPool}
         </div>
-        </>
+        </PackageUiContext.Provider>
     );
 }
 

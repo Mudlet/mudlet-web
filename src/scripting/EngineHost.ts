@@ -1,5 +1,6 @@
 import type { KeyNode, TriggerPattern } from '../storage/schema';
 import type { InstallOutcome } from './ScriptingAPI';
+import type { CallerFrame } from './packagesOfCaller';
 
 /**
  * The item families the tree-walking APIs accept, lowercased — Mudlet's
@@ -101,6 +102,8 @@ export interface EngineHost {
     /** Which package or module owns the code a Lua frame is running ('' for
      *  the profile's own), from the frame's chunk source. */
     packageOfCaller(source: string, isMain: boolean, calledFromMain: boolean): string;
+    /** The packages that made what the Lua code on these frames asked for. */
+    packagesOfCaller(frames: readonly CallerFrame[]): string[];
     /** Lua `uninstallPackage()`: the refusal, or null once it is uninstalled. */
     uninstallPackageFromScript(name: string): string | null;
     getPackageNames(): string[];
@@ -279,6 +282,7 @@ export const NULL_ENGINE_HOST: EngineHost = Object.freeze({
     installPackageFromVfsPath: () => ({ ok: false, error: 'no package installer available' }),
     uninstallPackageByName: () => false,
     packageOfCaller: () => '',
+    packagesOfCaller: () => [],
     uninstallPackageFromScript: (name: string) => `package '${name}' is not installed`,
     getPackageNames: () => [],
     getPackageInfo: () => ({}),

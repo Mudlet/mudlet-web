@@ -8401,7 +8401,8 @@ do
         local info = {}
         for key, value in next, env do
             local t = type(value)
-            if type(key) == 'string' and key ~= '_VERSION' and (t == 'string' or t == 'number') then
+            -- A boolean as desktop keeps it, so mobile = true declares as mobile = [[true]] does
+            if type(key) == 'string' and key ~= '_VERSION' and (t == 'string' or t == 'number' or t == 'boolean') then
                 info[key] = tostring(value)
             end
         end
@@ -10510,6 +10511,79 @@ do
         if type(r) == 'string' then return nil, r end
         return r
     end
+end
+
+-- ── Whose windows these are ────────────────────────────────────────────────
+-- Desktop records the packages whose code made each window, or set a border,
+-- the main background image or a style sheet (TWindowRegistry), and the phone
+-- layout leaves out what only packages not made for a phone drew. The stack
+-- goes to JS as it is; ScriptingEngine.packagesOfCaller reads it as desktop's
+-- packagesOfCaller reads its own.
+do
+    local rawGetinfo = __mudlet_rawGetinfo
+
+    -- The stack from the caller of the function calling this, as source, what pairs
+    local function callerFrames()
+        local out, n, level = {}, 0, 3
+        while true do
+            local info = rawGetinfo(level, "S")
+            if info == nil then break end
+            out[n + 1], out[n + 2] = info.source or "", info.what or ""
+            n, level = n + 2, level + 1
+        end
+        return unpack(out, 1, n)
+    end
+
+    local function packed(...) return { n = select('#', ...), ... } end
+
+    -- Two leading strings are the parented form, which names the widget second
+    local function createdName(a, b)
+        if type(a) == 'string' and type(b) == 'string' then return b end
+        return a
+    end
+    local function firstArgument(a) return a end
+
+    -- A window there before the call keeps the makers it had
+    local function notingMaker(raw, kind, nameOf)
+        return function(...)
+            local name = nameOf(...)
+            local existed = type(name) ~= 'string' or __mudlet_madeExists(kind, name)
+            local r = packed(raw(...))
+            if not existed and __mudlet_madeExists(kind, name) then
+                __mudlet_madeBy(kind, name, callerFrames())
+            end
+            return unpack(r, 1, r.n)
+        end
+    end
+    createLabel       = notingMaker(createLabel,       'label',       createdName)
+    createMiniConsole = notingMaker(createMiniConsole, 'window',      createdName)
+    openUserWindow    = notingMaker(openUserWindow,    'window',      firstArgument)
+    createScrollBox   = notingMaker(createScrollBox,   'scrollBox',   createdName)
+    createCommandLine = notingMaker(createCommandLine, 'commandLine', createdName)
+
+    local function notingLook(raw, looks, onMain)
+        return function(...)
+            local r = packed(raw(...))
+            if r[1] and (onMain == nil or onMain(...)) then
+                __mudlet_lookSetBy(looks, callerFrames())
+            end
+            return unpack(r, 1, r.n)
+        end
+    end
+    local function isMain(name) return name == nil or name == '' or name == 'main' end
+    setBorderTop    = notingLook(setBorderTop,    'borderTop')
+    setBorderRight  = notingLook(setBorderRight,  'borderRight')
+    setBorderBottom = notingLook(setBorderBottom, 'borderBottom')
+    setBorderLeft   = notingLook(setBorderLeft,   'borderLeft')
+    setBorderSizes  = notingLook(setBorderSizes,  'borderTop,borderRight,borderBottom,borderLeft')
+    setAppStyleSheet     = notingLook(setAppStyleSheet,     'appStyleSheet')
+    setProfileStyleSheet = notingLook(setProfileStyleSheet, 'profileStyleSheet')
+    setBackgroundImage = notingLook(setBackgroundImage, 'backgroundImage', function(a, b)
+        return type(b) ~= 'string' or isMain(a)
+    end)
+    resetBackgroundImage = notingLook(resetBackgroundImage, 'backgroundImage', function(a)
+        return type(a) ~= 'string' or isMain(a)
+    end)
 end
 
 -- ── Widget state getters ───────────────────────────────────────────────────

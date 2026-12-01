@@ -21,6 +21,7 @@ import { DEFAULT_CMD_LINE_HOST, SubCommandLine, type CmdLineHost } from '../cmdl
 import { cssEscape } from '../labels/qtCss';
 import { splitUpperPaneHeight } from '../output/clearSplit';
 import { outputRows } from '../output/outputRows';
+import type { PackageUi } from '../PackageUi';
 
 interface ScriptWindowData extends ScriptWindowRenderData {
     pendingText: Array<string | AnsiAwareBuffer>;
@@ -351,6 +352,8 @@ export class WindowManager {
      *  sysConsoleSizeChanged) so window-size reporting doesn't depend on the
      *  scripting layer being attached. */
     onMainConsoleResize?: (cols: number, rows: number) => void;
+    /** Which of the main window's borders the phone layout leaves out. */
+    packageUi: PackageUi | null = null;
     /** Called whenever something may have changed a sub-console's character
      *  grid: its size, being shown, its command line coming or going, its
      *  split screen opening or closing, its panel being laid out. ScriptingAPI
@@ -1170,6 +1173,15 @@ export class WindowManager {
             usableW -= (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
             usableH -= (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
         } catch { /* keep the raw box */ }
+        if (id === 'main') {
+            // Told the size the console would have with every border drawn
+            const strip = this.packageUi?.borderStripLeftOut(
+                selectProfileField(useAppStore.getState(), this._connectionId, 'outputBorders'));
+            if (strip) {
+                usableW -= strip.left + strip.right;
+                usableH -= strip.top + strip.bottom;
+            }
+        }
         const win = this.windows.get(id);
         const wrap = win?.wrapAt ?? 0;
         const cols = wrap > 0 ? wrap : Math.max(1, Math.floor(Math.max(0, usableW) / cellW));
@@ -1432,6 +1444,13 @@ export class WindowManager {
         const displayedArea = this.mapShownArea ?? roomArea;
         store.evaluateMapInfos(roomId, store.getMapSelectionSize(), roomArea, displayedArea);
         return true;
+    }
+
+    /** Every map window: the map widget, the embedded mapper and map views. */
+    mapWindowIds(): string[] {
+        const ids: string[] = [];
+        for (const win of this.windows.values()) if (win.kind === 'map') ids.push(win.id);
+        return ids;
     }
 
     /** Whether a map widget (not a secondary map view) is open. */
@@ -2255,7 +2274,8 @@ export class WindowManager {
     private applyMainViewportInsets(): void {
         const el = this.mainViewportEl;
         if (!el) return;
-        const profile = selectProfileField(useAppStore.getState(), this._connectionId, 'outputBorders');
+        const stored = selectProfileField(useAppStore.getState(), this._connectionId, 'outputBorders');
+        const profile = this.packageUi ? this.packageUi.drawnBorders(stored) : stored;
         const inset = (side: 'top' | 'right' | 'bottom' | 'left') => {
             const px = (profile?.[side] ?? 0) + this.mxpBorders[side];
             return px > 0 ? `${px}px` : '';
