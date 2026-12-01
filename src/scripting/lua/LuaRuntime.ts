@@ -1,4 +1,5 @@
 import {Lua, LuaReturn, LuaType, LUA_GLOBALSINDEX, LUA_REGISTRYINDEX, LuaThread} from 'wasmoon-lua5.1';
+import { boundPx } from './pixelBounds';
 
 // lauxlib's sentinels: luaL_ref's answer for nil, and "no reference" (which
 // luaL_unref ignores).
@@ -221,9 +222,16 @@ const QT_PACKAGE_ARCHIVES = BUSTED_ENABLED
     ? (import.meta.glob('../../import/defaults/*/*.mpackage', { query: '?inline', import: 'default', eager: true }) as Record<string, string>)
     : {};
 
-// VFS spec paths the busted runner can target (e.g. /lua/specs/StringUtils_spec.lua).
+// Where the spec corpus is served from. Beside /lua/, not under it, as desktop
+// keeps its specs in mudlet-lua/tests/ beside mudlet-lua/lua/: DebugTools.lua
+// takes every file under its own folder for Mudlet's library and skips those
+// frames when it names the line that called printError()/printDebug(), so a
+// spec served under /lua/ never got named at all.
+const SPEC_VFS_DIR = '/specs/';
+
+// VFS spec paths the busted runner can target (e.g. /specs/StringUtils_spec.lua).
 const bustedSpecVfsPaths = (): string[] =>
-    Object.keys(SPEC_FILES).map(p => `/lua/specs/${p.slice('./specs/'.length)}`);
+    Object.keys(SPEC_FILES).map(p => `${SPEC_VFS_DIR}${p.slice('./specs/'.length)}`);
 
 // Mudlet's HTTP APIs accept Lua header tables of the shape
 // `{["Header-Name"] = "value"}`. wasmoon hands these in as a Proxy-wrapped
@@ -792,7 +800,7 @@ export class LuaRuntime implements IScriptingRuntime {
     private _sendRequestDenies: boolean[] = [];
 
     /** The read-only `/lua/` namespace: bundled Mudlet Lua, and in busted builds
-     *  the spec corpus and its fixtures. Values are Latin-1 byte-strings. */
+     *  the spec corpus and its fixtures (under `/specs/`). Values are Latin-1 byte-strings. */
     private builtinFiles = new Map<string, string>();
 
     /**
@@ -1085,6 +1093,8 @@ export class LuaRuntime implements IScriptingRuntime {
         // Same reasoning for the options that take one of a fixed set of words:
         // the refusal is the only place their names appear, so it has to carry
         // them. Returned 0-indexed, as wasmoon hands arrays over.
+        this.lua.global.set('__mudlet_config_is_color', (key: unknown) =>
+            this.api.configKeyIsColor(String(key ?? '')));
         this.lua.global.set('__mudlet_config_values', (key: unknown) => {
             const values = this.api.configKeyValues(String(key ?? ''));
             return values ? [...values] : undefined;
@@ -1237,17 +1247,21 @@ export class LuaRuntime implements IScriptingRuntime {
             const name = args[i] as string;
             const fill = boolArg(args[i + 5], 'createLabel', hasWindow ? 7 : 6, false);
             const clickThrough = boolArg(args[i + 6], 'createLabel', hasWindow ? 8 : 7, true);
-            return this.api.labels.create(name, {
+            const made = this.api.labels.create(name, {
                 parent: window === 'main' ? 'main' : window,
                 // Truncated to whole pixels, as the C++ int parameters do in
                 // Mudlet. Geyser hands over fractions routinely — a "20%"
                 // constraint on a 632px window is 126.4 — and its own specs
                 // assert the floored value comes back out of getWindowGeometry.
-                x: Math.trunc(Number(args[i + 1])), y: Math.trunc(Number(args[i + 2])),
-                width: Math.trunc(Number(args[i + 3])), height: Math.trunc(Number(args[i + 4])),
+                // Bounded to ±2^29 as well, as desktop bounds them (pixelBounds.ts).
+                x: boundPx(args[i + 1]), y: boundPx(args[i + 2]),
+                width: boundPx(args[i + 3]), height: boundPx(args[i + 4]),
                 fillBackground: fill,
                 clickThrough,
             });
+            // A new label is polished under the sheets of what it is made in.
+            if (made) this.api.polishStyleSheets(name);
+            return made;
         });
         // Mudlet deleteLabel(name) → true on success, (false, errMsg) when the
         // label doesn't exist. Bridge.lua wraps the bool into the multi-return.
@@ -1267,6 +1281,7 @@ export class LuaRuntime implements IScriptingRuntime {
         this.lua.global.set('__setLabelStyleSheet', (name: unknown, css: unknown) => {
             if (typeof name !== 'string' || !this.api.labels.has(name)) return false;
             this.api.labels.setStyleSheet(name, css == null ? '' : String(css));
+            this.api.polishStyleSheets(name);
             return true;
         });
         // Mudlet getLabelStyleSheet(name) → the CSS string last set (or "" when
@@ -1380,6 +1395,13 @@ export class LuaRuntime implements IScriptingRuntime {
             this.api.labels.setAccessibleButton(name, role === 'button' ? true : role === 'text' ? false : undefined));
         this.lua.global.set('__mudlet_getLabelAccessibleRole', (name: string) =>
             this.api.labels.getAccessibleRole(name) ?? 'text');
+        // setLabelAccessibleValue's reading; Bridge.lua has checked the numbers.
+        this.lua.global.set('__mudlet_setLabelAccessibleValue', (name: string, value: number, min: number, max: number) =>
+            this.api.labels.setAccessibleValue(name, { value, min, max }));
+        this.lua.global.set('__mudlet_clearLabelAccessibleValue', (name: string) =>
+            this.api.labels.setAccessibleValue(name, undefined));
+        this.lua.global.set('__mudlet_getLabelAccessibleValue', (name: string) =>
+            this.api.labels.getAccessibleValue(name) ?? null);
         this.lua.global.set('__mudlet_setLabelLiveRegion', (name: string, mode: string) =>
             this.api.labels.setLiveRegion(name, mode as 'off' | 'polite' | 'assertive'));
         this.lua.global.set('__mudlet_getLabelLiveRegion', (name: string) =>
@@ -1966,6 +1988,10 @@ export class LuaRuntime implements IScriptingRuntime {
         // the Bridge.lua wrapper, matching Mudlet's contract.
         this.lua.global.set('__mudlet_connectToServer', (host: unknown, port?: unknown, save?: unknown) =>
             this.api.connectToServer(String(host ?? ''), port === undefined ? 23 : Number(port), !!save));
+        // What an MXP <A> to a telnet:// or telnets:// address runs: asks the
+        // player, then connects the profile there.
+        this.lua.global.set('connectFromGameLink', (url: unknown) =>
+            this.api.connectFromGameLink(String(url ?? '')));
         // Cancels the command the innermost sysDataSendRequest dispatch is
         // vetting. Outside one there is no such command: desktop answers nil and
         // a message and stops nothing, so a stray deny cannot swallow whatever
@@ -2463,14 +2489,15 @@ export class LuaRuntime implements IScriptingRuntime {
                 ? false
                 : `couldn't open '${path}', is the location correct and do you have permissions to it?`;
         });
+        // Each returns the request's id, which the wrappers hand back third.
         this.lua.global.set('__downloadFile', (saveTo: unknown, url: unknown) => {
-            this.http.downloadFile(String(saveTo ?? ''), String(url ?? ''));
+            return this.http.downloadFile(String(saveTo ?? ''), String(url ?? ''));
         });
         this.lua.global.set('__getHTTP', (url: unknown, headers?: unknown) => {
-            this.http.getHTTP(String(url ?? ''), luaTableToHeaders(headers));
+            return this.http.getHTTP(String(url ?? ''), luaTableToHeaders(headers));
         });
         this.lua.global.set('__postHTTP', (data: unknown, url: unknown, headers?: unknown, file?: unknown) => {
-            this.http.postHTTP(
+            return this.http.postHTTP(
                 data == null ? null : String(data),
                 String(url ?? ''),
                 luaTableToHeaders(headers),
@@ -2478,7 +2505,7 @@ export class LuaRuntime implements IScriptingRuntime {
             );
         });
         this.lua.global.set('__putHTTP', (data: unknown, url: unknown, headers?: unknown, file?: unknown) => {
-            this.http.putHTTP(
+            return this.http.putHTTP(
                 data == null ? null : String(data),
                 String(url ?? ''),
                 luaTableToHeaders(headers),
@@ -2486,12 +2513,12 @@ export class LuaRuntime implements IScriptingRuntime {
             );
         });
         this.lua.global.set('__deleteHTTP', (url: unknown, headers?: unknown) => {
-            this.http.deleteHTTP(String(url ?? ''), luaTableToHeaders(headers));
+            return this.http.deleteHTTP(String(url ?? ''), luaTableToHeaders(headers));
         });
         // Mudlet customHTTP(method, data, url, headers, [file]). The optional
         // file arg replaces `data` with the bytes read from the VFS path.
         this.lua.global.set('__customHTTP', (method: unknown, data: unknown, url: unknown, headers?: unknown, file?: unknown) => {
-            this.http.customHTTP(
+            return this.http.customHTTP(
                 String(method ?? ''),
                 data == null ? null : String(data),
                 String(url ?? ''),
@@ -2535,6 +2562,20 @@ export class LuaRuntime implements IScriptingRuntime {
             const saveTo = `${this.vfs.profilePath}/media/${rel}`;
             if (this.vfs.exists(saveTo)) return null;
             const fileUrl = !joined ? u : `${u.endsWith('/') ? u : `${u}/`}${rel}`;
+            // A scheme no download can take is refused before any request,
+            // in downloadFile's shape — message, file, url — but with nil for
+            // the response, body and request id, as no request was ever made
+            // (Media_spec "a refused url carries ...").
+            const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(fileUrl)?.[1]?.toLowerCase();
+            if (scheme && scheme !== 'http' && scheme !== 'https' && scheme !== 'file') {
+                // On the timer queue, as HttpService defers its own refusals,
+                // so a script blocked in waitForEvent still sees it.
+                this.api.timers.addTemp(0, () => this.emitEvent('sysDownloadError', [
+                    `'${scheme}' urls cannot be downloaded, only http and https`,
+                    saveTo, fileUrl, null, null, null,
+                ]));
+                return saveTo;
+            }
             this.http.downloadFile(saveTo, fileUrl);
             return saveTo;
         });
@@ -2600,22 +2641,22 @@ export class LuaRuntime implements IScriptingRuntime {
         );
         // Vendored busted runtime + spec corpus (VITE_BUSTED builds only). Keyed
         // so require() resolves them: /lua/busted/core.lua, /lua/luassert/init.lua,
-        // /lua/runBusted.lua, /lua/specs/<Name>_spec.lua, ...
+        // /lua/runBusted.lua; the specs go to /specs/<Name>_spec.lua (SPEC_VFS_DIR).
         for (const [p, src] of Object.entries(BUSTED_FILES)) {
             builtins.set(`/lua/${p.slice('./busted/'.length)}`, asLatin1(src));
         }
         for (const [p, src] of Object.entries(SPEC_FILES)) {
-            builtins.set(`/lua/specs/${p.slice('./specs/'.length)}`, asLatin1(src));
+            builtins.set(`${SPEC_VFS_DIR}${p.slice('./specs/'.length)}`, asLatin1(src));
         }
         for (const [p, src] of Object.entries(SPEC_TEXT_FIXTURES)) {
-            builtins.set(`/lua/specs/${p.slice('./specs/'.length)}`, asLatin1(src));
+            builtins.set(`${SPEC_VFS_DIR}${p.slice('./specs/'.length)}`, asLatin1(src));
         }
         // Vite hands a `?inline` asset over as a data: URI; the payload after
         // the comma is the base64 the zip is rebuilt from. atob already yields
         // the Latin-1 byte-string the VFS stores file bodies as (charCode ===
         // byte), which is exactly what a binary read needs.
         for (const [p, uri] of Object.entries(SPEC_BINARY_FIXTURES)) {
-            builtins.set(`/lua/specs/${p.slice('./specs/'.length)}`,
+            builtins.set(`${SPEC_VFS_DIR}${p.slice('./specs/'.length)}`,
                 atob(uri.slice(uri.indexOf(',') + 1)));
         }
         for (const [p, uri] of Object.entries(QT_PACKAGE_ARCHIVES)) {
@@ -2789,7 +2830,12 @@ do
         -- live walk did.
         if list[keys[i]] == funcs[i] then
           local success, err = pcall_co(funcs[i], event, ...)
-          if not success then showHandlerError(event, err) end
+          -- showHandlerError raises unless given a string or number, which
+          -- would skip every handler after this one; Other.lua's own dispatch
+          -- reports what was raised by its type instead.
+          if not success and not pcall(showHandlerError, event, err) then
+            showHandlerError(event, "error object is a " .. type(err) .. " value")
+          end
         end
       end
     end
@@ -3134,8 +3180,13 @@ end`);
             this.lua.doStringSync('return __mudlet_busted_loaded == true') === true;
 
         const specPaths = bustedSpecVfsPaths();
-        (window as unknown as { __runBusted?: (pattern?: string) => unknown }).__runBusted = (pattern?: string) => {
-            // Prefer an exact spec-name match (`Foo` → /lua/specs/Foo_spec.lua) so
+        // `prelude` is Lua run first, in this profile's own globals: the state a
+        // spec inherits from the files Mudlet's sorted single-profile run puts
+        // ahead of it, which a fresh page per spec does not have (see
+        // SPEC_PRELUDES in e2e/bustedHarness.ts).
+        (window as unknown as { __runBusted?: (pattern?: string, prelude?: string) => unknown }).__runBusted = (pattern?: string, prelude?: string) => {
+            if (prelude) this.lua.doStringSync(prelude);
+            // Prefer an exact spec-name match (`Foo` → /specs/Foo_spec.lua) so
             // a name that is a substring of another (e.g. "UI" within "GUIUtils")
             // selects only its own spec; fall back to substring for free patterns.
             const exact = pattern ? specPaths.filter(p => p.endsWith(`/${pattern}_spec.lua`)) : [];
@@ -5259,19 +5310,34 @@ end`);
     }
 
     // Bridges a single GMCP message into the Lua `gmcp` global. Path is the
-    // dotted server key (e.g. "Char.Vitals"); value is the JSON-decoded payload.
-    // The leaf is replaced; siblings under shared parents are preserved.
-    setGmcpValue(path: string, value: unknown): void {
-        if (this.inert || !path) return;
+    // dotted server key (e.g. "Char.Vitals"). `text` is the JSON body as the
+    // game sent it, which is decoded by json_to_value as desktop's parseJSON
+    // decodes it (Yajl.lua's __mudlet_json_decode) — a script may have
+    // replaced that decoder. A message with no body has no text, and stores
+    // `value` as it is. The leaf is replaced; siblings under shared parents
+    // are preserved. False when nothing was stored: the decoder raised, and
+    // desktop then leaves the table as it was and raises no event.
+    setGmcpValue(path: string, value: unknown, text?: string): boolean {
+        if (this.inert || !path) return false;
+        if (text !== undefined) {
+            this.lua.global.set('__mudlet_gmcp_path', path);
+            this.lua.global.set('__mudlet_gmcp_text', text);
+            this.lua.global.set('__mudlet_gmcp_ok', false);
+            this.runChunk('__mudlet_set_gmcp_text(__mudlet_gmcp_path, __mudlet_gmcp_text)', `set-gmcp "${path}"`);
+            const ok = this.lua.global.get('__mudlet_gmcp_ok') === true;
+            this.lua.global.set('__mudlet_gmcp_text', null);
+            return ok;
+        }
         this.lua.global.set('__mudlet_gmcp_path', path);
         // Raw-push the (potentially large, deeply nested) decoded payload instead
         // of wasmoon's generic pushValue, whose ref/unref bookkeeping is O(n²) in
         // the node count (issue #2) — and which recursed past the Lua stack on a
         // deep document. The yajl bridge builds it the way yajl.to_value does.
         const L = this.lua.global.address;
-        if (!this.pushDecodedJson(L, value, `gmcp "${path}"`)) return;
+        if (!this.pushDecodedJson(L, value, `gmcp "${path}"`)) return false;
         this.lua.global.luaApi.lua_setglobal(L, '__mudlet_gmcp_val');
         this.runChunk('__mudlet_set_gmcp(__mudlet_gmcp_path, __mudlet_gmcp_val)', `set-gmcp "${path}"`);
+        return true;
     }
 
     // Bridges a single MSDP variable into the Lua `msdp` global. `path` is the

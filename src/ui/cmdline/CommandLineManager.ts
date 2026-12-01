@@ -306,6 +306,11 @@ export class CommandLineManager {
         };
     }
 
+    /** Every command line's name. */
+    names(): string[] {
+        return [...this.cmdLines.keys()];
+    }
+
     list(parent: string): CmdLineState[] {
         const out: CmdLineState[] = [];
         for (const c of this.cmdLines.values()) if (c.parent === parent) out.push(c);

@@ -92,7 +92,8 @@ describe('a 301/302/303 ends a non-GET request as a GET', () => {
 
             expect(names(events)).toEqual(['sysGetHttpDone']);
             // No verb argument: the GET event carries (url, body, response).
-            expect(events[0][1]).toHaveLength(3);
+            // url, body, response record, and the request id last
+            expect(events[0][1]).toHaveLength(4);
             expect(events[0][1].slice(0, 2)).toEqual(['http://h.invalid/echo?from=u302', 'GET 0 ']);
         });
     }
@@ -119,7 +120,7 @@ describe('a 301/302/303 ends a non-GET request as a GET', () => {
         await flush();
 
         expect(names(events)).toEqual(['sysGetHttpDone']);
-        expect(events[0][1]).toHaveLength(3);
+        expect(events[0][1]).toHaveLength(4);
     });
 });
 
@@ -169,8 +170,8 @@ describe('sysDownloadFileProgress with an unknown total', () => {
         await flush();
 
         const progress = events.filter(([e]) => e === 'sysDownloadFileProgress').map(([, a]) => a);
-        expect(progress[0]).toEqual(['http://h.invalid/chunked', 50_000, undefined]);
-        expect(progress.at(-1)).toEqual(['http://h.invalid/chunked', 200_000, 200_000]);
+        expect(progress[0]).toEqual(['http://h.invalid/chunked', 50_000, undefined, expect.any(Number)]);
+        expect(progress.at(-1)).toEqual(['http://h.invalid/chunked', 200_000, 200_000, expect.any(Number)]);
     });
 
     describe('in Lua', () => {

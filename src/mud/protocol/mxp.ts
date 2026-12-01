@@ -133,7 +133,23 @@ export interface MxpLineResult {
      *  {@link MspCommand} so the consumer can route them through the same
      *  SoundManager path as MSP. Omitted when none. */
     sounds?: MspCommand[];
+    /** The newline ending this line was ignored, as a `<NOBR>` asked: the
+     *  line's last visual line is not complete yet, and the next line carries
+     *  it on. Omitted otherwise. */
+    joined?: true;
 }
+
+/**
+ * How the line handed to {@link MxpParser.parseLine} ended:
+ * - `newline` — a newline (from the game, or in fed text);
+ * - `prompt` — a prompt marker (IAC GA/EOR), which uses up a `<NOBR>` but is
+ *   never ignored;
+ * - `flush` — the idle flush of a line the game has not finished, cTelnet's
+ *   `\r` posting: it neither uses up a `<NOBR>` nor is ignored;
+ * - `none` — not ended at all: the game's unfinished line, which more text
+ *   carries on, so its line mode is left as it is.
+ */
+export type MxpLineEnd = "newline" | "prompt" | "flush" | "none";
 
 type MxpMode = "open" | "secure" | "locked";
 /** The mode in force right now: one of the three, or TEMP SECURE (`ESC[4z`),
@@ -325,6 +341,25 @@ export function mxpOpenableAddress(href: string): string {
     return kept.length ? `${recipients}?${kept.join("&")}` : recipients;
 }
 
+/** The game address an `<A>` to `href` connects to — a `telnet://` or
+ *  `telnets://` one with a host — or `""` when it is not one. Desktop connects
+ *  to these itself, asking the player first, rather than handing them to the
+ *  system's opener (TMxpLinkTagHandler::actionFor). */
+export function mxpGameLinkAddress(href: string): string {
+    return /^telnets?:\/\/[^/:?#@\s]+(?::\d*)?(?:[/?#]|$)/i.test(href) ? href : "";
+}
+
+/** The host, port and TLS flag of a {@link mxpGameLinkAddress} address, or
+ *  null when it is not one. A port left off is the scheme's own (23, 992). */
+export function parseGameLinkAddress(href: string): { host: string; port: number; tls: boolean } | null {
+    const m = /^(telnets?):\/\/([^/:?#@\s]+)(?::(\d*))?(?:[/?#]|$)/i.exec(href);
+    if (!m) return null;
+    const tls = m[1].toLowerCase() === "telnets";
+    const port = m[3] ? Number(m[3]) : tls ? 992 : 23;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return { host: m[2], port, tls };
+}
+
 const MAX_PENDING = 256;
 /** How many links that carry an `EXPIRE` name are remembered. A link that
  *  falls off the end can no longer be retired — Mudlet's store recycles its ids
@@ -376,6 +411,10 @@ export class MxpParser {
     private mxpColorStack: { fg: FormatColor | null; bg: FormatColor | null }[] = [];
     /** Partial tag/entity held from the end of the previous line. */
     private pendingTag = "";
+    /** A `<NOBR>` from the game asked for its next newline to be ignored —
+     *  TMxpProcessor's mIgnoreNextNewline. Taken by the next line end the game
+     *  sends, which only a newline is then ignored for. */
+    private ignoreNextNewline = false;
     /** Whether the line being parsed came off the socket — see {@link parseLine}. */
     private fromServer = true;
     /** Active `<DEST>` target frame (persists across lines until `</DEST>`), or
@@ -489,6 +528,7 @@ export class MxpParser {
         this.stack = [];
         this.mxpColorStack = [];
         this.pendingTag = "";
+        this.ignoreNextNewline = false;
         this.destName = null;
         this.destEol = false;
         this.destEof = false;
@@ -515,8 +555,12 @@ export class MxpParser {
      *  Mudlet's `isFromServer` gate on `mMxpProcessor.setMode` — otherwise a
      *  script feeding a captured game line would leave the parser in whatever
      *  mode that capture ended on, and the next real tag would be discarded as
-     *  unsafe. */
-    parseLine(rawLine: string, baseSnapshot?: FormatStateSnapshot, fromServer = true): MxpLineResult {
+     *  unsafe.
+     *
+     *  `lineEnd` is what ended the line — see {@link MxpLineEnd}. */
+    parseLine(
+        rawLine: string, baseSnapshot?: FormatStateSnapshot, fromServer = true, lineEnd: MxpLineEnd = "newline",
+    ): MxpLineResult {
         this.fromServer = fromServer;
         const input = this.pendingTag + rawLine;
         this.pendingTag = "";
@@ -537,6 +581,18 @@ export class MxpParser {
 
         this.parseFragment(input, 0);
         this.flushRun();
+        // The line end, unless a tag is still being read across it (TBuffer
+        // leaves the line modes alone then). Any line end the game sends but
+        // the idle flush uses up a <NOBR>, and only a newline is then ignored;
+        // the line still ends for the line modes, so a secure line cannot run
+        // on into the next one — but the tags an open line left open stay open.
+        let joined = false;
+        if (this.pendingTag === "" && lineEnd !== "none") {
+            const noBreak = fromServer && lineEnd !== "flush" && this.ignoreNextNewline;
+            if (noBreak) this.ignoreNextNewline = false;
+            joined = noBreak && lineEnd === "newline";
+            this.resetTransientMode(!joined);
+        }
         // A still-open <DEST> at end of line: the network line break is a real
         // line break inside the frame, so emit this line's redirected run with
         // eol=true. destName stays set so the next line keeps redirecting.
@@ -544,7 +600,7 @@ export class MxpParser {
             this.redirects.push({
                 frame: this.destName, segments: this.destOut, plain: this.destPlain,
                 links: this.destLinks,
-                eol: true, eof: this.destEof,
+                eol: !joined && lineEnd !== "none", eof: this.destEof,
             });
             this.destOut = [];
             this.destPlain = "";
@@ -552,13 +608,9 @@ export class MxpParser {
             // EOF clears once, on the first write of the block.
             this.destEof = false;
         }
-        // A held partial escape means we're logically mid-line, so the
-        // transient line mode (and temp-secure) must survive into the
-        // continuation.
-        if (this.pendingTag === "") this.resetTransientMode();
-
         const trailing = this.fmt.toSnapshot();
         const result: MxpLineResult = { segments: this.out, plain: this.plain, trailingSnapshot: trailing, links: this.links };
+        if (joined) result.joined = true;
         if (this.frames.length > 0) result.frames = this.frames;
         if (this.redirects.length > 0) result.redirects = this.redirects;
         if (this.sounds.length > 0) result.sounds = this.sounds;
@@ -605,11 +657,12 @@ export class MxpParser {
         return this.lineMode;
     }
 
-    private resetTransientMode(): void {
+    private resetTransientMode(closeOpenTags = true): void {
         // A line that ends in OPEN mode takes the tags it left open with it:
         // only a secure line's tags are the game's to close
-        // (TMxpProcessor::resetToDefaultMode).
-        if (this.lineMode === "open") this.closeOpenModeTags();
+        // (TMxpProcessor::resetToDefaultMode). A newline a <NOBR> ignores
+        // leaves them open.
+        if (closeOpenTags && this.lineMode === "open") this.closeOpenModeTags();
         // Transient OPEN/SECURE/LOCKED (modes 0/1/2) last only for the current
         // line; at the newline we revert to the locked mode, or OPEN by default.
         this.lineMode = this.lockedMode ?? "open";
@@ -867,6 +920,7 @@ export class MxpParser {
                 // line use secure tags. The default applies again at the newline.
                 this.closeAllTags();
                 this.fmt.reset();
+                this.ignoreNextNewline = false;
                 this.lineMode = "open";
                 break;
             case 4:
@@ -1051,6 +1105,12 @@ export class MxpParser {
                 this.appendText("\n"); break;
             case "sbr":
                 this.appendText(" "); break;
+            case "nobr":
+                // The game's next newline is ignored, joining this line to the
+                // next. Locally fed text may not join a line onto the game's
+                // with one (TMxpProcessor's mReadingLocalText).
+                if (this.fromServer) this.ignoreNextNewline = true;
+                break;
             case "hr":
                 // Mudlet's TMxpHRTagHandler: the rule is not drawn, it is fed
                 // back through the parser as text — a newline to commit
@@ -1329,7 +1389,9 @@ export class MxpParser {
         const target = link.href.replace(/&text;/gi, text);
         if (link.tag === "a") {
             const address = mxpOpenableAddress(target);
-            return [address ? `openUrl(${quoteLuaLiteral(address)})` : ""];
+            if (address) return [`openUrl(${quoteLuaLiteral(address)})`];
+            const game = mxpGameLinkAddress(target);
+            return [game ? `connectFromGameLink(${quoteLuaLiteral(game)})` : ""];
         }
         const command = link.kind === "prompt" ? "printCmdLine" : "send";
         const cmds = target.split("|").filter(c => c.trim().length > 0);
@@ -1439,7 +1501,8 @@ export class MxpParser {
             const actions = this.linkActions(link, link.content);
             if (this.currentLink?.id === link.id && this.isLinkLive(link.id)) this.currentLink.actions = actions;
             // An <A> keeps its "url" kind whatever its address: Mudlet's action
-            // for one is always openUrl(…), so nothing in it reaches the game.
+            // for one is openUrl(…) or connectFromGameLink(…), so nothing in it
+            // reaches the game.
             const kind = link.kind;
             if (payload && end > link.start) {
                 // Split, but not trimmed: a trailing space is part of the command a
@@ -1541,7 +1604,7 @@ export class MxpParser {
         if (toks.length === 0) return false;
         const name = toks[0].value;
         if (!name) return false;
-        let del = false;
+        let del = false, add = false, remove = false;
         let value = "";
         let valueSeen = false;
         for (let k = 1; k < toks.length; k++) {
@@ -1549,11 +1612,28 @@ export class MxpParser {
             if (t.key !== undefined) continue;
             const up = t.value.toUpperCase();
             if (up === "DELETE") del = true;
-            else if (up === "PRIVATE" || up === "PUBLISH" || up === "ADD" || up === "REMOVE") continue;
+            else if (up === "ADD") add = true;
+            else if (up === "REMOVE") remove = true;
+            else if (up === "PRIVATE" || up === "PUBLISH") continue;
             else if (!valueSeen) { value = t.value; valueSeen = true; }
         }
-        if (del) { this.entities.delete(name.toLowerCase()); return true; }
-        this.entities.set(name.toLowerCase(), value);
+        const key = name.toLowerCase();
+        if (del) { this.entities.delete(key); return true; }
+        // ADD and REMOVE treat the entity as a `|`-separated list. A list is
+        // built from the entity's custom value only — one never defined, or a
+        // standard entity no custom one has replaced, starts from nothing — and
+        // an empty value is a list with no items, so the first ADD is not
+        // preceded by a separator. REMOVE from an entity with no custom value
+        // has nothing to remove and leaves it as it was.
+        if (add || remove) {
+            const current = this.entities.get(key);
+            if (current === undefined && remove) return true;
+            const items = current ? current.split("|") : [];
+            if (add) items.push(value);
+            this.entities.set(key, (remove ? items.filter(item => item !== value) : items).join("|"));
+            return true;
+        }
+        this.entities.set(key, value);
         return true;
     }
 

@@ -1,7 +1,7 @@
 import type { MudSession, ScriptLogSource, ShowSentTextMode, BlankLinesBehaviour } from '../mud/MudSession';
 import type { TelnetNegotiatorFlags } from '../mud/connection/TelnetNegotiator';
 import { splitSentCommands } from '../mud/commandSplit';
-import { mxpOpenableAddress } from '../mud/protocol/mxp';
+import { mxpGameLinkAddress, mxpOpenableAddress, parseGameLinkAddress } from '../mud/protocol/mxp';
 import type { AliasEngine } from '../mud/aliases/AliasEngine';
 import type { TriggerEngine } from '../mud/triggers/TriggerEngine';
 import type { TimerEngine } from '../mud/timers/TimerEngine';
@@ -12,7 +12,7 @@ import { timeZoneAbbreviation, timeZoneLongName, timeZoneOffset } from '../utils
 import { getBrand } from '../branding';
 import type { WindowHandle, WindowOpenOptions } from '../ui/windows/types';
 import { MAP_WIDGET_ID, MAPPER_WIDGET_ID, mapViewWindowId } from '../ui/windows/types';
-import type { LabelManager, LabelCreateOptions, LabelMouseEvent, LabelWheelEvent, LabelLiveRegion } from '../ui/labels/LabelManager';
+import type { LabelManager, LabelCreateOptions, LabelMouseEvent, LabelWheelEvent, LabelLiveRegion, LabelAccessibleValue, InheritedLabelStyle } from '../ui/labels/LabelManager';
 import { classifyLabelLink } from '../ui/labels/labelLinks';
 import { styleSheetWithoutBackgroundImage } from '../ui/labels/labelModel';
 import { AddonCommandRegistry } from '../ui/commands/addonCommands';
@@ -22,7 +22,7 @@ import { looksLikeImage, parseImageSize } from './lua/imageSize';
 import type { CommandLineManager } from '../ui/cmdline/CommandLineManager';
 import type { ScrollBoxManager } from '../ui/scrollbox/ScrollBoxManager';
 import { TextEditManager } from '../ui/textedit/TextEditManager';
-import { userWindowQssToScopedCss, cssEscape, rewriteQtSelectors, patchStyleSheetBackgroundColor } from '../ui/labels/qtCss';
+import { userWindowQssToScopedCss, cssEscape, rewriteQtSelectors, patchStyleSheetBackgroundColor, extractQtProperty, extractQtText } from '../ui/labels/qtCss';
 import type { LogFormat } from '../logging/SessionLogger';
 import { AnsiAwareBuffer, type FormatColor, type FormatStateSnapshot, type FormatHyperlink, type RgbColor } from '../mud/text/FormatState';
 import { classifyHyperlinkUri, unfinishedEscapeStart } from '../mud/text/ansiEscapes';
@@ -35,18 +35,18 @@ import { SERVER_WRAP_WIDTH_MAX, SERVER_WRAP_WIDTH_MIN } from '../mud/text/server
 import { decodeTelnetByteTags } from '../mud/connection/telnetByteTags';
 import { openOsc8Menu } from '../ui/output/osc8Menu';
 import { namedColorToState, dechoToAnsiFast, cechoToAnsiFast, hechoToAnsiFast } from '../mud/text/colorParsers';
-import { colorCodes } from '../mud/text/colors';
+import { colorCodes, applyAnsiPalette, DEFAULT_ANSI_PALETTE } from '../mud/text/colors';
 import { effectiveAmbiguousWidthWide, setAmbiguousWidthWide } from '../mud/text/wcwidth';
-import { BAD_LINE_ERROR, Console, MIN_CONSOLE_BUFFER_SIZE, MAX_CONSOLE_BUFFER_SIZE, WINDOW_WRAP_DEFAULT } from '../mud/text/Console';
+import { BAD_LINE_ERROR, Console, MIN_CONSOLE_BUFFER_SIZE, MAX_CONSOLE_BUFFER_SIZE, MAIN_CONSOLE_BUFFER_SIZE, WINDOW_WRAP_DEFAULT } from '../mud/text/Console';
 import { flashTitle } from '../utils/documentTitle';
 import { readStoredLogin } from '../utils/storedCredentials';
 import { MspParser } from '../mud/protocol';
 import { decodeUtf8AsTBuffer, fromByteString } from '../mud/protocol/byteString';
 import { canEncodeForServer, decodeForServer } from '../mud/protocol/charset';
 import { StopwatchManager, localStorageStopwatchStore } from './StopwatchManager';
-import { MxpFrameManager } from './MxpFrameManager';
+import { MxpFrameManager, MXP_TAB_BAR_HEIGHT } from './MxpFrameManager';
 import { getHeldModifiers } from './heldModifiers';
-import { useAppStore, selectProfileField, connectionUrl, PROTOCOL_DEFAULTS, MAPPER_DEFAULTS, MAP_INFO_BG_DEFAULT, type BooleanProtocolKey, type MapperSettings, type MapInfoBgColor, type MudConnection } from '../storage';
+import { useAppStore, selectProfileField, connectionUrl, PROTOCOL_DEFAULTS, MAPPER_DEFAULTS, MAP_INFO_BG_DEFAULT, type BooleanProtocolKey, type MapperSettings, type MapInfoBgColor, type MudConnection, type ProfileSettings } from '../storage';
 import {
     getUniversalDefaultFonts,
     getRegisteredFontFamilies,
@@ -65,6 +65,8 @@ import { TAB_COMPLETION_LINES, tabCompletionPool } from '../ui/tabCompletion';
 import { decodeProfileData, encodeProfileData } from '../import/qtProfileData';
 import type { BorderSide, Look, MadeKind } from '../ui/PackageUi';
 import type { CallerFrame } from './packagesOfCaller';
+import { cascadedValues, qssFamily, qssPixels, qssPointSize } from '../ui/qss/qssCascade';
+import { QssWidgetTree } from './qssWidgetTree';
 
 // Mudlet's TChar always carries baked-in fg/bg colors (the rendered pair), so
 // getFgColor/getBgColor never return "no color" for in-bounds positions. Mudlet Web
@@ -130,16 +132,23 @@ const RGB_KEY_NONE: RgbKey = NaN;
 /**
  * The OSC 8 link style a cell is drawn in, as TBuffer commits it onto the
  * cell: the link's own style, and for a link the game marks as already
- * selected its selected style over that — which then `replaces` the
- * formatting the game wrapped the link in rather than adding to it. Undefined
- * for a cell with no styled link.
+ * selected its selected style over that. Any other link is committed in its
+ * `:link` state, so its `:any-link` and `:link` styles go over its own
+ * (TBuffer::getEffectiveHyperlinkStyling for StateDefault). Either way the
+ * style goes over the formatting the game wrapped the link in — what it does
+ * not set, such as an italic, is kept. Undefined for a cell with no styled link.
  */
-function linkStyleOf(state: FormatStateSnapshot | undefined): { style: LinkStateStyle; replaces: boolean } | undefined {
+function linkStyleOf(state: FormatStateSnapshot | undefined): { style: LinkStateStyle } | undefined {
     const config = state?.hyperlink?.config;
     const base = config?.style;
     if (!base) return undefined;
-    const selected = config.selection?.selected ? base.states?.selected : undefined;
-    return selected ? { style: { ...base, ...selected }, replaces: true } : { style: base, replaces: false };
+    const states = base.states;
+    const selected = config.selection?.selected ? states?.selected : undefined;
+    if (selected) return { style: { ...base, ...selected } };
+    const anyLink = states?.['any-link'];
+    const unvisited = states?.link;
+    if (!anyLink && !unvisited) return { style: base };
+    return { style: { ...base, ...anyLink, ...unvisited } };
 }
 
 /**
@@ -404,6 +413,16 @@ const FONT_STYLE_WORDS = new Set([
     'italic', 'oblique',
 ]);
 
+/** Desktop's setConfig names for the sixteen ANSI colours, in the palette's
+ *  order (dark 0–7, then light 8–15). The console's take these as they are;
+ *  the map's own sixteen (Host::mBlack_2 …) put `map` in front. */
+const ANSI_CONFIG_NAMES = [
+    'ansiBlack', 'ansiRed', 'ansiGreen', 'ansiYellow', 'ansiBlue', 'ansiMagenta', 'ansiCyan', 'ansiWhite',
+    'ansiLightBlack', 'ansiLightRed', 'ansiLightGreen', 'ansiLightYellow',
+    'ansiLightBlue', 'ansiLightMagenta', 'ansiLightCyan', 'ansiLightWhite',
+] as const;
+const mapAnsiConfigName = (name: string): string => `map${name[0].toUpperCase()}${name.slice(1)}`;
+
 const CONFIG_PERSIST_ONLY: Record<string, {
     type: 'bool' | 'num' | 'str';
     default: boolean | number | string;
@@ -497,6 +516,18 @@ const CONFIG_PERSIST_ONLY: Record<string, {
     ircPassword:                    { type: 'str',  default: '' },
     /** Space-separated, as Mudlet stores it. */
     ircChannels:                    { type: 'str',  default: '#mudlet' },
+    // The 2D map's own preferences that its renderer has no setting for yet:
+    // kept with the profile, so a script (or a package's startup script, before
+    // there is a mapper) sets them as it does on desktop. Colours are #rrggbb,
+    // vetted by Bridge.lua. The map's sixteen environment colours start as the
+    // console's defaults, as Host's do.
+    mapRoomBorderColor:             { type: 'str',  default: '#000000' },
+    // TLuaInterpreter::setConfig: any finite number of at least 1 (Host::mRoomBorderSize, 10 by default)
+    mapRoomBorderSize:              { type: 'num',  default: 10, range: [1, Number.MAX_VALUE] },
+    mapLargeAreaExitArrows:         { type: 'bool', default: false },
+    mapShowSpecialExitMarkers:      { type: 'bool', default: true },
+    ...Object.fromEntries(ANSI_CONFIG_NAMES.map((name, i) =>
+        [mapAnsiConfigName(name), { type: 'str' as const, default: DEFAULT_ANSI_PALETTE[i] }])),
 };
 
 /** The Mudlet Web spellings of the IRC keys, and the Mudlet ones they now mean.
@@ -533,6 +564,60 @@ const CONFIG_KEY_ALIASES: Record<string, string> = {
     ircSecure: 'ircHostSecure',
     ircNick:   'ircNickName',
 };
+
+/** setConfig keys for preferences Mudlet Web keeps as typed profile fields —
+ *  the ones its Settings modal and the rest of the client already read, so a
+ *  script changes what the player would change there. */
+const PROFILE_BOOL_CONFIG: Record<string, { field: keyof ProfileSettings; default: boolean }> = {
+    highlightHistory:        { field: 'highlightHistory',        default: true },
+    disablePasswordMasking:  { field: 'disablePasswordMasking',  default: false },
+    runAllKeyMatches:        { field: 'reactToAllKeybindings',   default: false },
+    serverMayRedefineColors: { field: 'serverRedefineColors',    default: false },
+    enableOSC8Hyperlinks:    { field: 'osc8Hyperlinks',          default: true },
+    alertOnNewData:          { field: 'notifyOnNewData',         default: false },
+    echoLuaErrors:           { field: 'showErrorsInMainWindow',  default: false },
+    acceptServerGUI:         { field: 'allowMudPackageInstall',  default: true },
+    acceptServerMedia:       { field: 'allowServerMedia',        default: true },
+    useMaxConsoleBufferSize: { field: 'useMaxConsoleBufferSize', default: false },
+};
+
+/** The certificate exceptions, which live on the connection record beside the
+ *  host they are for. */
+const CONNECTION_BOOL_CONFIG = ['sslIgnoreExpired', 'sslIgnoreSelfSigned', 'sslIgnoreAll'] as const;
+type ConnectionBoolConfig = typeof CONNECTION_BOOL_CONFIG[number];
+
+/** Desktop's player-room marker styles (Host::PlayerRoomStyle), in its order. */
+const PLAYER_ROOM_STYLES = ['original', 'redRing', 'blueYellowRing', 'customRing'] as const;
+
+/** Bounds of the numeric preference keys, as the refusal names them. */
+const PREFERENCE_RANGES: Record<string, readonly [number, number]> = {
+    consoleBufferSize: [MIN_CONSOLE_BUFFER_SIZE, MAX_CONSOLE_BUFFER_SIZE],
+    // the preferences' spin boxes, which TLuaInterpreter::setConfig checks against
+    mapPlayerRoomOuterDiameter: [50, 200],
+    mapPlayerRoomInnerDiameter: [0, 96],
+};
+
+/** The setConfig keys that take a colour, as #rrggbb (Bridge.lua vets it). */
+const COLOR_CONFIG_KEYS = new Set<string>([
+    ...ANSI_CONFIG_NAMES, ...ANSI_CONFIG_NAMES.map(mapAnsiConfigName),
+    'foregroundColor', 'backgroundColor', 'commandForegroundColor', 'commandBackgroundColor',
+    'mapBackgroundColor', 'mapLinkColor', 'mapRoomBorderColor', 'mapGridColor',
+    'mapPlayerRoomOuterColor', 'mapPlayerRoomInnerColor',
+]);
+
+/** `#rrggbb` for an rgb triple. */
+const hexOf = (r: number, g: number, b: number): string =>
+    '#' + [r, g, b].map(c => Math.round(c).toString(16).padStart(2, '0')).join('');
+
+/** The rgb and alpha (0–255) of a `#rrggbb[aa]` or `rgb[a](…)` colour, or null. */
+function parseAnyColor(text: string | undefined): Rgba | null {
+    if (!text) return null;
+    if (/^#?[0-9a-f]{6}([0-9a-f]{2})?$/i.test(text.trim())) return parseRgba(text);
+    const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/i.exec(text.trim());
+    if (!m) return null;
+    const alpha = m[4] === undefined ? 255 : Math.round(Math.min(1, Number(m[4])) * 255);
+    return [Number(m[1]), Number(m[2]), Number(m[3]), alpha];
+}
 
 /** Mudlet's valid experiments (Host::mValidExperiments). An experiment is a
  *  rendering or mapper behaviour a build can be asked to try; Mudlet Web implements
@@ -788,13 +873,15 @@ class ScriptingWindowsAPI {
         return this.session.windows.hasMapper();
     }
 
-    /** The report the last loadJsonMap wrote for log/errors.txt, once (see WindowManager.takeMapReport). */
+    /** The report the last loadJsonMap or binary loadMap wrote for log/errors.txt, once (see WindowManager.takeMapReport). */
     takeMapReport(): string {
         const report = this.session.windows.takeMapReport();
         // The console names the report, whether or not it shows the details.
         if (report) {
-            const title = report.slice(0, report.indexOf('\n'));
-            this.session.postMessageLine(`[ INFO ]  - Problems were found with the map, see the "${title}" report in the profile's log/errors.txt.`);
+            // The report opens with its title centred in a rule of '#'.
+            const first = report.slice(0, report.indexOf('\n'));
+            const title = /^#+ (.*) #+$/.exec(first)?.[1] ?? first;
+            this.session.postMessageLine(`[ INFO ]  - Problems were found with the map, see the report titled "${title}" in the profile's log/errors.txt.`);
         }
         return report;
     }
@@ -858,6 +945,11 @@ class ScriptingWindowsAPI {
     /** Queue the sysUserWindowResizeEvent a freshly opened user window is owed. */
     announceCreatedSize(id: string): void {
         this.session.windows.announceCreatedSize(id);
+    }
+
+    /** Raise the sysUserWindowResizeEvent a resized window is owed, now. */
+    reportSizeNow(id: string): void {
+        this.session.windows.reportWindowSizeNow(id);
     }
 
     bringToFront(id: string): void {
@@ -1046,8 +1138,8 @@ class ScriptingLabelsAPI {
     clearVisitedLinks(name: string): boolean {
         return this.manager.clearVisitedLinks(name);
     }
-    getSizeHint(name: string): { width: number; height: number } | null {
-        return this.manager.getSizeHint(name);
+    getSizeHint(name: string, inherited?: InheritedLabelStyle): { width: number; height: number } | null {
+        return this.manager.getSizeHint(name, inherited);
     }
     setClickCallback(name: string, fn: ((e: LabelMouseEvent) => void) | undefined): boolean {
         return this.manager.setClickCallback(name, fn);
@@ -1084,6 +1176,12 @@ class ScriptingLabelsAPI {
     }
     getAccessibleRole(name: string): string | undefined {
         return this.manager.getAccessibleRole(name);
+    }
+    setAccessibleValue(name: string, reading: LabelAccessibleValue | undefined): boolean {
+        return this.manager.setAccessibleValue(name, reading);
+    }
+    getAccessibleValue(name: string): LabelAccessibleValue | undefined {
+        return this.manager.getAccessibleValue(name);
     }
     setLiveRegion(name: string, liveRegion: LabelLiveRegion): boolean {
         return this.manager.setLiveRegion(name, liveRegion);
@@ -1304,7 +1402,7 @@ export class ScriptingAPI {
 
     /** Mudlet `startLogging(state)`. Forwarded to ProfileSession, which owns
      *  the SessionLogger instance (created/torn-down on this hook). */
-    private loggingToggler: ((enabled: boolean, format: LogFormat) => boolean) | null = null;
+    private loggingToggler: ((enabled: boolean, format: LogFormat) => boolean | string) | null = null;
     /** Mudlet `appendLog(text)`. Forwarded to the active SessionLogger (wired by
      *  ProfileSession, which owns the logger lifecycle). */
     private logAppender: ((text: string) => void) | null = null;
@@ -1359,6 +1457,7 @@ export class ScriptingAPI {
         private readonly connectionId: string,
     ) {
         this.windows = new ScriptingWindowsAPI(session);
+        session.windows.onConsoleGeometryChanged = (id, withChildren) => this.syncConsoleSize(id, withChildren);
         // Hand out a bound *call*, not the method itself. `this.host.rewriteCss`
         // would detach ScriptingEngine.rewriteCss from its instance, and it
         // dereferences this.vfs — so the label stylesheet path died with
@@ -1414,6 +1513,8 @@ export class ScriptingAPI {
         // Mudlet `sysBufferShrinkEvent("main", linesRemoved)` — named user
         // windows have the same hook wired in WindowManager.registerConsole.
         this.mainConsole.onBufferShrink = (n) => {
+            // A view held mid batch stands after the same lines it did.
+            if (this.heldScrollEnd !== null) this.heldScrollEnd = Math.max(0, this.heldScrollEnd - n);
             this.session.windows.noteLinesRemoved('main', n);
             this.host.raiseEvent('sysBufferShrinkEvent', ['main', n]);
         };
@@ -2113,6 +2214,8 @@ export class ScriptingAPI {
             case 'specialForceMXPProcessorOn':
                 return configBool(this.configBag().specialForceMXPProcessorOn ?? false);
         }
+        const preference = this.readPreferenceConfig(key);
+        if (preference !== undefined) return preference;
         if (key in IRC_PROFILE_FILES) return this.readIrcConfig(key);
         const spec = CONFIG_PERSIST_ONLY[key];
         if (spec) {
@@ -2155,8 +2258,16 @@ export class ScriptingAPI {
             }
             case 'ircHostSecure':
                 return /true/i.test(stored);
-            case 'ircNickName':
-                return stored === '' ? spec.default : stored;
+            case 'ircNickName': {
+                if (stored !== '') return stored;
+                // TIrcClient makes a nick up for a profile that never had one
+                // — "Mudlet" and a number, so two newcomers on one channel do
+                // not collide — and saves it, so the nick restartIrc() reads
+                // again is the same one.
+                const madeUp = `${spec.default}${Math.floor(Math.random() * 10000)}`;
+                this.writeIrcConfig(key, madeUp);
+                return madeUp;
+            }
             case 'ircChannels': {
                 const channels = stored.split(' ').filter(c => c !== '' && validIrcChannelName(c));
                 return channels.length ? channels.join(' ') : spec.default;
@@ -2227,7 +2338,7 @@ export class ScriptingAPI {
     /** The bounds a `num` option accepts, for the refusal Bridge.lua writes.
      *  Null when the key is unbounded or names no option. */
     configKeyRange(key: string): readonly [number, number] | null {
-        return CONFIG_PERSIST_ONLY[CONFIG_KEY_ALIASES[key] ?? key]?.range ?? null;
+        return PREFERENCE_RANGES[key] ?? CONFIG_PERSIST_ONLY[CONFIG_KEY_ALIASES[key] ?? key]?.range ?? null;
     }
 
     /** The values a string option accepts, for the refusal Bridge.lua writes —
@@ -2238,6 +2349,7 @@ export class ScriptingAPI {
         if (resolved === 'blankLinesBehaviour') return ['show', 'hide', 'replacewithspace'];
         if (resolved === 'ambiguousEAsianWidthCharacters') return AMBIGUOUS_WIDTH_MODES;
         if (resolved === 'showSentText') return ['never', 'always', 'script'];
+        if (resolved === 'mapPlayerRoomStyle') return PLAYER_ROOM_STYLES;
         return CONFIG_PERSIST_ONLY[resolved]?.enum ?? null;
     }
 
@@ -2294,8 +2406,179 @@ export class ScriptingAPI {
             case 'specialForceMXPProcessorOn':
                 return 'bool';
         }
+        const preference = this.preferenceKind(key);
+        if (preference) return preference;
         const spec = CONFIG_PERSIST_ONLY[key];
         return spec ? spec.type : null;
+    }
+
+    /** Whether `setConfig(key, …)` takes a colour as #rrggbb — Bridge.lua
+     *  refuses anything else in those words. */
+    configKeyIsColor(key: string): boolean {
+        return COLOR_CONFIG_KEYS.has(key);
+    }
+
+    /** The value type of a preference key {@link readPreferenceConfig} serves,
+     *  or null for any other key. */
+    private preferenceKind(key: string): 'bool' | 'num' | 'str' | null {
+        if (key in PROFILE_BOOL_CONFIG || (CONNECTION_BOOL_CONFIG as readonly string[]).includes(key)) return 'bool';
+        if (key in PREFERENCE_RANGES) return 'num';
+        if (key === 'commandSeparator' || key === 'serverEncoding' || key === 'mapPlayerRoomStyle') return 'str';
+        if (COLOR_CONFIG_KEYS.has(key) && !(key in CONFIG_PERSIST_ONLY)) return 'str';
+        return null;
+    }
+
+    /** The preference behind a key, or undefined when it is not one of the
+     *  keys served here. Colours come back as lower-case #rrggbb. */
+    private readPreferenceConfig(key: string): unknown {
+        const state = useAppStore.getState();
+        const field = <K extends keyof ProfileSettings>(k: K) => selectProfileField(state, this.connectionId, k);
+        const bool = PROFILE_BOOL_CONFIG[key];
+        if (bool) {
+            const v = field(bool.field);
+            return typeof v === 'boolean' ? v : bool.default;
+        }
+        if ((CONNECTION_BOOL_CONFIG as readonly string[]).includes(key)) {
+            const conn = state.connections.find(c => c.id === this.connectionId);
+            return conn?.[key as ConnectionBoolConfig] === true;
+        }
+        const ansi = (ANSI_CONFIG_NAMES as readonly string[]).indexOf(key);
+        if (ansi >= 0) return (field('ansiPalette')?.[ansi] ?? DEFAULT_ANSI_PALETTE[ansi]).toLowerCase();
+        const marker = this.jsonPlayerRoom;
+        switch (key) {
+            case 'commandSeparator': return this.getCommandSeparator();
+            case 'serverEncoding': return this.getServerEncoding();
+            case 'consoleBufferSize': return field('consoleBufferSize') ?? MAIN_CONSOLE_BUFFER_SIZE;
+            case 'foregroundColor': return hexOf(...this.defaultColorRgb('foreground'));
+            case 'backgroundColor': return hexOf(...this.defaultColorRgb('background'));
+            // Host::mCommandFgColor / mCommandBgColor: the echo of a command
+            // sent, which desktop draws in dark yellow on black by default.
+            case 'commandForegroundColor': {
+                const c = parseAnyColor(field('commandEchoForeground'));
+                return c ? hexOf(c[0], c[1], c[2]) : '#717100';
+            }
+            case 'commandBackgroundColor': {
+                const c = parseAnyColor(field('commandEchoBackground'));
+                return c ? hexOf(c[0], c[1], c[2]) : '#000000';
+            }
+            case 'mapBackgroundColor': {
+                const [r, g, b] = this.getMapBackgroundColor();
+                return hexOf(r, g, b);
+            }
+            case 'mapLinkColor': return hexOf(...this.getMapRoomExitsColor());
+            case 'mapGridColor': {
+                const c = parseAnyColor(this.getMapperField('gridColor') ?? MAPPER_DEFAULTS.gridColor) ?? [200, 200, 200, 38];
+                return hexOf(c[0], c[1], c[2]);
+            }
+            case 'mapPlayerRoomOuterColor': return hexOf(marker.outerColor[0], marker.outerColor[1], marker.outerColor[2]);
+            case 'mapPlayerRoomInnerColor': return hexOf(marker.innerColor[0], marker.innerColor[1], marker.innerColor[2]);
+            case 'mapPlayerRoomStyle': return PLAYER_ROOM_STYLES[marker.style] ?? PLAYER_ROOM_STYLES[0];
+            case 'mapPlayerRoomOuterDiameter': return marker.outerDiameter;
+            case 'mapPlayerRoomInnerDiameter': return marker.innerDiameter;
+        }
+        return undefined;
+    }
+
+    /** setConfig for the keys {@link readPreferenceConfig} serves: true, false
+     *  for a value it does not take, or undefined for any other key. The type,
+     *  range and colour syntax have been vetted by Bridge.lua already. A colour
+     *  keeps the alpha its setting had, as desktop's setConfig keeps it. */
+    private writePreferenceConfig(key: string, value: unknown): boolean | undefined {
+        const store = useAppStore.getState();
+        const patch = (fields: Partial<ProfileSettings>) => store.patchConnectionProfile(this.connectionId, fields);
+        const bool = PROFILE_BOOL_CONFIG[key];
+        if (bool) {
+            patch({ [bool.field]: configBool(value) });
+            return true;
+        }
+        if ((CONNECTION_BOOL_CONFIG as readonly string[]).includes(key)) {
+            store.patchConnection(this.connectionId, { [key]: configBool(value) });
+            return true;
+        }
+        const color = COLOR_CONFIG_KEYS.has(key) && !(key in CONFIG_PERSIST_ONLY)
+            ? parseAnyColor(String(value)) : null;
+        const hex = color ? hexOf(color[0], color[1], color[2]) : '';
+        const ansi = (ANSI_CONFIG_NAMES as readonly string[]).indexOf(key);
+        if (ansi >= 0) {
+            if (!color) return false;
+            const prev = selectProfileField(store, this.connectionId, 'ansiPalette');
+            if ((prev?.[ansi] ?? DEFAULT_ANSI_PALETTE[ansi]).toLowerCase() === hex) return true;
+            const next = Array.from({ length: 16 }, (_, i) => prev?.[i]);
+            next[ansi] = hex;
+            patch({ ansiPalette: next });
+            // Now rather than at ProfileSession's next render, so color_table
+            // and the next line drawn have it straight away. Only on a change:
+            // the palette applied is the profile's, and re-applying it would
+            // undo colours the game has redefined since.
+            applyAnsiPalette(next);
+            return true;
+        }
+        const marker = this.jsonPlayerRoom;
+        switch (key) {
+            case 'commandSeparator':
+                patch({ commandSeparator: String(value) });
+                return true;
+            case 'consoleBufferSize': {
+                const lines = Math.trunc(Number(value));
+                // The size it has already: nothing changes, and the batch a
+                // script gave setConsoleBufferSize() stays as it was.
+                if (lines !== this.readPreferenceConfig('consoleBufferSize')) patch({ consoleBufferSize: lines });
+                return true;
+            }
+            case 'foregroundColor':
+                if (!color) return false;
+                patch({ outputForeground: hex });
+                return true;
+            case 'backgroundColor': {
+                if (!color) return false;
+                const a = this.getBackgroundColor('main')?.a ?? 255;
+                this.setBackgroundColor('main', color[0], color[1], color[2], a);
+                return true;
+            }
+            case 'commandForegroundColor':
+                if (!color) return false;
+                patch({ commandEchoForeground: hex });
+                return true;
+            case 'commandBackgroundColor':
+                if (!color) return false;
+                patch({ commandEchoBackground: hex });
+                return true;
+            case 'mapBackgroundColor':
+                if (!color) return false;
+                this.setMapBackgroundColor(color[0], color[1], color[2], this.getMapBackgroundColor()[3]);
+                return true;
+            case 'mapLinkColor':
+                if (!color) return false;
+                this.setMapRoomExitsColor(color[0], color[1], color[2]);
+                return true;
+            case 'mapGridColor': {
+                if (!color) return false;
+                const alpha = parseAnyColor(this.getMapperField('gridColor') ?? MAPPER_DEFAULTS.gridColor)?.[3] ?? 255;
+                this.setMapperField('gridColor', alpha === 255 ? hex
+                    : `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${+(alpha / 255).toFixed(3)})`);
+                return true;
+            }
+            case 'mapPlayerRoomOuterColor':
+            case 'mapPlayerRoomInnerColor': {
+                if (!color) return false;
+                const which = key === 'mapPlayerRoomOuterColor' ? 'outerColor' : 'innerColor';
+                this.jsonPlayerRoom = { ...marker, [which]: [color[0], color[1], color[2], marker[which][3]] };
+                return true;
+            }
+            case 'mapPlayerRoomStyle': {
+                const style = (PLAYER_ROOM_STYLES as readonly string[]).indexOf(String(value));
+                if (style < 0) return false;
+                this.jsonPlayerRoom = { ...marker, style };
+                return true;
+            }
+            case 'mapPlayerRoomOuterDiameter':
+                this.jsonPlayerRoom = { ...marker, outerDiameter: Math.trunc(Number(value)) };
+                return true;
+            case 'mapPlayerRoomInnerDiameter':
+                this.jsonPlayerRoom = { ...marker, innerDiameter: Math.trunc(Number(value)) };
+                return true;
+        }
+        return undefined;
     }
 
     /** Mudlet `setConfig(key, value)`. Returns true when the key is known and
@@ -2349,6 +2632,8 @@ export class ScriptingAPI {
             const written = this.writeExperimentConfig(key, value);
             return written === true ? true : written;
         }
+        const preference = this.writePreferenceConfig(key, value);
+        if (preference !== undefined) return preference;
         switch (key) {
             case 'enableGMCP': this.setProtocol('gmcp', configBool(value)); return true;
             case 'enableMSDP': this.setProtocol('msdp', configBool(value)); return true;
@@ -2841,7 +3126,7 @@ export class ScriptingAPI {
     /** Hook for ProfileSession to start/stop the per-connection SessionLogger.
      *  Mudlet `startLogging(true|false)` toggles whether new output lines are
      *  recorded; the on/off transition is synchronous. */
-    setLoggingToggler(fn: ((enabled: boolean, format: LogFormat) => boolean) | null): void {
+    setLoggingToggler(fn: ((enabled: boolean, format: LogFormat) => boolean | string) | null): void {
         this.loggingToggler = fn;
     }
 
@@ -2868,7 +3153,7 @@ export class ScriptingAPI {
         // neither of which the logger can see for itself.
         const [fr, fg, fb] = this.defaultColorRgb('foreground');
         const [br, bgG, bb] = this.defaultColorRgb('background');
-        this.loggingToggler?.(enabled, {
+        const answer = this.loggingToggler?.(enabled, {
             html: this.getConfig('logInHTML') === true,
             font: this.getFont() ?? undefined,
             // Host::mFgColor / mBgColor: the body's colours, and what a log
@@ -2876,6 +3161,11 @@ export class ScriptingAPI {
             foreground: { r: fr, g: fg, b: fb },
             background: { r: br, g: bgG, b: bb },
         });
+        // A refusal comes back as its reason (a file in the way that is not a
+        // log of the kind asked for); logging stays off.
+        if (enabled && typeof answer === 'string') {
+            return { ok: false, state: -2, path: null, message: answer };
+        }
         const path = enabled ? this.loggingPath() : before;
         return enabled
             ? { ok: true, state: 1, path, message: `Main console output has started to be logged to file: ${path}` }
@@ -3095,19 +3385,16 @@ export class ScriptingAPI {
         return 'unknown';
     }
 
-    /** Processor string in Mudlet's format ("x86 (64-bit)", "arm64", …). */
+    /**
+     * The processor in Mudlet's format. Desktop reports the CPU its build was
+     * compiled for (QSysInfo::buildCpuArchitecture) — the one its Lua runs on,
+     * whose size_t a script can read from string.dump()'s header. Here that is
+     * WebAssembly: wasmoon's Lua is a wasm32 build whatever the host machine
+     * is, so the user's own CPU would be the wrong answer to the question
+     * (Miscallaneous_spec "should report the processor the build runs on").
+     */
     private getOSProcessor(): string {
-        if (typeof navigator === 'undefined') return 'unknown';
-        const nav = navigator as Navigator & { userAgentData?: { architecture?: string; bitness?: string } };
-        const arch = (nav.userAgentData?.architecture || '').toLowerCase();
-        if (arch === 'arm') return nav.userAgentData?.bitness === '64' ? 'arm64' : 'arm';
-        if (arch === 'x86') return nav.userAgentData?.bitness === '64' ? 'x86 (64-bit)' : 'x86 (32-bit)';
-        const raw = (nav.platform || nav.userAgent || '').toLowerCase();
-        if (/x86_64|win64|wow64|amd64|x64/.test(raw)) return 'x86 (64-bit)';
-        if (/aarch64|arm64/.test(raw)) return 'arm64';
-        if (/armv\d|\barm\b/.test(raw)) return 'arm';
-        if (/i686|i386|x86|win32/.test(raw)) return 'x86 (32-bit)';
-        return 'unknown';
+        return 'wasm (32-bit)';
     }
 
     /**
@@ -3598,6 +3885,9 @@ export class ScriptingAPI {
         }
         if (!win || win === 'main') {
             this.drainMain();
+            // Desktop draws a link as soon as it is echoed, which takes a view
+            // held mid batch on to the end.
+            this.showMainEnd();
         } else {
             this.drainWindowConsole(win, con);
         }
@@ -3723,8 +4013,10 @@ export class ScriptingAPI {
             // nothing, as an address the desktop cannot open does nothing.
             return {
                 onClick: () => {
+                    if (!isLive()) return;
                     const address = mxpOpenableAddress(payload);
-                    if (isLive() && address) this.openUrl(address);
+                    if (address) this.openUrl(address);
+                    else if (mxpGameLinkAddress(payload)) this.connectFromGameLink(payload);
                 },
                 title: hint || undefined,
                 autoUnderline: true,
@@ -4327,8 +4619,8 @@ export class ScriptingAPI {
         const state = buf.getStateAt(pos);
         const link = linkStyleOf(state);
         return channel === 'foreground'
-            ? link?.style.foreground ?? (link?.replaces ? undefined : state?.foreground)
-            : link?.style.background ?? (link?.replaces ? undefined : state?.background);
+            ? link?.style.foreground ?? state?.foreground
+            : link?.style.background ?? state?.background;
     }
 
     /** The background setBackgroundColor gave a miniconsole or user window,
@@ -4429,11 +4721,10 @@ export class ScriptingAPI {
         const background = this.readColorAt(buf, pos, 'background', console);
         const backgroundAlpha = this.readBackgroundAlphaAt(buf, pos, console);
         const state = buf.getStateAt(pos);
-        // A link's own style wins over the run's; a link drawn in its selected
-        // style has that in place of the formatting the game wrapped it in.
-        const link = linkStyleOf(state);
-        const linkStyle = link?.style;
-        const sgr = link?.replaces ? undefined : state;
+        // A link's own style wins over the run's, its selected style included;
+        // what it leaves unset is the formatting the game wrapped it in.
+        const linkStyle = linkStyleOf(state)?.style;
+        const sgr = state;
         // A link's own styling adds an underline to the cell without clearing
         // the one SGR put there, so the cell can carry two at once and only what
         // the painter draws is the honest answer. Mudlet resolves it in
@@ -4529,7 +4820,11 @@ export class ScriptingAPI {
         // Which line the cursor was on before this one was appended, so a line
         // fed from inside a trigger can hand the outer pass its own line back.
         this.outerTriggerLines.push(this.triggerLineDepth > 0 ? this.mainConsole.getLineNumber() : -1);
-        if (this.triggerLineDepth === 0) this.passStartLastLine = this.mainConsole.lastLineNumber();
+        // The view stays where it was when the batch began — just past its
+        // lines from before — until the batch is handled; see heldScrollEnd.
+        if (this.triggerLineDepth === 0 && this.heldScrollEnd === null) {
+            this.heldScrollEnd = this.mainConsole.lastLineNumber() + 1;
+        }
         this.mainConsole.appendLine(buffer);
         this.mainConsole.suspendOpenLine(true);
         this.inTriggerProcessing = true;
@@ -4586,6 +4881,17 @@ export class ScriptingAPI {
         this.mainConsole.suspendOpenLine(false);
         this.echoOnMatchedLine = false;
         this.triggerEchoLines = 0;
+        if (this.scrollHolds === 0) this.heldScrollEnd = null;
+        // A trigger cleared the console from this line, leaving it as the one
+        // empty line. Desktop's line ends there and stays, so the next line
+        // comes after it — unless the trigger deleted it or wrote past it.
+        const cleared = this.clearedPassLine;
+        this.clearedPassLine = null;
+        if (cleared && this.mainConsole.getLineCount() === -1 && this.mainConsole.getLines(0, 1)[0] === '') {
+            // A fresh empty line rather than the cleared one emptied in place:
+            // the line object is still what the session logger writes out.
+            this.mainConsole.appendLine(new AnsiAwareBuffer(''));
+        }
         // NB: the trigger selection is intentionally NOT cleared here. Mudlet
         // leaves a selection made inside a trigger in place, so a script can read
         // it back via getSelection() after the line is processed (e.g. UI_spec's
@@ -4840,11 +5146,38 @@ export class ScriptingAPI {
      *  processed rather than opening lines, so the line count leaves them out
      *  until the pass is over. See {@link getLineCount}. */
     private triggerEchoLines = 0;
-    /** The main console's last line when the outermost trigger pass began.
-     *  The view is not moved on until the pass is over (desktop finalises the
-     *  main console only at depth 0), so getScroll() reports no further than
-     *  this while it runs, however many lines a trigger feeds in meanwhile. */
-    private passStartLastLine = 0;
+    /** Where the main console's view stands while a batch of lines — a
+     *  feedTriggers call, a packet from the game — is handled: just past the
+     *  lines it held before the batch began. Desktop moves the view on to the
+     *  new lines only once the whole batch is handled, so getScroll() reports
+     *  no further than this while triggers run, however many lines the batch
+     *  or a trigger's own feed adds meanwhile. It follows the lines it stands
+     *  after — less any the scrollback trims — and moves to the end at once
+     *  when a trigger adds to the console the way desktop draws immediately
+     *  (echoLink, appendBuffer, paste), scrolls it to the end, or clears it.
+     *  Null outside a batch. */
+    private heldScrollEnd: number | null = null;
+    /** The line a trigger pass cleared the main console from; see endLine. */
+    private clearedPassLine: AnsiAwareBuffer | null = null;
+    /** How many batches are being handled — more than one when a trigger
+     *  calls feedTriggers. The view is let go when the outermost one ends. */
+    private scrollHolds = 0;
+
+    /** Brackets one batch of lines (ScriptingEngine.processFlushBatch); see
+     *  {@link heldScrollEnd}. */
+    holdMainScroll(): void {
+        this.scrollHolds++;
+    }
+
+    releaseMainScroll(): void {
+        this.scrollHolds = Math.max(0, this.scrollHolds - 1);
+        if (this.scrollHolds === 0 && this.triggerLineDepth === 0) this.heldScrollEnd = null;
+    }
+
+    /** Move a held view on to the main console's end now. */
+    private showMainEnd(): void {
+        if (this.heldScrollEnd !== null) this.heldScrollEnd = this.getLastLineNumber('main') + 1;
+    }
     /** Per nested line, the line the outer pass was on. See beginLine. */
     private outerTriggerLines: number[] = [];
 
@@ -5094,7 +5427,16 @@ export class ScriptingAPI {
         // after a trailing terminator, so cutting it off here lost the last line
         // whenever it was empty — "F1\n\n" committed only F1, and "\n" nothing,
         // where Mudlet commits an empty line for each '\n' (mudlet-web#385).
-        this.host.processFlushBatch([{ text: joined.slice(0, cut + 1), type: 'mud', fromServer: false }]);
+        //
+        // The game's own unfinished line goes first: Mudlet holds it in the same
+        // mMudLine the fed text is appended to, so the fed text carries it on
+        // rather than committing a line above it. It was the game's, so its
+        // MXP is read as the game's.
+        const serverLine = this.session.takePendingServerLine();
+        this.host.processFlushBatch([
+            ...(serverLine ? [{ text: serverLine, type: 'mud', fromServer: true, unended: true }] : []),
+            { text: joined.slice(0, cut + 1), type: 'mud', fromServer: false },
+        ]);
 
         // Appended rather than assigned: a trigger in the batch may have fed an
         // unterminated line of its own, which this one's tail follows in mMudLine.
@@ -5211,6 +5553,51 @@ export class ScriptingAPI {
         return this.session.windows.timeStampsEnabled(windowName);
     }
 
+    /** Consoles something resized or re-gridded while they were hidden — see
+     *  {@link syncConsoleSize}. */
+    private readonly gridDueOnShow = new Set<string>();
+
+    /**
+     * Raise sysConsoleSizeChanged for `id` — and for every console inside it,
+     * when it is a window that has just shown — if its character grid is not
+     * the one it last reported: TConsole raises it as its text pane is
+     * resized, at once, with the columns and rows getColumnCount/getRowCount
+     * answer. A console that is not on screen (hidden, or inside a hidden
+     * window) reports nothing, and reports the size it shows at once it does,
+     * as a hidden widget gets its resize event only as it shows. The main
+     * console and buffers are left alone: main reports from its own panel,
+     * and a buffer is never shown.
+     */
+    syncConsoleSize(id: string, withChildren = false): void {
+        const wm = this.session.windows;
+        // withChildren is the show path: a console that shows reports only what
+        // happened to it while it was hidden (a resize, its timestamps turned on
+        // or off) or a grid it never reported — Qt hands a widget its pending
+        // resize as it shows, and nothing else. A font change made while it was
+        // on screen reported nothing then, and showing it again does not either.
+        const showing = withChildren;
+        const report = (name: string) => {
+            if (name === 'main' || !wm.isTextConsole(name)) return;
+            if (this.windowVisible(name) !== true) {
+                this.gridDueOnShow.add(name);
+                return;
+            }
+            if (showing && !this.gridDueOnShow.has(name) && wm.hasReportedGrid(name)) return;
+            this.gridDueOnShow.delete(name);
+            wm.reportConsoleGrid(name, this.getColumnCount(name), this.getRowCount(name));
+        };
+        report(id);
+        if (!withChildren) return;
+        for (const name of wm.ids()) {
+            if (name === id) continue;
+            const seen = new Set<string>([name]);
+            for (let p = this.parentOf(name); p && p !== 'main' && !seen.has(p); p = this.parentOf(p)) {
+                if (p === id) { report(name); break; }
+                seen.add(p);
+            }
+        }
+    }
+
     /** Mudlet `enableTimeStamps(window)` / `disableTimeStamps(window)`. False
      *  when no such window exists. */
     setTimeStamps(windowName: string, visible: boolean): boolean {
@@ -5226,8 +5613,9 @@ export class ScriptingAPI {
         if (!this.session.windows.setTimeStamps(windowName, visible)) return false;
         // The column moves the text over, so the console reports its grid
         // (with the gutter) — and with it any size a font change left
-        // unreported. A buffer is never shown, so it has none to report.
-        this.session.windows.reportConsoleGrid(windowName, this.getColumnCount(windowName), this.getRowCount(windowName));
+        // unreported. A buffer is never shown, so it has none to report, and
+        // a hidden console reports once it shows.
+        this.syncConsoleSize(windowName);
         return true;
     }
 
@@ -5249,7 +5637,7 @@ export class ScriptingAPI {
     getScroll(windowName?: string): number {
         const name = windowName || 'main';
         let last = Math.max(0, this.getLastLineNumber(name));
-        if (name === 'main' && this.triggerLineDepth > 0) last = Math.min(last, this.passStartLastLine);
+        if (name === 'main' && this.triggerLineDepth > 0 && this.heldScrollEnd !== null) last = Math.min(last, this.heldScrollEnd);
         // getScrollLine measures the DOM, and a console whose panel hasn't been
         // laid out measures as 0 — which would claim a 30-line buffer is
         // scrolled to the very top. Nothing has scrolled it, so it is at the
@@ -5272,6 +5660,7 @@ export class ScriptingAPI {
         // trigger's scrollDown() to it goes on following the output. Mid pass
         // that count is the script's, not the renderer's.
         if (lineNumber !== undefined && lineNumber >= 0 && lineNumber >= this.getLastLineNumber(name)) lineNumber = undefined;
+        if (name === 'main' && lineNumber === undefined) this.showMainEnd();
         return this.session.windows.scrollToLine(name, lineNumber);
     }
 
@@ -5477,8 +5866,9 @@ export class ScriptingAPI {
         // new count, as getRowCount already does.
         const profileFamily = selectProfileField(useAppStore.getState(), this.connectionId, 'outputFont')?.family ?? '';
         const profileSize   = selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize') ?? 12;
-        const family = this.session.windows.getFont(windowName!) ?? profileFamily;
-        const fontSize = this.session.windows.getFontSize(windowName!) ?? profileSize;
+        const sheet = this.qssTextFont(windowName!);
+        const family = sheet?.family ?? this.session.windows.getFont(windowName!) ?? profileFamily;
+        const fontSize = sheet?.size ?? this.session.windows.getFontSize(windowName!) ?? profileSize;
         const [cellW] = measureMonospaceCell(family, fontSize);
         if (cellW <= 0) return 0;
         if (el) {
@@ -5511,31 +5901,32 @@ export class ScriptingAPI {
 
         const profileFamily = selectProfileField(useAppStore.getState(), this.connectionId, 'outputFont')?.family ?? '';
         const profileSize   = selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize') ?? 12;
-        const family = (isMain ? null : this.session.windows.getFont(windowName!)) ?? profileFamily;
-        const fontSize = (isMain ? null : this.session.windows.getFontSize(windowName!)) ?? profileSize;
+        const sheet = isMain ? null : this.qssTextFont(windowName!);
+        const family = sheet?.family ?? (isMain ? null : this.session.windows.getFont(windowName!)) ?? profileFamily;
+        const fontSize = sheet?.size ?? (isMain ? null : this.session.windows.getFontSize(windowName!)) ?? profileSize;
         const [, cellH] = measureMonospaceCell(family, fontSize);
         if (cellH <= 0) return 0;
 
+        // With the split screen open the rows are the upper pane's, as
+        // desktop's TTextEdit counts them: the lower pane is laid over the
+        // bottom of the console's text pane.
+        const wm = this.session.windows;
+        const id = isMain ? 'main' : windowName!;
         if (el) {
             const cs = getComputedStyle(el);
             const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
-            const pending = isMain ? 0 : this.session.windows.pendingCmdLineHeightDelta(windowName!);
-            // With the split screen open the rows are the upper pane's, as
-            // desktop's TTextEdit counts them: the lower pane is laid over the
-            // bottom of the console.
-            const split = this.session.windows.openSplitPaneHeight(isMain ? 'main' : windowName!);
             const strip = isMain ? this.mainBorderStripLeftOut() : null;
             const leftOut = strip ? strip.top + strip.bottom : 0;
-            const height = Math.max(0, el.clientHeight - pad + pending - split - leftOut);
+            const textHeight = Math.max(0, el.clientHeight - leftOut + (isMain ? 0 : wm.pendingCmdLineHeightDelta(id)));
+            const height = Math.max(0, textHeight - wm.openSplitPaneHeight(id, textHeight) - pad);
             if (height > 0) return Math.floor(height / cellH);
         }
         if (isMain) return 0;
 
-        const size = this.session.windows.getSize(windowName!);
+        const size = wm.getSize(id);
         if (!size || size.height <= 0) return 0;
-        const height = Math.max(0, size.height + this.session.windows.pendingCmdLineHeightDelta(windowName!)
-            - this.session.windows.openSplitPaneHeight(windowName!));
-        return Math.floor(height / cellH);
+        const textHeight = Math.max(0, size.height + wm.pendingCmdLineHeightDelta(id));
+        return Math.floor(Math.max(0, textHeight - wm.openSplitPaneHeight(id, textHeight)) / cellH);
     }
 
     /**
@@ -5877,9 +6268,16 @@ export class ScriptingAPI {
             // behind it is emptied too. Clearing only the view left getLines /
             // getLineCount / the cursor reporting lines the player could no
             // longer see — Mudlet's clearWindow empties the buffer itself.
+            // Mid trigger pass the line being processed is the buffer's last
+            // line, and desktop's clear empties it rather than taking it away:
+            // it is the one line left, and once its pass ends it stays, so the
+            // lines after it follow it. See endLine.
+            const live = this.triggerLineDepth === 1 ? this.lineColorLive[0] : undefined;
+            this.clearedPassLine = live && this.mainConsole.lineIndexOf(live) >= 0 ? live : null;
             this.mainConsole.clear();
             // The lines the pass's echoes completed went with the rest.
             this.triggerEchoLines = 0;
+            this.showMainEnd();
             this.session.events.emit('script.clearwindow');
             this.session.windows.clearSplit('main');
         } else if (this.buffers.has(name)) {
@@ -5931,8 +6329,12 @@ export class ScriptingAPI {
             wm.show(name);
         }
         wm.markAsMiniConsole(name);
+        if (created) this.takeFirstConsoleFont(name, MINICONSOLE_DEFAULT_FONT_SIZE);
         wm.setPosition(name, Math.round(x), Math.round(y));
         wm.setSize(name, Math.round(width), Math.round(height));
+        // A new console reports the grid it is made with, even at the size the
+        // window opened at (when setSize had no resize to report).
+        if (created) this.syncConsoleSize(name);
         // That setFontSize(12) is a font change like any other, so desktop's
         // new miniconsole announces itself with sysFontChangeEvent — raised
         // once it is in place, for a handler that measures it.
@@ -5984,6 +6386,12 @@ export class ScriptingAPI {
     mxpFrame(name: string, attrs: Record<string, string>, dest?: string): boolean {
         if (!name) return false;
         return this.mxpFrames.createFrame(name, attrs, dest);
+    }
+
+    /** An MXP frame's window was resized; an EXTERNAL one lays out the frames
+     *  nested in it again. */
+    mxpFrameResized(id: string, width: number, height: number): void {
+        this.mxpFrames.setWindowSize(id, width, height);
     }
 
     /** Tear every MXP frame down. MXP frames are per-connection state in Mudlet
@@ -6110,6 +6518,11 @@ export class ScriptingAPI {
         nameTakenByScript: (name) => {
             const id = mxpWindowId(name);
             return (this.session.windows.has(id) && !this.session.windows.isMxpFrame(id)) || this.buffers.has(id);
+        },
+        frameConsoleInPlace: (name, parent) => {
+            const id = mxpWindowId(name);
+            const wm = this.session.windows;
+            return wm.isMxpFrame(id) && wm.parentOf(id) === (parent ? mxpWindowId(parent) : 'main');
         },
         showFrameConsole: (name) => { this.session.windows.show(mxpWindowId(name)); },
         raiseFrameConsole: (name) => this.session.windows.bringToFront(mxpWindowId(name)),
@@ -6295,11 +6708,14 @@ export class ScriptingAPI {
                 if (!matched) buf.rerender();
                 this.echoMain('\n');
                 this.drainMain();
+                this.showMainEnd();
                 return;
             }
         }
         con.appendBuffer(this.clipboard.clone());
-        if (isMain) this.drainMain();
+        // TConsole::appendBuffer draws what it added at once, taking a view
+        // held mid batch on to the end.
+        if (isMain) { this.drainMain(); this.showMainEnd(); }
         else this.drainWindowConsole(windowName!, con);
     }
 
@@ -6338,7 +6754,7 @@ export class ScriptingAPI {
             return;
         }
         con.appendBuffer(this.clipboard.clone());
-        if (isMain) this.drainMain();
+        if (isMain) { this.drainMain(); this.showMainEnd(); }
         else this.drainWindowConsole(windowName!, con);
     }
 
@@ -6415,7 +6831,14 @@ export class ScriptingAPI {
         }
         const buf = this.buffers.get(name);
         if (buf) return { x: buf.x, y: buf.y, width: buf.width, height: buf.height };
-        return this.session.windows.getGeometry(name);
+        const geometry = this.session.windows.getGeometry(name);
+        // An MXP frame with a header is a tab widget in Mudlet, its own console
+        // the first page: the console has the space under the tabs, the same as
+        // every page docked into it — not the frame's, which the strip is part of.
+        if (geometry && this.session.windows.isMxpFrame(name) && this.session.windows.getFrameTabs(name)) {
+            return { ...geometry, height: Math.max(0, geometry.height - MXP_TAB_BAR_HEIGHT) };
+        }
+        return geometry;
     }
 
     /**
@@ -6480,6 +6903,13 @@ export class ScriptingAPI {
      *  (TMainConsole::reparentWindow) rather than false, for Bridge.lua to
      *  return as (nil, message). */
     setWindow(windowName: string, name: string, x = 0, y = 0, show = true): boolean | string {
+        const moved = this.setWindowUnpolished(windowName, name, x, y, show);
+        // A widget changing parents is polished again, with all it holds.
+        if (moved === true) this.polishStyleSheets(name);
+        return moved;
+    }
+
+    private setWindowUnpolished(windowName: string, name: string, x: number, y: number, show: boolean): boolean | string {
         const wm = this.session.windows;
         if (windowName !== 'main' && !wm.has(windowName) && !this.scrollBoxes.has(windowName)) {
             return false;
@@ -6525,8 +6955,8 @@ export class ScriptingAPI {
      * Mudlet `replace([win,] with, [keepcolor])`. Default (`keepcolor=false`)
      * applies the resolved console's current pen state (set via
      * setFgColor/setBgColor/etc.) to the replacement text. With
-     * `keepcolor=true`, the replacement inherits the selection's existing
-     * format — same as our previous behavior.
+     * `keepcolor=true`, the replacement takes the colours of the selection's
+     * first character and the rest of the pen.
      */
     replace(newText: string, windowName?: string, keepColor = false): void {
         const sel = this.selectionOf(windowName);
@@ -6537,7 +6967,16 @@ export class ScriptingAPI {
         // TBuffer::replaceInLine refuses a selection that no longer fits the
         // line rather than trimming it.
         if (sel.start < 0 || sel.start + sel.length > buf.length) return;
-        const state = keepColor ? undefined : this.outputConsole(targetWin).format.toSnapshot();
+        // TConsoleModel::replace writes with a copy of the pen; keepColor only
+        // takes the colours of the selection's first character into it, so the
+        // pen's own attributes still apply and the pen itself is left as the
+        // script set it for whatever is written next.
+        const pen = this.outputConsole(targetWin).format.toSnapshot();
+        let state: FormatStateSnapshot = pen;
+        if (keepColor && sel.start < buf.length) {
+            const kept = buf.getStateAt(sel.start);
+            state = { ...pen, foreground: kept?.foreground, background: kept?.background };
+        }
         buf.replace([sel.start, sel.start + sel.length], newText, state);
         if (this.inTriggerProcessing && this.getConsole(targetWin) === this.mainConsole) {
             // TConsole::replace moves every capture after the start of the
@@ -6551,7 +6990,7 @@ export class ScriptingAPI {
             // replacement wears whatever the snapshot already had at that
             // offset, which is what "keep" means here.
             this.spliceLineColorSnapshot(sel.start, sel.length, newText ? {
-                ...(state ? this.stateColorKeys(state) : this.snapshotColorAt(sel.start)),
+                ...(keepColor ? this.snapshotColorAt(sel.start) : this.stateColorKeys(state)),
                 text: newText,
             } : undefined);
         }
@@ -7030,8 +7469,10 @@ export class ScriptingAPI {
         // `qproperty-windowTitle` is its title from then on.
         // Each quote form scans only to its own next quote, so an unclosed one
         // costs no more than the text up to the following quote.
-        const title = /qproperty-windowTitle\s*:\s*(?:"([^"]*)"|'([^']*)')/i.exec(css ?? '');
-        if (title) this.session.windows.setTitle(name, title[1] ?? title[2]);
+        // A string Qt cannot read stops its parse, title and all.
+        const title = extractQtProperty(css ?? '', 'windowTitle');
+        if (title !== undefined) this.session.windows.setTitle(name, title);
+        this.polishStyleSheets(name);
         return true;
     }
 
@@ -7045,7 +7486,17 @@ export class ScriptingAPI {
      *  stylesheet, not with whatever an earlier window of its name was given. */
     noteUserWindowOpened(name: string): void {
         this.forgetUserWindowStyleSheet(name);
+        this.userWindows.add(name);
     }
+
+    /** A user window just made takes the profile sheet's title, if it gives one. */
+    applyProfileWindowTitle(name: string): void {
+        const title = extractQtProperty(this.profileCss, 'windowTitle');
+        if (title !== undefined) this.session.windows.setTitle(name, title);
+    }
+
+    /** User windows opened in this session, for the profile sheet to reach. */
+    private readonly userWindows = new Set<string>();
 
     /** Drop a user window's own stylesheet, and the `<style>` tag carrying it. */
     private forgetUserWindowStyleSheet(name: string): void {
@@ -7104,6 +7555,14 @@ export class ScriptingAPI {
         // window had of its own; new ones are made with it.
         this.profileCss = css ?? '';
         for (const name of [...this.userWindowCss.keys()]) this.forgetUserWindowStyleSheet(name);
+        // ...and with it any qproperty-windowTitle it gives, on every dock.
+        const title = extractQtProperty(this.profileCss, 'windowTitle');
+        if (title !== undefined) {
+            for (const name of [...this.userWindows]) {
+                if (!this.session.windows.setTitle(name, title)) this.userWindows.delete(name);
+            }
+        }
+        this.polishStyleSheets();
         return true;
     }
 
@@ -7411,14 +7870,24 @@ export class ScriptingAPI {
     }
 
     /** Desktop's player-room marker settings as saveJsonMap writes them — see
-     *  there. Desktop's Host defaults until a file brings its own. */
-    private jsonPlayerRoom: JsonPlayerRoomSettings = { ...DESKTOP_PLAYER_ROOM };
+     *  there. Desktop's Host defaults until a file or setConfig() brings its
+     *  own; kept with the profile, as Host keeps them. */
+    private get jsonPlayerRoom(): JsonPlayerRoomSettings {
+        const stored = this.configBag().mapPlayerRoom as Partial<JsonPlayerRoomSettings> | undefined;
+        return { ...DESKTOP_PLAYER_ROOM, ...stored };
+    }
+
+    private set jsonPlayerRoom(marker: JsonPlayerRoomSettings) {
+        this.patchConfigBag('mapPlayerRoom', marker);
+    }
 
     /** The counterpart of the extras {@link saveJsonMap} writes: an imported
      *  file's map-level settings, applied after the rooms have loaded. */
     applyJsonMapSettings(doc: Record<string, unknown>): void {
+        // Desktop clamps a hand-edited factor into the setting's own range
+        // rather than ignoring it: a file saying 1e300 loads as the largest.
         const scaling = Number(doc.mapSymbolFontFudgeFactor);
-        if (Number.isFinite(scaling)) this.setConfig('mapSymbolFontScaling', scaling);
+        if (Number.isFinite(scaling)) this.setConfig('mapSymbolFontScaling', Math.min(2, Math.max(0.5, scaling)));
         if (typeof doc.mapSymbolFontDetails === 'string' && doc.mapSymbolFontDetails) {
             // QFont::toString's first field is the family; the rest (size,
             // weight, style…) has nowhere to go in a family-only setting.
@@ -7429,7 +7898,13 @@ export class ScriptingAPI {
             this.setConfig('mapSymbolFontOnlyUseSelected', doc.onlyMapSymbolFontToBeUsed);
         }
         const marker = { ...this.jsonPlayerRoom };
-        const int = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : undefined);
+        // A hand-edited fraction rounds as qRound does (half away from zero);
+        // a number no int can hold reads as 0.
+        const int = (v: unknown) => {
+            if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+            const r = Math.sign(v) * Math.round(Math.abs(v));
+            return r >= -2147483648 && r <= 2147483647 ? r : 0;
+        };
         marker.style = int(doc.playerRoomStyle) ?? marker.style;
         marker.outerDiameter = int(doc.playerRoomOuterDiameterPercentage) ?? marker.outerDiameter;
         marker.innerDiameter = int(doc.playerRoomInnerDiameterPercentage) ?? marker.innerDiameter;
@@ -7705,14 +8180,15 @@ export class ScriptingAPI {
      * mud-mode) so they survive a reload — the analogue of Mudlet's profile
      * write. Returns false for an out-of-range port.
      */
-    connectToServer(host: string, port = 23, save = false): boolean {
+    connectToServer(host: string, port = 23, save = false, tls?: boolean): boolean {
         if (!Number.isFinite(port) || port < 1 || port > 65535) return false;
         const state = useAppStore.getState();
         const conn = state.connections.find(c => c.id === this.connectionId);
+        const tlsOverride = tls === undefined ? {} : { tls };
         const url = connectionUrl(
             conn
-                ? { ...conn, mode: 'mud', host, port }
-                : { id: this.connectionId, name: '', mode: 'mud', host, port },
+                ? { ...conn, mode: 'mud', host, port, ...tlsOverride }
+                : { id: this.connectionId, name: '', mode: 'mud', host, port, ...tlsOverride },
             state.client.userProxyUrl,
         );
         if (!url) return false;
@@ -7725,12 +8201,167 @@ export class ScriptingAPI {
     }
 
     /**
+     * Mudlet `connectFromGameLink(url)` — what an MXP `<A>` to a `telnet://` or
+     * `telnets://` address runs. The game chose the address, so the player is
+     * asked before the profile is moved to it; a `telnets://` one is dialled
+     * with TLS. Answers false, connecting nowhere, for anything that is not a
+     * game address with a host, or when the player declines.
+     */
+    connectFromGameLink(url: string): boolean {
+        const target = parseGameLinkAddress(String(url ?? ''));
+        if (!target) return false;
+        const where = `${target.host}:${target.port}${target.tls ? ' (secure)' : ''}`;
+        if (typeof window === 'undefined' || typeof window.confirm !== 'function') return false;
+        if (!window.confirm(`The game is asking to connect you to ${where}. Connect?`)) return false;
+        return this.connectToServer(target.host, target.port, false, target.tls);
+    }
+
+    /**
      * Mudlet `getLabelSizeHint(name)` → `width, height` (the label's preferred
      * content size). Returns null when no such label — the Lua binding maps that
      * to Mudlet's `(nil, errMsg)` shape.
      */
     getLabelSizeHint(name: string): { width: number; height: number } | null {
-        return this.labels.getSizeHint(name);
+        if (!this.qssActive()) return this.labels.getSizeHint(name);
+        // What the profile's and its window's sheets give it, as Qt's cascade
+        // reaches it. Its own sheet is read before the font they give, so it
+        // wins over them whatever their selectors.
+        const outer = this.qssValues(this.qssTree.labelNode(name, false));
+        const full = this.qssValues(this.qssTree.labelNode(name));
+        const font = ['font-family', 'font-size', 'font-weight', 'font-style']
+            .filter(prop => outer.has(prop))
+            .map(prop => `${prop}: ${outer.get(prop)}`)
+            .join('; ');
+        return this.labels.getSizeHint(name, {
+            font,
+            minWidth: qssPixels(full.get('min-width')) ?? undefined,
+            minHeight: qssPixels(full.get('min-height')) ?? undefined,
+        });
+    }
+
+    // ── Qt style sheet reach (see ui/qss/qssCascade.ts) ─────────────────────
+    // What scripts read back of a style sheet — a console's font, a label's
+    // size hint and qproperty-text, a command line's minimum height — is what
+    // Qt's cascade gives the widget, which depends on what it sits in.
+
+    private qssTreeInstance?: QssWidgetTree;
+    private get qssTree(): QssWidgetTree {
+        if (!this.qssTreeInstance) {
+            // eslint-disable-next-line @typescript-eslint/no-this-alias
+            const api = this;
+            const wm = () => this.session.windows;
+            this.qssTreeInstance = new QssWidgetTree({
+                get profileName() { return api.profileName; },
+                get profileSheet() { return api.profileCss; },
+                userWindowSheet: name => this.userWindowCss.get(name),
+                kindOf: name => {
+                    if (this.labels.has(name)) return 'label';
+                    if (this.scrollBoxes.has(name)) return 'scrollbox';
+                    if (this.cmdLines.has(name)) return 'commandline';
+                    if (wm().has(name)) return wm().isMiniConsole(name) ? 'miniconsole' : 'userwindow';
+                    return null;
+                },
+                parentOf: name => this.parentOf(name),
+                isDocked: name => wm().isDocked(name),
+                labelSheet: name => this.labels.getStyleSheet(name),
+                labelText: name => this.labels.get(name)?.html,
+                cmdLineSheet: name => this.cmdLineCss.get(name),
+            });
+        }
+        return this.qssTreeInstance;
+    }
+
+    /** Whether a profile or user window sheet is set at all — none, and only a
+     *  widget's own sheet can reach it. */
+    private qssActive(): boolean {
+        if (this.profileCss) return true;
+        for (const css of this.userWindowCss.values()) if (css) return true;
+        return false;
+    }
+
+    private qssValues(node: ReturnType<QssWidgetTree['labelNode']>): Map<string, string> {
+        return node ? cascadedValues(node) : new Map();
+    }
+
+    /** The font the sheets give a console's text (its TTextEdit). */
+    private qssTextFont(win: string): { size: number | null; family: string | null } | null {
+        if (!this.qssActive()) return null;
+        const v = this.qssValues(this.qssTree.textNode(win || 'main'));
+        const size = qssPointSize(v.get('font-size')), family = qssFamily(v.get('font-family'));
+        return size === null && family === null ? null : { size, family };
+    }
+
+    /** The font the sheets give a console itself (its TConsole), which
+     *  TConsole::setFontSize/setFont hand its text in place of a script's. */
+    private qssConsoleFont(win: string): { size: number | null; family: string | null } | null {
+        if (!this.qssActive()) return null;
+        const v = this.qssValues(this.qssTree.consoleNode(win || 'main'));
+        const size = qssPointSize(v.get('font-size')), family = qssFamily(v.get('font-family'));
+        return size === null && family === null ? null : { size, family };
+    }
+
+    /** The size each console's script last asked setFontSize for, and the size
+     *  that gave it — TConsole::setFontSize compares with the former. */
+    private readonly scriptFontSizes = new Map<string, { size: number; applied: number }>();
+
+    /** A new miniconsole's first font, which a sheet styling consoles replaces. */
+    private takeFirstConsoleFont(name: string, size: number): void {
+        const sheet = this.qssConsoleFont(name);
+        const applied = sheet?.size ?? size;
+        if (sheet?.family) this.session.windows.setFont(name, sheet.family);
+        if (applied !== size) this.session.windows.setFontSize(name, applied);
+        this.scriptFontSizes.set(name, { size, applied });
+    }
+
+    /** Whether `name` is `root` or sits somewhere inside it. */
+    private isInside(name: string, root: string): boolean {
+        const seen = new Set<string>();
+        for (let n: string | null = name; n && !seen.has(n); n = this.parentOf(n)) {
+            if (n === root) return true;
+            seen.add(n);
+        }
+        return false;
+    }
+
+    /**
+     * Polish what a style sheet change (or a move) reaches, as Qt does: a
+     * `qproperty-text` is written into the label through its setter, so it
+     * stays once the sheet goes, and a command line grows to the
+     * `min-height` it is given. `within` limits it to one widget and what is
+     * inside it.
+     */
+    polishStyleSheets(within?: string): void {
+        const inScope = (name: string) => within === undefined || this.isInside(name, within);
+        const outerText = this.profileCss.includes('qproperty-')
+            || [...this.userWindowCss.values()].some(css => css.includes('qproperty-'));
+        // A label's own sheet writes its qproperty-text as it is set
+        // (LabelManager.setStyleSheet) and wins over the sheets around it, so
+        // only theirs is looked at here, and only for a label whose own sets none.
+        if (outerText) {
+            for (const name of this.session.labels.names()) {
+                if (!inScope(name) || extractQtText(this.labels.getStyleSheet(name) ?? '') !== undefined) continue;
+                const raw = this.qssValues(this.qssTree.labelNode(name, false)).get('qproperty-text');
+                // Read as the label's own would be, escapes and all.
+                const text = raw === undefined ? undefined : extractQtText(`qproperty-text: ${raw}`);
+                if (text !== undefined && this.labels.get(name)?.html !== text) this.labels.setHtml(name, text);
+            }
+        }
+        for (const name of this.cmdLines.names()) {
+            if (inScope(name)) this.polishCmdLine(name);
+        }
+    }
+
+    /** The `min-height` the sheets give an overlay command line, or null. */
+    cmdLineMinHeight(name: string): number | null {
+        return qssPixels(this.qssValues(this.qssTree.cmdLineNode(name)).get('min-height'));
+    }
+
+    /** Grow a command line to the minimum height its sheets give it. */
+    polishCmdLine(name: string): void {
+        const line = this.cmdLines.get(name);
+        if (!line) return;
+        const min = this.cmdLineMinHeight(name);
+        if (min !== null && line.height < min) this.cmdLines.resize(name, line.width, min);
     }
 
     /**
@@ -7761,6 +8392,27 @@ export class ScriptingAPI {
         const el = region;
         el.textContent = '';
         setTimeout(() => { el.textContent = text; }, 50);
+    }
+
+    /**
+     * Mudlet `silenceLine([mode])`. No mode keeps the game line whose triggers
+     * are running from the screen reader (it still shows); `"on"` keeps every
+     * game line from it until `"off"`. Bridge.lua validates the mode.
+     */
+    silenceLine(mode?: 'on' | 'off'): void {
+        if (mode === undefined) this.session.currentLineSilenced = true;
+        else this.session.lineSilencing = mode === 'on';
+    }
+
+    /** Mudlet `getLineSilencing()` → whether `silenceLine("on")` is in force. */
+    getLineSilencing(): boolean {
+        return this.session.lineSilencing;
+    }
+
+    /** Mudlet `silenceText(text)`: leave `text` out of what the screen reader
+     *  speaks of the game line whose triggers are running. */
+    silenceText(text: string): void {
+        if (text) this.session.currentLineSilencedTexts.push(text);
     }
 
     /**
@@ -7845,21 +8497,40 @@ export class ScriptingAPI {
     setFontSize(size: number, win?: string): boolean {
         const whole = fontSizePoints(size);
         if (whole === null) return false;
-        if (!win || win === 'main') {
-            useAppStore.getState().patchConnectionProfile(this.connectionId, { fontSize: whole });
+        // TConsole::setFontSize: a size the script already gave changes nothing,
+        // even where a sheet laid another over it; otherwise a sheet styling the
+        // console hands the text the console's font in place of the one asked for.
+        const key = !win || win === 'main' ? 'main' : win;
+        const isConsole = key === 'main' || this.session.windows.isTextWindow(key);
+        const current = () => key === 'main'
+            ? selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize')
+            : this.session.windows.getFontSize(key);
+        const given = isConsole ? this.scriptFontSizes.get(key) : undefined;
+        if (given && given.size === whole && given.applied === current()) return true;
+        const sheet = isConsole ? this.qssConsoleFont(key) : null;
+        const applied = sheet?.size ?? whole;
+        if (sheet?.family) this.setFont(sheet.family, win);
+        if (key === 'main') {
+            useAppStore.getState().patchConnectionProfile(this.connectionId, { fontSize: applied });
+            this.scriptFontSizes.set(key, { size: whole, applied });
             return true;
         }
         // A buffer keeps the size for getFontSize; it draws nothing, and
         // desktop raises no sysFontChangeEvent for one.
-        const buf = this.buffers.get(win);
+        const buf = this.buffers.get(key);
         if (buf) {
             buf.fontSize = whole;
             return true;
         }
         // A label is reached once no console answers to the name, as setFont
         // reaches one.
-        return this.withFontChangeEvent(win, () => this.session.windows.setFontSize(win, whole))
-            || this.labels.setFontSize(win, whole);
+        if (isConsole) {
+            const ok = this.withFontChangeEvent(key, () => this.session.windows.setFontSize(key, applied));
+            if (ok) this.scriptFontSizes.set(key, { size: whole, applied });
+            return ok;
+        }
+        return this.withFontChangeEvent(key, () => this.session.windows.setFontSize(key, whole))
+            || this.labels.setFontSize(key, whole);
     }
 
     /**
@@ -7902,26 +8573,16 @@ export class ScriptingAPI {
      * if a named window doesn't exist or has no override.
      */
     getFontSize(win?: string): number | null {
-        if (!win || win === 'main') return selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize');
+        if (!win || win === 'main') {
+            return this.qssTextFont('main')?.size
+                ?? selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize');
+        }
         const buf = this.buffers.get(win);
         if (buf) return buf.fontSize ?? selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize');
         if (!this.session.windows.has(win)) return this.labels.getFontSize(win);
-        return this.userWindowStyleSheetFontSize(win)
+        return this.qssTextFont(win)?.size
             ?? this.session.windows.getFontSize(win)
             ?? selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize');
-    }
-
-    /** The point size a user window's style sheet gives its text
-     *  (`TTextEdit { font-size: … }`), which is the font its console is drawn
-     *  in on desktop — and here, once the sheet is scoped onto the window. One
-     *  in pixels is read as points at the CSS 96 dpi. */
-    private userWindowStyleSheetFontSize(win: string): number | null {
-        const css = this.userWindowCss.get(win);
-        const found = css?.match(/TTextEdit[^{]*\{[^}]*?font-size\s*:\s*([\d.]+)\s*(pt|px)?/i);
-        if (!found) return null;
-        const value = Number(found[1]);
-        if (!Number.isFinite(value) || value <= 0) return null;
-        return found[2]?.toLowerCase() === 'pt' ? value : Math.round(value * 72 / 96);
     }
 
     /**
@@ -8456,9 +9117,15 @@ export class ScriptingAPI {
      */
     setFont(family: string, win?: string): boolean {
         const fam = (family ?? '').trim();
+        // TConsole::setFont keeps the size of the console's font — the one a
+        // sheet styling the console gives it, when there is one.
+        const sheetSize = (!win || win === 'main' || this.session.windows.isTextWindow(win))
+            ? this.qssConsoleFont(win || 'main')?.size ?? null : null;
         if (!win || win === 'main') {
             const next = fam ? { kind: 'system' as const, family: fam } : undefined;
-            useAppStore.getState().patchConnectionProfile(this.connectionId, { outputFont: next });
+            useAppStore.getState().patchConnectionProfile(this.connectionId, {
+                outputFont: next, ...(sheetSize !== null ? { fontSize: sheetSize } : {}),
+            });
             return true;
         }
         // A buffer keeps the family for getFont; it draws nothing, and desktop
@@ -8473,6 +9140,10 @@ export class ScriptingAPI {
         // not reach at all, and Geyser.Label:setFont took its "Qt will pick
         // something close" branch on every call. Fall through to them rather
         // than reporting the name as unknown.
+        if (sheetSize !== null) {
+            return this.withFontChangeEvent(win, () =>
+                this.session.windows.setFont(win, fam) && this.session.windows.setFontSize(win, sheetSize));
+        }
         return this.withFontChangeEvent(win, () => this.session.windows.setFont(win, fam))
             || this.labels.setFont(win, fam);
     }
@@ -8490,7 +9161,7 @@ export class ScriptingAPI {
         const configured = (): string =>
             selectProfileField(useAppStore.getState(), this.connectionId, 'outputFont')?.family
             || DEFAULT_OUTPUT_FONT_FAMILY;
-        if (!win || win === 'main') return configured();
+        if (!win || win === 'main') return this.qssTextFont('main')?.family ?? configured();
         const buf = this.buffers.get(win);
         if (buf) return buf.fontFamily ?? configured();
         if (!this.session.windows.has(win)) {
@@ -8501,7 +9172,7 @@ export class ScriptingAPI {
             if (label === null) return null;
             return label || configured();
         }
-        return this.session.windows.getFont(win) ?? configured();
+        return this.qssTextFont(win)?.family ?? this.session.windows.getFont(win) ?? configured();
     }
 
     /**
@@ -8703,6 +9374,7 @@ export class ScriptingAPI {
 
     destroy(): void {
         this.destroyed = true;
+        this.session.windows.onConsoleGeometryChanged = undefined;
         for (const unsub of this.apiUnsubs) unsub();
         this.apiUnsubs.length = 0;
         // Script-installed CSS is profile-local (see styleTag): a closed

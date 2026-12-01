@@ -43,10 +43,11 @@ const BYTE_TAGS: Record<string, number> = {
     '<0F>': 0x0f, '<SI>': 0x0f,
     '<10>': 0x10, '<DLE>': 0x10,
     '<11>': 0x11, '<DC1>': 0x11,
-    // `<DC2>` is deliberately absent: Mudlet's table spells its key `<DC2`
-    // without the closing delimiter, and tags are looked up whole, so no input
-    // can ever match it. Adding it here would decode a byte desktop Mudlet
-    // passes through as text.
+    // Mudlet's table once spelt this key `<DC2`, so no input matched it and
+    // desktop passed `<DC2>` through as text; it has since been fixed
+    // (LuaApiContracts_spec "turns the named control code markers NUL to DC4
+    // into their bytes").
+    '<DC2>': 0x12,
     '<13>': 0x13, '<DC3>': 0x13,
     '<14>': 0x14, '<DC4>': 0x14,
     '<15>': 0x15, '<NAK>': 0x15,

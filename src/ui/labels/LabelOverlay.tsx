@@ -468,7 +468,10 @@ function Label({ l, manager, zIndex }: { l: LabelState; manager: LabelManager; z
             if (manager.get(cur.name) === cur) cur.onMouseUp?.(ev);
         }
         : undefined;
-    const ariaRole = role === 'button' ? 'button' : role === 'graphic' || role === 'animation' ? 'img' : undefined;
+    const ariaRole = role === 'button' || role === 'progressbar' ? role
+        : role === 'graphic' || role === 'animation' ? 'img' : undefined;
+    // setLabelAccessibleValue: a gauge's reading, on the label it is read from.
+    const reading = ariaRole === 'progressbar' ? l.accessibleValue : undefined;
     // A generic box can't carry a name, so only a button or a graphic gets one;
     // a text label is read by what it says, as a screen reader reads a QLabel.
     const ariaLabel = ariaRole ? (l.accessibleName || (ariaRole === 'img' ? l.tooltip : undefined)) : undefined;
@@ -494,6 +497,9 @@ function Label({ l, manager, zIndex }: { l: LabelState; manager: LabelManager; z
             title={l.tooltip}
             role={ariaRole}
             aria-label={ariaLabel || undefined}
+            aria-valuenow={reading?.value}
+            aria-valuemin={reading?.min}
+            aria-valuemax={reading?.max}
             aria-live={ariaLive}
             tabIndex={keyboard ? 0 : undefined}
             onKeyDown={onKeyDown}

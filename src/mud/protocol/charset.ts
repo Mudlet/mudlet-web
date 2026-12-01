@@ -41,7 +41,14 @@ import { canBuildMultiByteEncoder, encodeMultiByteChar, type MultiByteEncoding }
  * Downstream tells them apart by the label, so the casing carries meaning.
  */
 export function normalizeCharsetName(raw: string): string | null {
-    const n = raw.trim().toLowerCase().replace(/_/g, '-');
+    const n = raw.trim().toLowerCase().replace(/_/g, '-')
+        // IANA's registered names for the ISO pages carry the year of their
+        // standard ("ISO_8859-1:1987"), which names the same encoding.
+        .replace(/^(iso-8859-\d{1,2}):\d{4}$/, '$1')
+        // IBM's and Microsoft's numbers for the code pages ("IBM437", "cp1252")
+        // are the aliases RFC 2066 servers and codec libraries offer them by.
+        .replace(/^(?:ibm|cp)-?(\d{3})$/, 'cp$1')
+        .replace(/^(?:cp|windows)-?(125\d)$/, 'windows-$1');
     if (n === 'utf-8' || n === 'utf8') return 'utf-8';
     // ASCII is its own decoder rather than UTF-8's. It is a strict subset, so
     // UTF-8 reads plain ASCII identically — but it also reads a well-formed
@@ -49,6 +56,9 @@ export function normalizeCharsetName(raw: string): string | null {
     // one. Mudlet substitutes for every byte with its top bit set; borrowing the
     // UTF-8 decoder would decode some of them instead.
     if (n === 'us-ascii' || n === 'ascii') return 'ascii';
+    // ASCII's other IANA aliases (RFC 2066 names come from that registry).
+    if (['ansi-x3.4-1968', 'ansi-x3.4-1986', 'iso646-us', 'iso-646.irv:1991', 'iso-ir-6',
+        'us', 'ibm367', 'cp367', 'csascii'].includes(n)) return 'ascii';
     // The DOS code pages the browser has no decoder for, carried as tables. The
     // label IS the name here (upper case), which is what tells the two kinds
     // apart downstream — see SessionCodec.trySetEncoding.
@@ -67,7 +77,7 @@ export function normalizeCharsetName(raw: string): string | null {
     // answer with the name it was given.
     if (n === 'gbk') return 'gbk';
     if (n === 'gb18030') return 'gb18030';
-    if (n === 'big5' || n === 'big5-hkscs') return 'big5';
+    if (n === 'big5' || n === 'big-5' || n === 'csbig5' || n === 'big5-hkscs') return 'big5';
     if (n === 'euc-kr' || n === 'euckr') return 'euc-kr';
     if (n === 'shift-jis' || n === 'sjis' || n === 'ms-kanji' || n === 'csshiftjis') return 'shift_jis';
     if (n === 'euc-jp' || n === 'eucjp') return 'euc-jp';
@@ -342,15 +352,16 @@ export function pickCharsetFromRequest(
     current?: string,
 ): { original: string; canonical: string } | null {
     if (subneg.length < 4) return null;
-    const i = 2; // skip option code (42) + subcommand (REQUEST = 1)
-    // The byte after REQUEST is taken as the separator, always. A request
-    // opening with RFC 2066's `[TTABLE]<version>` prefix (an offer to use
-    // translation tables, which this client does not support) therefore splits
-    // on '[' and offers nothing recognisable, so it is REJECTED — which is what
-    // Mudlet answers it with: its `[TTABLE]1` strip compares against a payload
-    // that still starts with the REQUEST byte, so it never fires, and the
-    // request is split on '[' exactly as here. Accepting a name out of such a
-    // request would leave a server expecting a translation table we never use.
+    let i = 2; // skip option code (42) + subcommand (REQUEST = 1)
+    // RFC 2066 lets a REQUEST open with `[TTABLE]<version>`, an offer of
+    // translation tables. The version is one binary octet, not a digit, and a
+    // value above 1 is just the highest version the server has. This client
+    // has no translation tables, so — as Mudlet does — it skips the prefix and
+    // its version octet and reads the character set list behind it as a plain
+    // request; the separator is the byte after them.
+    const TTABLE = '[TTABLE]';
+    if (subneg.startsWith(TTABLE, i)) i += TTABLE.length + 1;
+    if (i >= subneg.length) return null;
     const sep = subneg[i];
     const list = subneg.substring(i).split(sep).filter(name => name.length > 0);
     if (list.length === 0) return null;
