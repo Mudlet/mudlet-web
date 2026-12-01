@@ -145,6 +145,37 @@ describe('what scripts are told', () => {
         }
     });
 
+    it('is the row count the console would have with the border drawn, split screen open', () => {
+        useAppStore.getState().patchConnectionProfile(TEST_CONNECTION_ID, {
+            outputBorders: { top: 0, right: 0, bottom: 0, left: 0 },
+        });
+        runAs('Script: TinyHud', 'setBorderTop(80)');
+        const g = globalThis as { getComputedStyle?: unknown; window: { getComputedStyle: unknown } };
+        const hadStyle = g.getComputedStyle;
+        g.getComputedStyle = g.window.getComputedStyle;
+        const out = document.createElement('div');
+        document.body.appendChild(out);
+        let height = 0;
+        Object.defineProperty(out, 'clientHeight', { get: () => height });
+        t.session.windows.registerMainOutput(out);
+        const scrolled = (t.session.windows as unknown as { scriptScrollLine: Map<string, number> }).scriptScrollLine;
+        scrolled.set('main', 0);
+        try {
+            // The lower pane takes its share of the text pane the console would have
+            height = 600 - 80;
+            const drawn = t.run('return getRowCount()');
+            expect(drawn).toBeGreaterThan(0);
+            t.session.packageUi.setMobileLayout(true);
+            height = 600;
+            expect(t.run('return getRowCount()')).toBe(drawn);
+        } finally {
+            scrolled.delete('main');
+            t.session.windows.registerMainOutput(null);
+            out.remove();
+            g.getComputedStyle = hadStyle;
+        }
+    });
+
     it('is getConfig("mobileLayout"), which setConfig refuses', () => {
         expect(t.run('return getConfig("mobileLayout")')).toBe(false);
         t.session.packageUi.setMobileLayout(true);
