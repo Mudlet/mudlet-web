@@ -35,9 +35,9 @@ import { SERVER_WRAP_WIDTH_MAX, SERVER_WRAP_WIDTH_MIN } from '../mud/text/server
 import { decodeTelnetByteTags } from '../mud/connection/telnetByteTags';
 import { openOsc8Menu } from '../ui/output/osc8Menu';
 import { namedColorToState, dechoToAnsiFast, cechoToAnsiFast, hechoToAnsiFast } from '../mud/text/colorParsers';
-import { colorCodes } from '../mud/text/colors';
+import { colorCodes, applyAnsiPalette, DEFAULT_ANSI_PALETTE } from '../mud/text/colors';
 import { effectiveAmbiguousWidthWide, setAmbiguousWidthWide } from '../mud/text/wcwidth';
-import { BAD_LINE_ERROR, Console, MIN_CONSOLE_BUFFER_SIZE, MAX_CONSOLE_BUFFER_SIZE, WINDOW_WRAP_DEFAULT } from '../mud/text/Console';
+import { BAD_LINE_ERROR, Console, MIN_CONSOLE_BUFFER_SIZE, MAX_CONSOLE_BUFFER_SIZE, MAIN_CONSOLE_BUFFER_SIZE, WINDOW_WRAP_DEFAULT } from '../mud/text/Console';
 import { flashTitle } from '../utils/documentTitle';
 import { readStoredLogin } from '../utils/storedCredentials';
 import { MspParser } from '../mud/protocol';
@@ -46,7 +46,7 @@ import { canEncodeForServer, decodeForServer } from '../mud/protocol/charset';
 import { StopwatchManager, localStorageStopwatchStore } from './StopwatchManager';
 import { MxpFrameManager, MXP_TAB_BAR_HEIGHT } from './MxpFrameManager';
 import { getHeldModifiers } from './heldModifiers';
-import { useAppStore, selectProfileField, connectionUrl, PROTOCOL_DEFAULTS, MAPPER_DEFAULTS, MAP_INFO_BG_DEFAULT, type BooleanProtocolKey, type MapperSettings, type MapInfoBgColor, type MudConnection } from '../storage';
+import { useAppStore, selectProfileField, connectionUrl, PROTOCOL_DEFAULTS, MAPPER_DEFAULTS, MAP_INFO_BG_DEFAULT, type BooleanProtocolKey, type MapperSettings, type MapInfoBgColor, type MudConnection, type ProfileSettings } from '../storage';
 import {
     getUniversalDefaultFonts,
     getRegisteredFontFamilies,
@@ -409,6 +409,16 @@ const FONT_STYLE_WORDS = new Set([
     'italic', 'oblique',
 ]);
 
+/** Desktop's setConfig names for the sixteen ANSI colours, in the palette's
+ *  order (dark 0–7, then light 8–15). The console's take these as they are;
+ *  the map's own sixteen (Host::mBlack_2 …) put `map` in front. */
+const ANSI_CONFIG_NAMES = [
+    'ansiBlack', 'ansiRed', 'ansiGreen', 'ansiYellow', 'ansiBlue', 'ansiMagenta', 'ansiCyan', 'ansiWhite',
+    'ansiLightBlack', 'ansiLightRed', 'ansiLightGreen', 'ansiLightYellow',
+    'ansiLightBlue', 'ansiLightMagenta', 'ansiLightCyan', 'ansiLightWhite',
+] as const;
+const mapAnsiConfigName = (name: string): string => `map${name[0].toUpperCase()}${name.slice(1)}`;
+
 const CONFIG_PERSIST_ONLY: Record<string, {
     type: 'bool' | 'num' | 'str';
     default: boolean | number | string;
@@ -502,6 +512,17 @@ const CONFIG_PERSIST_ONLY: Record<string, {
     ircPassword:                    { type: 'str',  default: '' },
     /** Space-separated, as Mudlet stores it. */
     ircChannels:                    { type: 'str',  default: '#mudlet' },
+    // The 2D map's own preferences that its renderer has no setting for yet:
+    // kept with the profile, so a script (or a package's startup script, before
+    // there is a mapper) sets them as it does on desktop. Colours are #rrggbb,
+    // vetted by Bridge.lua. The map's sixteen environment colours start as the
+    // console's defaults, as Host's do.
+    mapRoomBorderColor:             { type: 'str',  default: '#000000' },
+    mapRoomBorderSize:              { type: 'num',  default: 1, range: [1, 100] },
+    mapLargeAreaExitArrows:         { type: 'bool', default: false },
+    mapShowSpecialExitMarkers:      { type: 'bool', default: true },
+    ...Object.fromEntries(ANSI_CONFIG_NAMES.map((name, i) =>
+        [mapAnsiConfigName(name), { type: 'str' as const, default: DEFAULT_ANSI_PALETTE[i] }])),
 };
 
 /** The Mudlet Web spellings of the IRC keys, and the Mudlet ones they now mean.
@@ -538,6 +559,59 @@ const CONFIG_KEY_ALIASES: Record<string, string> = {
     ircSecure: 'ircHostSecure',
     ircNick:   'ircNickName',
 };
+
+/** setConfig keys for preferences Mudlet Web keeps as typed profile fields —
+ *  the ones its Settings modal and the rest of the client already read, so a
+ *  script changes what the player would change there. */
+const PROFILE_BOOL_CONFIG: Record<string, { field: keyof ProfileSettings; default: boolean }> = {
+    highlightHistory:        { field: 'highlightHistory',        default: true },
+    disablePasswordMasking:  { field: 'disablePasswordMasking',  default: false },
+    runAllKeyMatches:        { field: 'reactToAllKeybindings',   default: false },
+    serverMayRedefineColors: { field: 'serverRedefineColors',    default: false },
+    enableOSC8Hyperlinks:    { field: 'osc8Hyperlinks',          default: true },
+    alertOnNewData:          { field: 'notifyOnNewData',         default: false },
+    echoLuaErrors:           { field: 'showErrorsInMainWindow',  default: false },
+    acceptServerGUI:         { field: 'allowMudPackageInstall',  default: true },
+    acceptServerMedia:       { field: 'allowServerMedia',        default: true },
+    useMaxConsoleBufferSize: { field: 'useMaxConsoleBufferSize', default: false },
+};
+
+/** The certificate exceptions, which live on the connection record beside the
+ *  host they are for. */
+const CONNECTION_BOOL_CONFIG = ['sslIgnoreExpired', 'sslIgnoreSelfSigned', 'sslIgnoreAll'] as const;
+type ConnectionBoolConfig = typeof CONNECTION_BOOL_CONFIG[number];
+
+/** Desktop's player-room marker styles (Host::PlayerRoomStyle), in its order. */
+const PLAYER_ROOM_STYLES = ['original', 'redRing', 'blueYellowRing', 'customRing'] as const;
+
+/** Bounds of the numeric preference keys, as the refusal names them. */
+const PREFERENCE_RANGES: Record<string, readonly [number, number]> = {
+    consoleBufferSize: [MIN_CONSOLE_BUFFER_SIZE, MAX_CONSOLE_BUFFER_SIZE],
+    mapPlayerRoomOuterDiameter: [0, 200],
+    mapPlayerRoomInnerDiameter: [0, 96],
+};
+
+/** The setConfig keys that take a colour, as #rrggbb (Bridge.lua vets it). */
+const COLOR_CONFIG_KEYS = new Set<string>([
+    ...ANSI_CONFIG_NAMES, ...ANSI_CONFIG_NAMES.map(mapAnsiConfigName),
+    'foregroundColor', 'backgroundColor', 'commandForegroundColor', 'commandBackgroundColor',
+    'mapBackgroundColor', 'mapLinkColor', 'mapRoomBorderColor', 'mapGridColor',
+    'mapPlayerRoomOuterColor', 'mapPlayerRoomInnerColor',
+]);
+
+/** `#rrggbb` for an rgb triple. */
+const hexOf = (r: number, g: number, b: number): string =>
+    '#' + [r, g, b].map(c => Math.round(c).toString(16).padStart(2, '0')).join('');
+
+/** The rgb and alpha (0–255) of a `#rrggbb[aa]` or `rgb[a](…)` colour, or null. */
+function parseAnyColor(text: string | undefined): Rgba | null {
+    if (!text) return null;
+    if (/^#?[0-9a-f]{6}([0-9a-f]{2})?$/i.test(text.trim())) return parseRgba(text);
+    const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/i.exec(text.trim());
+    if (!m) return null;
+    const alpha = m[4] === undefined ? 255 : Math.round(Math.min(1, Number(m[4])) * 255);
+    return [Number(m[1]), Number(m[2]), Number(m[3]), alpha];
+}
 
 /** Mudlet's valid experiments (Host::mValidExperiments). An experiment is a
  *  rendering or mapper behaviour a build can be asked to try; Mudlet Web implements
@@ -1278,7 +1352,7 @@ export class ScriptingAPI {
 
     /** Mudlet `startLogging(state)`. Forwarded to ProfileSession, which owns
      *  the SessionLogger instance (created/torn-down on this hook). */
-    private loggingToggler: ((enabled: boolean, format: LogFormat) => boolean) | null = null;
+    private loggingToggler: ((enabled: boolean, format: LogFormat) => boolean | string) | null = null;
     /** Mudlet `appendLog(text)`. Forwarded to the active SessionLogger (wired by
      *  ProfileSession, which owns the logger lifecycle). */
     private logAppender: ((text: string) => void) | null = null;
@@ -2086,6 +2160,8 @@ export class ScriptingAPI {
             case 'specialForceMXPProcessorOn':
                 return configBool(this.configBag().specialForceMXPProcessorOn ?? false);
         }
+        const preference = this.readPreferenceConfig(key);
+        if (preference !== undefined) return preference;
         if (key in IRC_PROFILE_FILES) return this.readIrcConfig(key);
         const spec = CONFIG_PERSIST_ONLY[key];
         if (spec) {
@@ -2128,8 +2204,16 @@ export class ScriptingAPI {
             }
             case 'ircHostSecure':
                 return /true/i.test(stored);
-            case 'ircNickName':
-                return stored === '' ? spec.default : stored;
+            case 'ircNickName': {
+                if (stored !== '') return stored;
+                // TIrcClient makes a nick up for a profile that never had one
+                // — "Mudlet" and a number, so two newcomers on one channel do
+                // not collide — and saves it, so the nick restartIrc() reads
+                // again is the same one.
+                const madeUp = `${spec.default}${Math.floor(Math.random() * 10000)}`;
+                this.writeIrcConfig(key, madeUp);
+                return madeUp;
+            }
             case 'ircChannels': {
                 const channels = stored.split(' ').filter(c => c !== '' && validIrcChannelName(c));
                 return channels.length ? channels.join(' ') : spec.default;
@@ -2200,7 +2284,7 @@ export class ScriptingAPI {
     /** The bounds a `num` option accepts, for the refusal Bridge.lua writes.
      *  Null when the key is unbounded or names no option. */
     configKeyRange(key: string): readonly [number, number] | null {
-        return CONFIG_PERSIST_ONLY[CONFIG_KEY_ALIASES[key] ?? key]?.range ?? null;
+        return PREFERENCE_RANGES[key] ?? CONFIG_PERSIST_ONLY[CONFIG_KEY_ALIASES[key] ?? key]?.range ?? null;
     }
 
     /** The values a string option accepts, for the refusal Bridge.lua writes —
@@ -2211,6 +2295,7 @@ export class ScriptingAPI {
         if (resolved === 'blankLinesBehaviour') return ['show', 'hide', 'replacewithspace'];
         if (resolved === 'ambiguousEAsianWidthCharacters') return AMBIGUOUS_WIDTH_MODES;
         if (resolved === 'showSentText') return ['never', 'always', 'script'];
+        if (resolved === 'mapPlayerRoomStyle') return PLAYER_ROOM_STYLES;
         return CONFIG_PERSIST_ONLY[resolved]?.enum ?? null;
     }
 
@@ -2267,8 +2352,179 @@ export class ScriptingAPI {
             case 'specialForceMXPProcessorOn':
                 return 'bool';
         }
+        const preference = this.preferenceKind(key);
+        if (preference) return preference;
         const spec = CONFIG_PERSIST_ONLY[key];
         return spec ? spec.type : null;
+    }
+
+    /** Whether `setConfig(key, …)` takes a colour as #rrggbb — Bridge.lua
+     *  refuses anything else in those words. */
+    configKeyIsColor(key: string): boolean {
+        return COLOR_CONFIG_KEYS.has(key);
+    }
+
+    /** The value type of a preference key {@link readPreferenceConfig} serves,
+     *  or null for any other key. */
+    private preferenceKind(key: string): 'bool' | 'num' | 'str' | null {
+        if (key in PROFILE_BOOL_CONFIG || (CONNECTION_BOOL_CONFIG as readonly string[]).includes(key)) return 'bool';
+        if (key in PREFERENCE_RANGES) return 'num';
+        if (key === 'commandSeparator' || key === 'serverEncoding' || key === 'mapPlayerRoomStyle') return 'str';
+        if (COLOR_CONFIG_KEYS.has(key) && !(key in CONFIG_PERSIST_ONLY)) return 'str';
+        return null;
+    }
+
+    /** The preference behind a key, or undefined when it is not one of the
+     *  keys served here. Colours come back as lower-case #rrggbb. */
+    private readPreferenceConfig(key: string): unknown {
+        const state = useAppStore.getState();
+        const field = <K extends keyof ProfileSettings>(k: K) => selectProfileField(state, this.connectionId, k);
+        const bool = PROFILE_BOOL_CONFIG[key];
+        if (bool) {
+            const v = field(bool.field);
+            return typeof v === 'boolean' ? v : bool.default;
+        }
+        if ((CONNECTION_BOOL_CONFIG as readonly string[]).includes(key)) {
+            const conn = state.connections.find(c => c.id === this.connectionId);
+            return conn?.[key as ConnectionBoolConfig] === true;
+        }
+        const ansi = (ANSI_CONFIG_NAMES as readonly string[]).indexOf(key);
+        if (ansi >= 0) return (field('ansiPalette')?.[ansi] ?? DEFAULT_ANSI_PALETTE[ansi]).toLowerCase();
+        const marker = this.jsonPlayerRoom;
+        switch (key) {
+            case 'commandSeparator': return this.getCommandSeparator();
+            case 'serverEncoding': return this.getServerEncoding();
+            case 'consoleBufferSize': return field('consoleBufferSize') ?? MAIN_CONSOLE_BUFFER_SIZE;
+            case 'foregroundColor': return hexOf(...this.defaultColorRgb('foreground'));
+            case 'backgroundColor': return hexOf(...this.defaultColorRgb('background'));
+            // Host::mCommandFgColor / mCommandBgColor: the echo of a command
+            // sent, which desktop draws in dark yellow on black by default.
+            case 'commandForegroundColor': {
+                const c = parseAnyColor(field('commandEchoForeground'));
+                return c ? hexOf(c[0], c[1], c[2]) : '#717100';
+            }
+            case 'commandBackgroundColor': {
+                const c = parseAnyColor(field('commandEchoBackground'));
+                return c ? hexOf(c[0], c[1], c[2]) : '#000000';
+            }
+            case 'mapBackgroundColor': {
+                const [r, g, b] = this.getMapBackgroundColor();
+                return hexOf(r, g, b);
+            }
+            case 'mapLinkColor': return hexOf(...this.getMapRoomExitsColor());
+            case 'mapGridColor': {
+                const c = parseAnyColor(this.getMapperField('gridColor') ?? MAPPER_DEFAULTS.gridColor) ?? [200, 200, 200, 38];
+                return hexOf(c[0], c[1], c[2]);
+            }
+            case 'mapPlayerRoomOuterColor': return hexOf(marker.outerColor[0], marker.outerColor[1], marker.outerColor[2]);
+            case 'mapPlayerRoomInnerColor': return hexOf(marker.innerColor[0], marker.innerColor[1], marker.innerColor[2]);
+            case 'mapPlayerRoomStyle': return PLAYER_ROOM_STYLES[marker.style] ?? PLAYER_ROOM_STYLES[0];
+            case 'mapPlayerRoomOuterDiameter': return marker.outerDiameter;
+            case 'mapPlayerRoomInnerDiameter': return marker.innerDiameter;
+        }
+        return undefined;
+    }
+
+    /** setConfig for the keys {@link readPreferenceConfig} serves: true, false
+     *  for a value it does not take, or undefined for any other key. The type,
+     *  range and colour syntax have been vetted by Bridge.lua already. A colour
+     *  keeps the alpha its setting had, as desktop's setConfig keeps it. */
+    private writePreferenceConfig(key: string, value: unknown): boolean | undefined {
+        const store = useAppStore.getState();
+        const patch = (fields: Partial<ProfileSettings>) => store.patchConnectionProfile(this.connectionId, fields);
+        const bool = PROFILE_BOOL_CONFIG[key];
+        if (bool) {
+            patch({ [bool.field]: configBool(value) });
+            return true;
+        }
+        if ((CONNECTION_BOOL_CONFIG as readonly string[]).includes(key)) {
+            store.patchConnection(this.connectionId, { [key]: configBool(value) });
+            return true;
+        }
+        const color = COLOR_CONFIG_KEYS.has(key) && !(key in CONFIG_PERSIST_ONLY)
+            ? parseAnyColor(String(value)) : null;
+        const hex = color ? hexOf(color[0], color[1], color[2]) : '';
+        const ansi = (ANSI_CONFIG_NAMES as readonly string[]).indexOf(key);
+        if (ansi >= 0) {
+            if (!color) return false;
+            const prev = selectProfileField(store, this.connectionId, 'ansiPalette');
+            if ((prev?.[ansi] ?? DEFAULT_ANSI_PALETTE[ansi]).toLowerCase() === hex) return true;
+            const next = Array.from({ length: 16 }, (_, i) => prev?.[i]);
+            next[ansi] = hex;
+            patch({ ansiPalette: next });
+            // Now rather than at ProfileSession's next render, so color_table
+            // and the next line drawn have it straight away. Only on a change:
+            // the palette applied is the profile's, and re-applying it would
+            // undo colours the game has redefined since.
+            applyAnsiPalette(next);
+            return true;
+        }
+        const marker = this.jsonPlayerRoom;
+        switch (key) {
+            case 'commandSeparator':
+                patch({ commandSeparator: String(value) });
+                return true;
+            case 'consoleBufferSize': {
+                const lines = Math.trunc(Number(value));
+                // The size it has already: nothing changes, and the batch a
+                // script gave setConsoleBufferSize() stays as it was.
+                if (lines !== this.readPreferenceConfig('consoleBufferSize')) patch({ consoleBufferSize: lines });
+                return true;
+            }
+            case 'foregroundColor':
+                if (!color) return false;
+                patch({ outputForeground: hex });
+                return true;
+            case 'backgroundColor': {
+                if (!color) return false;
+                const a = this.getBackgroundColor('main')?.a ?? 255;
+                this.setBackgroundColor('main', color[0], color[1], color[2], a);
+                return true;
+            }
+            case 'commandForegroundColor':
+                if (!color) return false;
+                patch({ commandEchoForeground: hex });
+                return true;
+            case 'commandBackgroundColor':
+                if (!color) return false;
+                patch({ commandEchoBackground: hex });
+                return true;
+            case 'mapBackgroundColor':
+                if (!color) return false;
+                this.setMapBackgroundColor(color[0], color[1], color[2], this.getMapBackgroundColor()[3]);
+                return true;
+            case 'mapLinkColor':
+                if (!color) return false;
+                this.setMapRoomExitsColor(color[0], color[1], color[2]);
+                return true;
+            case 'mapGridColor': {
+                if (!color) return false;
+                const alpha = parseAnyColor(this.getMapperField('gridColor') ?? MAPPER_DEFAULTS.gridColor)?.[3] ?? 255;
+                this.setMapperField('gridColor', alpha === 255 ? hex
+                    : `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${+(alpha / 255).toFixed(3)})`);
+                return true;
+            }
+            case 'mapPlayerRoomOuterColor':
+            case 'mapPlayerRoomInnerColor': {
+                if (!color) return false;
+                const which = key === 'mapPlayerRoomOuterColor' ? 'outerColor' : 'innerColor';
+                this.jsonPlayerRoom = { ...marker, [which]: [color[0], color[1], color[2], marker[which][3]] };
+                return true;
+            }
+            case 'mapPlayerRoomStyle': {
+                const style = (PLAYER_ROOM_STYLES as readonly string[]).indexOf(String(value));
+                if (style < 0) return false;
+                this.jsonPlayerRoom = { ...marker, style };
+                return true;
+            }
+            case 'mapPlayerRoomOuterDiameter':
+                this.jsonPlayerRoom = { ...marker, outerDiameter: Math.trunc(Number(value)) };
+                return true;
+            case 'mapPlayerRoomInnerDiameter':
+                this.jsonPlayerRoom = { ...marker, innerDiameter: Math.trunc(Number(value)) };
+                return true;
+        }
+        return undefined;
     }
 
     /** Mudlet `setConfig(key, value)`. Returns true when the key is known and
@@ -2322,6 +2578,8 @@ export class ScriptingAPI {
             const written = this.writeExperimentConfig(key, value);
             return written === true ? true : written;
         }
+        const preference = this.writePreferenceConfig(key, value);
+        if (preference !== undefined) return preference;
         switch (key) {
             case 'enableGMCP': this.setProtocol('gmcp', configBool(value)); return true;
             case 'enableMSDP': this.setProtocol('msdp', configBool(value)); return true;
@@ -2814,7 +3072,7 @@ export class ScriptingAPI {
     /** Hook for ProfileSession to start/stop the per-connection SessionLogger.
      *  Mudlet `startLogging(true|false)` toggles whether new output lines are
      *  recorded; the on/off transition is synchronous. */
-    setLoggingToggler(fn: ((enabled: boolean, format: LogFormat) => boolean) | null): void {
+    setLoggingToggler(fn: ((enabled: boolean, format: LogFormat) => boolean | string) | null): void {
         this.loggingToggler = fn;
     }
 
@@ -2841,7 +3099,7 @@ export class ScriptingAPI {
         // neither of which the logger can see for itself.
         const [fr, fg, fb] = this.defaultColorRgb('foreground');
         const [br, bgG, bb] = this.defaultColorRgb('background');
-        this.loggingToggler?.(enabled, {
+        const answer = this.loggingToggler?.(enabled, {
             html: this.getConfig('logInHTML') === true,
             font: this.getFont() ?? undefined,
             // Host::mFgColor / mBgColor: the body's colours, and what a log
@@ -2849,6 +3107,11 @@ export class ScriptingAPI {
             foreground: { r: fr, g: fg, b: fb },
             background: { r: br, g: bgG, b: bb },
         });
+        // A refusal comes back as its reason (a file in the way that is not a
+        // log of the kind asked for); logging stays off.
+        if (enabled && typeof answer === 'string') {
+            return { ok: false, state: -2, path: null, message: answer };
+        }
         const path = enabled ? this.loggingPath() : before;
         return enabled
             ? { ok: true, state: 1, path, message: `Main console output has started to be logged to file: ${path}` }
@@ -3068,19 +3331,16 @@ export class ScriptingAPI {
         return 'unknown';
     }
 
-    /** Processor string in Mudlet's format ("x86 (64-bit)", "arm64", …). */
+    /**
+     * The processor in Mudlet's format. Desktop reports the CPU its build was
+     * compiled for (QSysInfo::buildCpuArchitecture) — the one its Lua runs on,
+     * whose size_t a script can read from string.dump()'s header. Here that is
+     * WebAssembly: wasmoon's Lua is a wasm32 build whatever the host machine
+     * is, so the user's own CPU would be the wrong answer to the question
+     * (Miscallaneous_spec "should report the processor the build runs on").
+     */
     private getOSProcessor(): string {
-        if (typeof navigator === 'undefined') return 'unknown';
-        const nav = navigator as Navigator & { userAgentData?: { architecture?: string; bitness?: string } };
-        const arch = (nav.userAgentData?.architecture || '').toLowerCase();
-        if (arch === 'arm') return nav.userAgentData?.bitness === '64' ? 'arm64' : 'arm';
-        if (arch === 'x86') return nav.userAgentData?.bitness === '64' ? 'x86 (64-bit)' : 'x86 (32-bit)';
-        const raw = (nav.platform || nav.userAgent || '').toLowerCase();
-        if (/x86_64|win64|wow64|amd64|x64/.test(raw)) return 'x86 (64-bit)';
-        if (/aarch64|arm64/.test(raw)) return 'arm64';
-        if (/armv\d|\barm\b/.test(raw)) return 'arm';
-        if (/i686|i386|x86|win32/.test(raw)) return 'x86 (32-bit)';
-        return 'unknown';
+        return 'wasm (32-bit)';
     }
 
     /**
@@ -7440,8 +7700,16 @@ export class ScriptingAPI {
     }
 
     /** Desktop's player-room marker settings as saveJsonMap writes them — see
-     *  there. Desktop's Host defaults until a file brings its own. */
-    private jsonPlayerRoom: JsonPlayerRoomSettings = { ...DESKTOP_PLAYER_ROOM };
+     *  there. Desktop's Host defaults until a file or setConfig() brings its
+     *  own; kept with the profile, as Host keeps them. */
+    private get jsonPlayerRoom(): JsonPlayerRoomSettings {
+        const stored = this.configBag().mapPlayerRoom as Partial<JsonPlayerRoomSettings> | undefined;
+        return { ...DESKTOP_PLAYER_ROOM, ...stored };
+    }
+
+    private set jsonPlayerRoom(marker: JsonPlayerRoomSettings) {
+        this.patchConfigBag('mapPlayerRoom', marker);
+    }
 
     /** The counterpart of the extras {@link saveJsonMap} writes: an imported
      *  file's map-level settings, applied after the rooms have loaded. */
@@ -7790,6 +8058,27 @@ export class ScriptingAPI {
         const el = region;
         el.textContent = '';
         setTimeout(() => { el.textContent = text; }, 50);
+    }
+
+    /**
+     * Mudlet `silenceLine([mode])`. No mode keeps the game line whose triggers
+     * are running from the screen reader (it still shows); `"on"` keeps every
+     * game line from it until `"off"`. Bridge.lua validates the mode.
+     */
+    silenceLine(mode?: 'on' | 'off'): void {
+        if (mode === undefined) this.session.currentLineSilenced = true;
+        else this.session.lineSilencing = mode === 'on';
+    }
+
+    /** Mudlet `getLineSilencing()` → whether `silenceLine("on")` is in force. */
+    getLineSilencing(): boolean {
+        return this.session.lineSilencing;
+    }
+
+    /** Mudlet `silenceText(text)`: leave `text` out of what the screen reader
+     *  speaks of the game line whose triggers are running. */
+    silenceText(text: string): void {
+        if (text) this.session.currentLineSilencedTexts.push(text);
     }
 
     /**

@@ -629,7 +629,7 @@ const MUDLET_GLOBALS: Completion[] = [
     fn('getProcessID',       '() → number',      'Mudlet answers the OS process id. A browser tab has no pid, so this is a stable positive number unique to this tab for its lifetime — every property a script can rely on.'),
     fn('getNetworkLatency',  '() → seconds',     'Most recent network round trip in seconds — from a command to the first data the game sends back (on a server that marks prompts with GA/EOR). 0 when nothing has been measured yet.'),
     fn('handleWindowResizeEvent', '()',          'Legacy no-op kept for old scripts — resizes raise sysWindowResizeEvent on their own.'),
-    fn('downloadFile',       '(saveTo, url) → true, url | nil, errMsg', 'Download a URL into the profile filesystem. Asynchronous: the return only says the request was accepted, and the outcome arrives as sysDownloadDone / sysDownloadError. (nil, errMsg) for a URL that is malformed or of an unusable scheme — no request is made.'),
+    fn('downloadFile',       '(saveTo, url) → true, url, requestId | nil, errMsg', 'Download a URL into the profile filesystem. Asynchronous: the return only says the request was accepted, and the outcome arrives as sysDownloadDone / sysDownloadError. (nil, errMsg) for a URL that is malformed or of an unusable scheme — no request is made.'),
     fn('getNewIDManager',    '() → manager',     'A fresh ID manager object handing out unique ids (mudlet-lua IDManager).'),
     fn('waitForEvent',       '(eventName [, timeoutMs]) → eventName, ... | nil, err', 'Test mode only: block until the named event is raised (returning its name and arguments) or the timeout (default 3000ms) passes, delivering timers meanwhile. (nil, err) outside test mode.'),
     fn('pumpEvents',         '([durationMs]) → true | nil, err', 'Test mode only: keep delivering queued work (timers) for a while. (nil, err) outside test mode.'),
@@ -637,9 +637,12 @@ const MUDLET_GLOBALS: Completion[] = [
     fn('getMudletVersion',   '([mode]) → version', 'Mudlet API level this client implements (not the Mudlet Web release number). No arg → {major, minor, revision, build} table. "string" → "X.Y.Z". "major"/"minor"/"revision"/"build" → field. "table" → major, minor, revision as 3 return values'),
     fn('getConnectionInfo',  '() → host, port, connected', 'Active connection details: host string, port number, and whether the session is currently connected. For mud-mode connections these are the configured host/port; for raw websocket connections they are parsed from the endpoint URL.'),
     fn('announce',           '(text [, processing])', 'Send text to assistive technology via an ARIA live region. processing controls politeness: "importantall"/"importantmostrecent" → assertive, anything else → polite.'),
+    fn('silenceLine',        '([mode])',         'Keep game text from the screen reader: with no mode, the line whose triggers are running; "on" silences every line until "off". An unknown mode returns nil and a reason.'),
+    fn('silenceText',        '(text)',           'Leave text out of what the screen reader speaks of the game line whose triggers are running.'),
+    fn('getLineSilencing',   '()',               'Whether silenceLine("on") is keeping game lines from the screen reader.'),
     fn('showNotification',   '(title [, content [, expirySeconds]])', 'Show a desktop notification via the Web Notifications API (requests permission on first use). content defaults to title; expirySeconds auto-closes it. Always returns true.'),
     fn('getEpoch',           '() → number',        'Seconds since the Unix epoch (1970-01-01 UTC) with millisecond precision'),
-    fn('getOS',              '() → osName, osVersion, [osType], processor', 'Operating system the client runs on, sniffed from the user agent. Returns osName ("windows"/"mac"/"linux"/"freebsd"/"openbsd"/"netbsd"/"unknown"), osVersion, and a processor string; Linux inserts an extra osType (distro) before the processor (4 values vs 3). The first value is the name, so `getOS() == "windows"` still works.'),
+    fn('getOS',              '() → osName, osVersion, [osType], processor', 'Operating system the client runs on, sniffed from the user agent. Returns osName ("windows"/"mac"/"linux"/"freebsd"/"openbsd"/"netbsd"/"unknown"), osVersion, and the processor its Lua runs on ("wasm (32-bit)"); Linux inserts an extra osType (distro) before the processor (4 values vs 3). The first value is the name, so `getOS() == "windows"` still works.'),
     fn('getCharacterName',   '() → string | nil, err', 'The character name the profile logs in with (its saved login name). nil + "no character name set" when none is saved.'),
     fn('getMudletInfo',      '()',                 'Echo a short diagnostic block (profile, server encoding, platform) to the main window.'),
     fn('getProcessMemoryUsage', '() → kb',         'Memory in use, in Kb. Browser-adapted: returns the JS heap in use (performance.memory, Chromium only), or 0 where unavailable.'),
@@ -658,11 +661,11 @@ const MUDLET_GLOBALS: Completion[] = [
     // was accepted; the outcome arrives as sysGetHttpDone / sysGetHttpError and
     // their per-verb siblings. Subject to the browser's CORS rules, so a server
     // that sends no permissive Access-Control-Allow-Origin fails at the fetch.
-    fn('getHTTP',      '(url [, headers]) → true, url | nil, errMsg',              'GET a URL. Result on sysGetHttpDone / sysGetHttpError.'),
-    fn('postHTTP',     '(data, url [, headers, file]) → true, url | nil, errMsg',  'POST a body (or upload a file from the profile filesystem, whose contents become the body). Result on sysPostHttpDone / sysPostHttpError.'),
-    fn('putHTTP',      '(data, url [, headers, file]) → true, url | nil, errMsg',  'PUT a body (or upload a file). Result on sysPutHttpDone / sysPutHttpError.'),
-    fn('deleteHTTP',   '(url [, headers]) → true, url | nil, errMsg',              'DELETE a URL. Result on sysDeleteHttpDone / sysDeleteHttpError.'),
-    fn('customHTTP',   '(method, url [, headers]) → true, url | nil, errMsg',      'Issue an arbitrary HTTP method. Result on sysCustomHttpDone / sysCustomHttpError; GET, PUT, POST and DELETE report on their own sysGet/Put/Post/DeleteHttp* events instead, and HEAD on none.'),
+    fn('getHTTP',      '(url [, headers]) → true, url, requestId | nil, errMsg',              'GET a URL. Result on sysGetHttpDone / sysGetHttpError.'),
+    fn('postHTTP',     '(data, url [, headers, file]) → true, url, requestId | nil, errMsg',  'POST a body (or upload a file from the profile filesystem, whose contents become the body). Result on sysPostHttpDone / sysPostHttpError.'),
+    fn('putHTTP',      '(data, url [, headers, file]) → true, url, requestId | nil, errMsg',  'PUT a body (or upload a file). Result on sysPutHttpDone / sysPutHttpError.'),
+    fn('deleteHTTP',   '(url [, headers]) → true, url, requestId | nil, errMsg',              'DELETE a URL. Result on sysDeleteHttpDone / sysDeleteHttpError.'),
+    fn('customHTTP',   '(method, url [, headers]) → true, url, requestId | nil, errMsg',      'Issue an arbitrary HTTP method. Result on sysCustomHttpDone / sysCustomHttpError; GET, PUT, POST and DELETE report on their own sysGet/Put/Post/DeleteHttp* events instead, and HEAD on none.'),
 
     // Spell check — Mudlet Web has no system dictionary (Mudlet uses Hunspell), so
     // only the per-profile user dictionary is backed. Calls that ask for the

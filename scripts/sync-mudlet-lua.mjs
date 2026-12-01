@@ -51,6 +51,8 @@ const SYNCED_MD = `${REPO_ROOT}src/scripting/lua/mudlet-lua/SYNCED.md`;
  * - `dest`      destination, relative to this repo's root.
  * - `extra`     upstream files from *outside* `upstream` that belong in the tree,
  *               as `upstream repo path → dest-relative path`.
+ * - `extraDirs` the same for whole upstream directories, mirrored recursively:
+ *               `upstream repo directory → dest-relative directory`.
  * - `exclude`   upstream paths deliberately not vendored, with the reason. A
  *               trailing `/` means "prefix". Anything not listed is mirrored, so
  *               a genuinely new upstream file shows up as `Added` rather than
@@ -68,6 +70,9 @@ const ROOTS = [
         // VFS the rest of the tree uses, so LuaGlobal's loadTranslations() finds
         // it in place.
         extra: { 'translations/lua/mudlet-lua.json': 'translations/mudlet-lua.json' },
+        // …and the per-language catalogues beside it, which loadTranslations()
+        // reads from `translated/` under that folder when asked for a language.
+        extraDirs: { 'translations/lua/translated': 'translations/translated' },
         exclude: [
             ['.gitignore', 'repo housekeeping, not runtime'],
             ['CoreMudlet.lua', 'LuaDoc-only stub body wrapped in `if false then` — never executes'],
@@ -227,6 +232,9 @@ for (const root of ROOTS) {
     const wanted = new Map();
     for (const rel of tree.sort()) if (!isExcluded(root, rel)) wanted.set(rel, `${root.upstream}/${rel}`);
     for (const [upstreamPath, rel] of Object.entries(root.extra)) wanted.set(rel, upstreamPath);
+    for (const [upstreamDir, relDir] of Object.entries(root.extraDirs ?? {})) {
+        for (const rel of (await source.list(upstreamDir)).sort()) wanted.set(`${relDir}/${rel}`, `${upstreamDir}/${rel}`);
+    }
     plans.push({ root, tree, wanted });
 }
 

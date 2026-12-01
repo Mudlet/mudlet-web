@@ -5578,7 +5578,7 @@ export class ScriptingEngine implements EngineHost {
 
     /** Hand the API a startLogging hook. Wired by ProfileSession, which owns
      *  the actual SessionLogger lifecycle. */
-    setLoggingToggler(fn: ((enabled: boolean, format: LogFormat) => boolean) | null): void {
+    setLoggingToggler(fn: ((enabled: boolean, format: LogFormat) => boolean | string) | null): void {
         this.api.setLoggingToggler(fn);
     }
 
@@ -6616,6 +6616,8 @@ export class ScriptingEngine implements EngineHost {
                             // (mudlet-web#159). Skipping them here also shortened
                             // every fire-length and line-delta window by however many
                             // blanks the server sent.
+                            this.session.currentLineSilenced = false;
+                            this.session.currentLineSilencedTexts = [];
                             this.processLineTriggers(plain, buffer, isPrompt);
 
                             const shouldRender =

@@ -1018,10 +1018,28 @@ function getOS()
     return unpack(out)
 end
 
+-- A numeric item ID as desktop reads one into an int: rounded to the nearest
+-- whole number (so id - 0.4 still names id), and refused — never wrapped or
+-- clamped into range — when it is NaN, infinite or past what an int holds.
+-- Returns the ID, or nil and the refusal.
+function __mudlet_item_id(n, funcName)
+    local id = math.floor(n + 0.5)
+    if n ~= n or id < -2147483648 or id > 2147483647 then
+        return nil, funcName .. ": item ID as " .. tostring(n)
+            .. " does not seem to be parseable as a positive integer"
+    end
+    return id
+end
+
 -- Mudlet getKeyCode(idOrName) → keyCode, modifiers — or (nil, errorMessage) when
 -- no binding matches. JS returns a 0-indexed [keyCode|nil, modifiers|errMsg]
 -- array (and raises on a non-number/non-string argument, which propagates here).
 function getKeyCode(idOrName)
+    if type(idOrName) == 'number' then
+        local id, err = __mudlet_item_id(idOrName, "getKeyCode")
+        if not id then return nil, err end
+        idOrName = id
+    end
     local t = __getKeyCode(idOrName)
     return t[0], t[1]
 end
@@ -3058,7 +3076,8 @@ end
 function __mudlet_check_int(value, funcName, index, what, present)
     __mudlet_check_number(value, funcName, index, what, present)
     local num = __mudlet_int(value)
-    if num < -2147483648 or num > 2147483647 then
+    -- NaN compares false both ways, so it is tested for rather than let through
+    if num ~= num or num < -2147483648 or num > 2147483647 then
         error(funcName .. ": integer over/under-flow in argument #" .. index .. " (" .. what
             .. " as an integer, provided value " .. tostring(value)
             .. " is outside of valid range -2147483648 to 2147483647!)", 3)
@@ -3460,8 +3479,7 @@ function downloadFile(saveTo, url)
     local err = __mudlet_http_url_error(url, "downloadFile")
     if err then return nil, err end
     url = __mudlet_normalize_url(url)
-    __downloadFile(saveTo, url)
-    return true, url
+    return true, url, __downloadFile(saveTo, url)
 end
 
 function getHTTP(url, headers)
@@ -3470,8 +3488,7 @@ function getHTTP(url, headers)
     local err = __mudlet_http_url_error(url, "getHTTP")
     if err then return nil, err end
     url = __mudlet_normalize_url(url)
-    __getHTTP(url, __mudlet_headers_to_string(headers))
-    return true, url
+    return true, url, __getHTTP(url, __mudlet_headers_to_string(headers))
 end
 
 -- Mudlet opens the upload file before issuing the request and reports
@@ -3501,8 +3518,7 @@ function postHTTP(data, url, headers, file)
     url = __mudlet_normalize_url(url)
     local ferr = __mudlet_upload_error(file, "postHTTP")
     if ferr then return nil, ferr end
-    __postHTTP(data, url, __mudlet_headers_to_string(headers), file)
-    return true, url
+    return true, url, __postHTTP(data, url, __mudlet_headers_to_string(headers), file)
 end
 
 function putHTTP(data, url, headers, file)
@@ -3514,8 +3530,7 @@ function putHTTP(data, url, headers, file)
     url = __mudlet_normalize_url(url)
     local ferr = __mudlet_upload_error(file, "putHTTP")
     if ferr then return nil, ferr end
-    __putHTTP(data, url, __mudlet_headers_to_string(headers), file)
-    return true, url
+    return true, url, __putHTTP(data, url, __mudlet_headers_to_string(headers), file)
 end
 
 function deleteHTTP(url, headers)
@@ -3524,8 +3539,7 @@ function deleteHTTP(url, headers)
     local err = __mudlet_http_url_error(url, "deleteHTTP")
     if err then return nil, err end
     url = __mudlet_normalize_url(url)
-    __deleteHTTP(url, __mudlet_headers_to_string(headers))
-    return true, url
+    return true, url, __deleteHTTP(url, __mudlet_headers_to_string(headers))
 end
 
 function customHTTP(method, data, url, headers, file)
@@ -3548,8 +3562,7 @@ function customHTTP(method, data, url, headers, file)
     url = __mudlet_normalize_url(url)
     local ferr = __mudlet_upload_error(file, "customHTTP")
     if ferr then return nil, ferr end
-    __customHTTP(method, data, url, __mudlet_headers_to_string(headers), file)
-    return true, url
+    return true, url, __customHTTP(method, data, url, __mudlet_headers_to_string(headers), file)
 end
 
 -- Mudlet getCustomEnvColorTable() → { [envID] = { r, g, b, a } } with the
@@ -3873,7 +3886,15 @@ local function __profile_call(who, raw, name)
     if err then return nil, err end
     return true
 end
-function loadProfile(name) return __profile_call("loadProfile", __loadProfile, name) end
+-- loadProfile's optional second argument says whether to open it offline; nil
+-- is the same as leaving it out, anything else has to be a boolean.
+function loadProfile(name, offline)
+    if offline ~= nil and type(offline) ~= 'boolean' then
+        error("loadProfile: bad argument #2 type (offline mode as boolean is optional, got "
+            .. type(offline) .. "!)", 2)
+    end
+    return __profile_call("loadProfile", __loadProfile, name)
+end
 function closeProfile(name) return __profile_call("closeProfile", __closeProfile, name) end
 
 -- Mudlet auditAreas() — repair area/room membership consistency. Mudlet Web returns
@@ -5522,6 +5543,16 @@ do
         if keyCode and not __mudlet_valid_key_code(keyCode) then
             return nil, keyCode .. " is not a key code"
         end
+        -- A code string that does not compile is reported as tempTimer's is,
+        -- (-1, why), and no key is left behind: one that can never run would
+        -- only shadow the key for whatever else is bound to it.
+        local code = c == nil and b or c
+        if type(code) == 'string' then
+            local compiled, err = loadstring("function Key() " .. code .. "\nend", "Key: tempKey")
+            if not compiled then
+                return -1, 'unable to compile "' .. code .. '", reason: Lua syntax error:' .. tostring(err)
+            end
+        end
         if c == nil then
             local cb, uncompiled = register(b, 2)
             return _raw(0, a, cb, src, uncompiled)
@@ -6617,13 +6648,14 @@ end
 -- the UTF-8 and "é" went out as the one byte e9 rather than c3 a9. Desktop reads
 -- it with lua_tostring into a QByteArray, so the data ends at its first NUL. The
 -- optional flag decodes the same <T_IAC>-style tags feedTelnet does
--- (TLuaInterpreter::parseTelnetCodes); present, it has to be a boolean.
+-- (TLuaInterpreter::parseTelnetCodes); present and not nil, it has to be a
+-- boolean.
 function sendSocket(...)
     local data, parse = ...
     local n = select('#', ...)
     data = __mudlet_check_string(data, "sendSocket", 1, "data", n >= 1)
     local parseCodes = false
-    if n > 1 then
+    if n > 1 and parse ~= nil then
         if type(parse) ~= 'boolean' then
             error("sendSocket: bad argument #2 type (parse telnet codes {default = false} as boolean"
                 .. " is optional, got " .. type(parse) .. "!)", 2)
@@ -7956,6 +7988,18 @@ do
             error("setConfig: bad argument #2 type (value as string expected, got "
                 .. type(value) .. "!)", 2)
         end
+        -- A colour is #rrggbb and nothing else, and reads back in lower case
+        if __mudlet_config_is_color(key) then
+            value = __mudlet_str(value)
+            if not value:find("^#%x%x%x%x%x%x$") then
+                return nil, key .. " must be a colour as #rrggbb, got '" .. value .. "'"
+            end
+            value = value:lower()
+        end
+        -- The server encoding is setServerEncoding()'s, refusal and all
+        if key == "serverEncoding" then
+            return setServerEncoding(value)
+        end
         -- Mudlet vets the colour component by component, naming the first one
         -- that is missing or out of range; a non-table is a refusal rather
         -- than a raise. Components are truncated to integers, as its
@@ -8171,14 +8215,17 @@ do
             if name:find("~", 1, true) or name:find(",", 1, true) then
                 return nil, "mmcp.chatName: invalid chat name: tilde (~) and comma (,) are not allowed"
             end
-            __mudlet_mmcp_chat_name = name
+            -- An empty name would go out in the handshake and in front of every
+            -- message, so it puts the default back instead.
+            __mudlet_mmcp_chat_name = name ~= "" and name or __MUDLET_MMCP_DEFAULT_CHAT_NAME
             return true
         end,
     }
 end
--- Local chat name backing mmcp.chatName; defaults to the profile name the way
--- Mudlet seeds it from the player's profile.
-__mudlet_mmcp_chat_name = ""
+-- Local chat name backing mmcp.chatName. Never empty: a profile that has had
+-- no name typed into its preferences chats under the default.
+__MUDLET_MMCP_DEFAULT_CHAT_NAME = "Mudlet"
+__mudlet_mmcp_chat_name = __MUDLET_MMCP_DEFAULT_CHAT_NAME
 
 -- ── Reading a package's config.lua ─────────────────────────────────────────
 -- A manifest is a Lua chunk, and Mudlet reads it by RUNNING it in a fresh
@@ -8707,8 +8754,13 @@ do
             if type(itemType) ~= 'string' or not ITEM_TYPES[itemType] then
                 return nil, __mudlet_bad_item_type(itemType)
             end
-            if type(nameOrId) == 'number' and nameOrId < 1 then
-                return nil, funcName .. ": item id " .. tostring(nameOrId) .. " is not a valid id"
+            if type(nameOrId) == 'number' then
+                local id, err = __mudlet_item_id(nameOrId, funcName)
+                if not id then return nil, err end
+                if id < 1 then
+                    return nil, funcName .. ": item id " .. tostring(nameOrId) .. " is not a valid id"
+                end
+                nameOrId = id
             end
             return fn(nameOrId, itemType, ...)
         end
@@ -9749,6 +9801,53 @@ do
     end
 end
 
+-- silenceLine([mode]) keeps game text from the screen reader: with no mode, the
+-- line whose triggers are running; "on" every line until "off". nil is the same
+-- as leaving the mode out only in that it changes nothing about continuous
+-- silencing - it returns nothing either way. An unknown mode is refused softly
+-- (nil, reason) and leaves the state alone; a mode that is not a string at all,
+-- or a second argument, is a bug in the script and raises.
+do
+    local _raw = __silenceLine
+    __silenceLine = nil
+    function silenceLine(...)
+        local top = select('#', ...)
+        if top > 1 then
+            error("silenceLine: at most one argument expected, got " .. top .. "!", 2)
+        end
+        local mode = ...
+        if top == 0 then
+            _raw()
+            return
+        end
+        if mode == nil then
+            return
+        end
+        if type(mode) ~= "string" then
+            error("silenceLine: bad argument #1 type (mode as string expected, got " .. type(mode) .. "!)", 2)
+        end
+        if mode ~= "on" and mode ~= "off" then
+            return nil, "silenceLine: bad argument #1 value (expected 'on' or 'off', got '" .. mode .. "')"
+        end
+        _raw(mode)
+    end
+
+    local _rawText = __silenceText
+    __silenceText = nil
+    -- silenceText(text) leaves text out of what is spoken of the current line
+    function silenceText(...)
+        local top = select('#', ...)
+        if top ~= 1 then
+            error("silenceText: exactly one argument expected, got " .. top .. "!", 2)
+        end
+        local text = ...
+        if type(text) ~= "string" then
+            error("silenceText: bad argument #1 type (text as string expected, got " .. type(text) .. "!)", 2)
+        end
+        _rawText(text)
+    end
+end
+
 -- alert([seconds]) flashes for attention. The duration is optional, and zero is
 -- a duration rather than a mistake — the boundary is where the refusal starts,
 -- not "anything falsy". Mudlet raises on a negative one instead of clamping,
@@ -10528,8 +10627,9 @@ end
 do
     -- Mudlet registers send() from its C++ sendRaw(), but its complaints are
     -- named "send" (not __func__), so they name the function a script called.
-    -- The second argument, once given, has to be a boolean - even nil is
-    -- refused (getVerifiedBool behind a lua_gettop() > 1 check).
+    -- The second argument, once given, has to be a boolean; an explicit nil
+    -- counts as leaving it out, so a wrapper can pass its own optional
+    -- argument straight on.
     local _rawSend = send
     function send(...)
         local n = select('#', ...)
@@ -10538,7 +10638,10 @@ do
             error("send: bad argument #1 type (command as string expected, got "
                 .. (n < 1 and 'no value' or type(text)) .. "!)", 2)
         end
-        if n > 1 and type(echo) ~= 'boolean' then
+        if echo == nil then
+            return _rawSend(text)
+        end
+        if type(echo) ~= 'boolean' then
             error("send: bad argument #2 type (showOnScreen as boolean is optional, got "
                 .. type(echo) .. "!)", 2)
         end

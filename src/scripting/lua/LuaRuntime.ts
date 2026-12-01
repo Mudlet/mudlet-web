@@ -221,9 +221,16 @@ const QT_PACKAGE_ARCHIVES = BUSTED_ENABLED
     ? (import.meta.glob('../../import/defaults/*/*.mpackage', { query: '?inline', import: 'default', eager: true }) as Record<string, string>)
     : {};
 
-// VFS spec paths the busted runner can target (e.g. /lua/specs/StringUtils_spec.lua).
+// Where the spec corpus is served from. Beside /lua/, not under it, as desktop
+// keeps its specs in mudlet-lua/tests/ beside mudlet-lua/lua/: DebugTools.lua
+// takes every file under its own folder for Mudlet's library and skips those
+// frames when it names the line that called printError()/printDebug(), so a
+// spec served under /lua/ never got named at all.
+const SPEC_VFS_DIR = '/specs/';
+
+// VFS spec paths the busted runner can target (e.g. /specs/StringUtils_spec.lua).
 const bustedSpecVfsPaths = (): string[] =>
-    Object.keys(SPEC_FILES).map(p => `/lua/specs/${p.slice('./specs/'.length)}`);
+    Object.keys(SPEC_FILES).map(p => `${SPEC_VFS_DIR}${p.slice('./specs/'.length)}`);
 
 // Mudlet's HTTP APIs accept Lua header tables of the shape
 // `{["Header-Name"] = "value"}`. wasmoon hands these in as a Proxy-wrapped
@@ -792,7 +799,7 @@ export class LuaRuntime implements IScriptingRuntime {
     private _sendRequestDenies: boolean[] = [];
 
     /** The read-only `/lua/` namespace: bundled Mudlet Lua, and in busted builds
-     *  the spec corpus and its fixtures. Values are Latin-1 byte-strings. */
+     *  the spec corpus and its fixtures (under `/specs/`). Values are Latin-1 byte-strings. */
     private builtinFiles = new Map<string, string>();
 
     /**
@@ -1085,6 +1092,8 @@ export class LuaRuntime implements IScriptingRuntime {
         // Same reasoning for the options that take one of a fixed set of words:
         // the refusal is the only place their names appear, so it has to carry
         // them. Returned 0-indexed, as wasmoon hands arrays over.
+        this.lua.global.set('__mudlet_config_is_color', (key: unknown) =>
+            this.api.configKeyIsColor(String(key ?? '')));
         this.lua.global.set('__mudlet_config_values', (key: unknown) => {
             const values = this.api.configKeyValues(String(key ?? ''));
             return values ? [...values] : undefined;
@@ -2463,14 +2472,15 @@ export class LuaRuntime implements IScriptingRuntime {
                 ? false
                 : `couldn't open '${path}', is the location correct and do you have permissions to it?`;
         });
+        // Each returns the request's id, which the wrappers hand back third.
         this.lua.global.set('__downloadFile', (saveTo: unknown, url: unknown) => {
-            this.http.downloadFile(String(saveTo ?? ''), String(url ?? ''));
+            return this.http.downloadFile(String(saveTo ?? ''), String(url ?? ''));
         });
         this.lua.global.set('__getHTTP', (url: unknown, headers?: unknown) => {
-            this.http.getHTTP(String(url ?? ''), luaTableToHeaders(headers));
+            return this.http.getHTTP(String(url ?? ''), luaTableToHeaders(headers));
         });
         this.lua.global.set('__postHTTP', (data: unknown, url: unknown, headers?: unknown, file?: unknown) => {
-            this.http.postHTTP(
+            return this.http.postHTTP(
                 data == null ? null : String(data),
                 String(url ?? ''),
                 luaTableToHeaders(headers),
@@ -2478,7 +2488,7 @@ export class LuaRuntime implements IScriptingRuntime {
             );
         });
         this.lua.global.set('__putHTTP', (data: unknown, url: unknown, headers?: unknown, file?: unknown) => {
-            this.http.putHTTP(
+            return this.http.putHTTP(
                 data == null ? null : String(data),
                 String(url ?? ''),
                 luaTableToHeaders(headers),
@@ -2486,12 +2496,12 @@ export class LuaRuntime implements IScriptingRuntime {
             );
         });
         this.lua.global.set('__deleteHTTP', (url: unknown, headers?: unknown) => {
-            this.http.deleteHTTP(String(url ?? ''), luaTableToHeaders(headers));
+            return this.http.deleteHTTP(String(url ?? ''), luaTableToHeaders(headers));
         });
         // Mudlet customHTTP(method, data, url, headers, [file]). The optional
         // file arg replaces `data` with the bytes read from the VFS path.
         this.lua.global.set('__customHTTP', (method: unknown, data: unknown, url: unknown, headers?: unknown, file?: unknown) => {
-            this.http.customHTTP(
+            return this.http.customHTTP(
                 String(method ?? ''),
                 data == null ? null : String(data),
                 String(url ?? ''),
@@ -2600,22 +2610,22 @@ export class LuaRuntime implements IScriptingRuntime {
         );
         // Vendored busted runtime + spec corpus (VITE_BUSTED builds only). Keyed
         // so require() resolves them: /lua/busted/core.lua, /lua/luassert/init.lua,
-        // /lua/runBusted.lua, /lua/specs/<Name>_spec.lua, ...
+        // /lua/runBusted.lua; the specs go to /specs/<Name>_spec.lua (SPEC_VFS_DIR).
         for (const [p, src] of Object.entries(BUSTED_FILES)) {
             builtins.set(`/lua/${p.slice('./busted/'.length)}`, asLatin1(src));
         }
         for (const [p, src] of Object.entries(SPEC_FILES)) {
-            builtins.set(`/lua/specs/${p.slice('./specs/'.length)}`, asLatin1(src));
+            builtins.set(`${SPEC_VFS_DIR}${p.slice('./specs/'.length)}`, asLatin1(src));
         }
         for (const [p, src] of Object.entries(SPEC_TEXT_FIXTURES)) {
-            builtins.set(`/lua/specs/${p.slice('./specs/'.length)}`, asLatin1(src));
+            builtins.set(`${SPEC_VFS_DIR}${p.slice('./specs/'.length)}`, asLatin1(src));
         }
         // Vite hands a `?inline` asset over as a data: URI; the payload after
         // the comma is the base64 the zip is rebuilt from. atob already yields
         // the Latin-1 byte-string the VFS stores file bodies as (charCode ===
         // byte), which is exactly what a binary read needs.
         for (const [p, uri] of Object.entries(SPEC_BINARY_FIXTURES)) {
-            builtins.set(`/lua/specs/${p.slice('./specs/'.length)}`,
+            builtins.set(`${SPEC_VFS_DIR}${p.slice('./specs/'.length)}`,
                 atob(uri.slice(uri.indexOf(',') + 1)));
         }
         for (const [p, uri] of Object.entries(QT_PACKAGE_ARCHIVES)) {
@@ -2789,7 +2799,12 @@ do
         -- live walk did.
         if list[keys[i]] == funcs[i] then
           local success, err = pcall_co(funcs[i], event, ...)
-          if not success then showHandlerError(event, err) end
+          -- showHandlerError raises unless given a string or number, which
+          -- would skip every handler after this one; Other.lua's own dispatch
+          -- reports what was raised by its type instead.
+          if not success and not pcall(showHandlerError, event, err) then
+            showHandlerError(event, "error object is a " .. type(err) .. " value")
+          end
         end
       end
     end
@@ -3140,7 +3155,7 @@ end`);
         // SPEC_PRELUDES in e2e/bustedHarness.ts).
         (window as unknown as { __runBusted?: (pattern?: string, prelude?: string) => unknown }).__runBusted = (pattern?: string, prelude?: string) => {
             if (prelude) this.lua.doStringSync(prelude);
-            // Prefer an exact spec-name match (`Foo` → /lua/specs/Foo_spec.lua) so
+            // Prefer an exact spec-name match (`Foo` → /specs/Foo_spec.lua) so
             // a name that is a substring of another (e.g. "UI" within "GUIUtils")
             // selects only its own spec; fall back to substring for free patterns.
             const exact = pattern ? specPaths.filter(p => p.endsWith(`/${pattern}_spec.lua`)) : [];
