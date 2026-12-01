@@ -22,7 +22,7 @@ import { looksLikeImage, parseImageSize } from './lua/imageSize';
 import type { CommandLineManager } from '../ui/cmdline/CommandLineManager';
 import type { ScrollBoxManager } from '../ui/scrollbox/ScrollBoxManager';
 import { TextEditManager } from '../ui/textedit/TextEditManager';
-import { userWindowQssToScopedCss, cssEscape, rewriteQtSelectors, patchStyleSheetBackgroundColor } from '../ui/labels/qtCss';
+import { userWindowQssToScopedCss, cssEscape, rewriteQtSelectors, patchStyleSheetBackgroundColor, extractQtProperty } from '../ui/labels/qtCss';
 import type { LogFormat } from '../logging/SessionLogger';
 import { AnsiAwareBuffer, type FormatColor, type FormatStateSnapshot, type FormatHyperlink, type RgbColor } from '../mud/text/FormatState';
 import { classifyHyperlinkUri, unfinishedEscapeStart } from '../mud/text/ansiEscapes';
@@ -7066,8 +7066,9 @@ export class ScriptingAPI {
         // `qproperty-windowTitle` is its title from then on.
         // Each quote form scans only to its own next quote, so an unclosed one
         // costs no more than the text up to the following quote.
-        const title = /qproperty-windowTitle\s*:\s*(?:"([^"]*)"|'([^']*)')/i.exec(css ?? '');
-        if (title) this.session.windows.setTitle(name, title[1] ?? title[2]);
+        // A string Qt cannot read stops its parse, title and all.
+        const title = extractQtProperty(css ?? '', 'windowTitle');
+        if (title !== undefined) this.session.windows.setTitle(name, title);
         return true;
     }
 
@@ -7081,7 +7082,17 @@ export class ScriptingAPI {
      *  stylesheet, not with whatever an earlier window of its name was given. */
     noteUserWindowOpened(name: string): void {
         this.forgetUserWindowStyleSheet(name);
+        this.userWindows.add(name);
     }
+
+    /** A user window just made takes the profile sheet's title, if it gives one. */
+    applyProfileWindowTitle(name: string): void {
+        const title = extractQtProperty(this.profileCss, 'windowTitle');
+        if (title !== undefined) this.session.windows.setTitle(name, title);
+    }
+
+    /** User windows opened in this session, for the profile sheet to reach. */
+    private readonly userWindows = new Set<string>();
 
     /** Drop a user window's own stylesheet, and the `<style>` tag carrying it. */
     private forgetUserWindowStyleSheet(name: string): void {
@@ -7139,6 +7150,13 @@ export class ScriptingAPI {
         // window had of its own; new ones are made with it.
         this.profileCss = css ?? '';
         for (const name of [...this.userWindowCss.keys()]) this.forgetUserWindowStyleSheet(name);
+        // ...and with it any qproperty-windowTitle it gives, on every dock.
+        const title = extractQtProperty(this.profileCss, 'windowTitle');
+        if (title !== undefined) {
+            for (const name of [...this.userWindows]) {
+                if (!this.session.windows.setTitle(name, title)) this.userWindows.delete(name);
+            }
+        }
         return true;
     }
 

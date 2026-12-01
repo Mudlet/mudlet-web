@@ -1395,6 +1395,7 @@ export function extractQtWordWrap(css: string): boolean | undefined {
  *  setter — QLabel::setText — so the label's text is replaced there and then,
  *  rather than styled at paint time. Last one wins, as in Qt. */
 export function extractQtText(css: string): string | undefined {
+    css = qssReadablePart(css);
     const blocks = css.indexOf('{') < 0
         ? [css]
         : splitRulesets(css)
@@ -1403,7 +1404,92 @@ export function extractQtText(css: string): string | undefined {
     let found: string | undefined;
     for (const block of blocks) {
         for (const { key, val } of parseQtDeclarations(block)) {
-            if (key === 'qproperty-text') found = val;
+            if (key === 'qproperty-text') found = readQssString(val);
+        }
+    }
+    return found;
+}
+
+const HEX = /[0-9a-fA-F]/;
+
+/** Decode one QSS string's body as Qt's scanner reads it (QCss::Scanner::preprocess
+ *  and the string token): `\` + up to six hex digits is that UTF-16 code unit,
+ *  the space after it kept; a value past 16 bits is no escape, so `\FFFFF` is
+ *  "FFFFF" — but one that starts like a number (`\1F600`, `\10000`) leaves the
+ *  string unreadable. Any other escaped character stands for itself, a line
+ *  break included. A raw line break, form feed or NUL — typed, or made by an
+ *  escape such as `\a` — ends the string unread. Undefined when unreadable. */
+function decodeQssString(body: string): string | undefined {
+    let out = '';
+    for (let i = 0; i < body.length; i++) {
+        const c = body[i];
+        if (c === '\n' || c === '\r' || c === '\f' || c === '\0') return undefined;
+        if (c !== '\\') { out += c; continue; }
+        const next = body[i + 1];
+        if (next === undefined) return undefined;
+        if (HEX.test(next)) {
+            let j = i + 1;
+            while (j < body.length && j - i <= 6 && HEX.test(body[j])) j++;
+            const code = parseInt(body.slice(i + 1, j), 16);
+            if (code > 0xffff) {
+                if (!/[A-F]/.test(next)) return undefined;
+                out += next;
+                i++;
+                continue;
+            }
+            const ch = String.fromCharCode(code);
+            if (ch === '\n' || ch === '\r' || ch === '\f' || ch === '\0') return undefined;
+            out += ch;
+            i = j - 1;
+            continue;
+        }
+        // an escaped CRLF is one line break, kept
+        if (next === '\r' && body[i + 2] === '\n') { out += '\r\n'; i += 2; continue; }
+        out += next;
+        i++;
+    }
+    return out;
+}
+
+/** A qproperty value as Qt reads it: a quoted string decoded, anything else as it stands. */
+function readQssString(val: string): string {
+    return decodeQssString(val) ?? val;
+}
+
+/** The part of a style sheet Qt's parser gets through. A string it cannot read
+ *  (see decodeQssString) or one never closed stops the parse there: the rule
+ *  it sits in is lost along with everything after it, while the rules closed
+ *  before it still apply. Exported for the qproperty readers outside labels. */
+export function qssReadablePart(css: string): string {
+    let depth = 0;
+    let lastClosed = 0;
+    for (let i = 0; i < css.length; i++) {
+        const c = css[i];
+        if (c === '{') depth++;
+        else if (c === '}') {
+            depth = Math.max(0, depth - 1);
+            if (depth === 0) lastClosed = i + 1;
+        } else if (c === '"' || c === "'") {
+            let j = i + 1;
+            while (j < css.length && css[j] !== c) j += css[j] === '\\' ? 2 : 1;
+            if (j >= css.length || decodeQssString(css.slice(i + 1, j)) === undefined) {
+                return css.slice(0, lastClosed);
+            }
+            i = j;
+        }
+    }
+    return css;
+}
+
+/** The value of the last `qproperty-<name>` declaration a sheet's readable part
+ *  gives, decoded as a QSS string — undefined when it gives none. */
+export function extractQtProperty(css: string, name: string): string | undefined {
+    const want = `qproperty-${name.toLowerCase()}`;
+    let found: string | undefined;
+    css = qssReadablePart(css);
+    for (const rule of css.indexOf('{') < 0 ? [{ body: css }] : splitRulesets(css)) {
+        for (const { key, val } of parseQtDeclarations(rule.body)) {
+            if (key === want) found = readQssString(val);
         }
     }
     return found;

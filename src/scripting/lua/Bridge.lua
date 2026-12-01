@@ -621,6 +621,22 @@ function getBorderColor()
     return t[0], t[1], t[2]
 end
 
+-- Mudlet setBorderColor(r, g, b) → true, or nil and the first channel outside
+-- 0-255 (the colour is then left as it was).
+do
+    local _raw = setBorderColor
+    function setBorderColor(r, g, b, ...)
+        for _, c in ipairs({{"red", r}, {"green", g}, {"blue", b}}) do
+            local v = tonumber(c[2])
+            if v and (v < 0 or v > 255) then
+                return nil, string.format("%s value %s needs to be between 0-255", c[1], math.floor(v))
+            end
+        end
+        _raw(r, g, b, ...)
+        return true
+    end
+end
+
 -- Mudlet getSubsystemMemoryStats() → table. The JS primitive supplies heap
 -- figures and subsystem counts; collectgarbage("count") (Kb of live Lua data)
 -- is only observable from Lua, so we fold it in here under Mudlet's own two
@@ -5825,6 +5841,10 @@ do
     function tempButtonToolbar(name, location, orientation)
         name = tostring(name or "")
         location = tonumber(location) or 0
+        if location < 0 or location > 3 then
+            return nil, string.format("location %s is not one a toolbar can be shown at,"
+                .. " use 0 (top), 1 (left), 2 (right) or 3 (floating)", tostring(location))
+        end
         if location > 0 then location = location + 1 end
         local id = _raw(name, tonumber(orientation) or 0, location)
         if id == -1 then
@@ -10629,7 +10649,14 @@ do
     local function buttonTarget(who, ref, argIndex)
         local t = type(ref)
         if t == 'number' then
-            local id = math.floor(ref + 0.5)
+            -- qRound into an int: NaN, or a number that rounds past int's
+            -- range, matches no item, and is reported as it was given
+            if ref ~= ref or ref >= 2147483647.5 or ref <= -2147483648.5 then
+                local text = ref ~= ref and "nan" or ref == math.huge and "inf"
+                    or ref == -math.huge and "-inf" or tostring(ref)
+                return nil, "no button item with ID " .. text .. " found"
+            end
+            local id = ref >= 0 and math.floor(ref + 0.5) or math.ceil(ref - 0.5)
             if id < 0 then
                 return nil, "item ID (" .. id .. ") invalid, it must be equal or greater than zero"
             end

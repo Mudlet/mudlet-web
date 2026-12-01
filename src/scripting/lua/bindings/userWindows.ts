@@ -116,6 +116,7 @@ export function installUserWindowBindings({
         // Geyser.UserWindow:setDockPosition, so without it a package could
         // never move a panel out of the side it was born in.
         if (existed && area) api.windows.setDockArea(window, area);
+        if (!existed) api.applyProfileWindowTitle(window);
         // Desktop has docked the window, shrunk the main console and raised
         // sysWindowResizeEvent by the time openUserWindow returns; commit the
         // layout now so getUserWindowSize / getMainWindowSize / getWindowGeometry
