@@ -82,6 +82,7 @@ describe('session resumption (client)', () => {
         expect(ws.sentText()).toEqual(['pre\r\n']);
         ws.sent = [];                                     // discard the recorded raw prefix, not the transport's cursor
         ws.text(marker(5n, 6n));
+        expect(ws.controls()).toEqual([{ type: 'session.confirm' }]);
         expect(ws.envelopes()).toEqual([{ offset: 5n, text: 'held\r\n' }]);
         client.send('next');
         expect(ws.envelopes()[1]).toEqual({ offset: 11n, text: 'next\r\n' });

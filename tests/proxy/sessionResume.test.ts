@@ -292,6 +292,7 @@ describe('session resumption through the real proxy', () => {
         if (prefix) r.send(Buffer.from(prefix, 'latin1'));
         r.send({ type: 'session.accept', offerId: offer.offerId });
         const marker = await r.control('session.enabled');
+        r.send({ type: 'session.confirm' });
         return { raw: r, id: String(marker.sessionId), secret: String(marker.secret), input: String(marker.input), output: String(marker.output) };
     }
 
@@ -559,6 +560,23 @@ describe('session resumption through the real proxy', () => {
         expect(game.received()).toBe('');                   // the cancellation reached the game as neither JSON nor commands
         const refused = await onEndpoint({ type: 'session.resume', sessionId: String(marker.sessionId), secret: String(marker.secret), output: String(marker.output), inputAcked: String(marker.input), inputEnd: String(marker.input) });
         expect((await refused.control('session.unavailable')).type).toBe('session.unavailable');   // cancelled means gone
+    });
+
+    it('ends an accepted session whose frontend drops before confirming the marker', async () => {
+        game = await startGame();
+        const a = raw(proxyUrl(resumePort));
+        const offer = await a.control('session.offer');
+        a.send({ type: 'session.accept', offerId: offer.offerId });
+        const marker = await a.control('session.enabled');
+        a.sock.terminate();
+        await a.closed;
+        await game.until(() => game.closed());
+        expect(game.closed()).toBe(true);
+        const refused = await onEndpoint({
+            type: 'session.resume', sessionId: String(marker.sessionId), secret: String(marker.secret),
+            output: String(marker.output), inputAcked: String(marker.input), inputEnd: String(marker.input),
+        });
+        expect((await refused.control('session.unavailable')).type).toBe('session.unavailable');
     });
 
     it('admits at most SESSION_RESUME_MAX offered connections, serving the rest as the plain proxy', async () => {

@@ -69,6 +69,7 @@ export class RelaySession {
     private readonly secret = randomBytes(32);
     private readonly offerId: string | null;
     private enabled = false;
+    private confirmed = false;
     private connected = false;
     private input = 0n;
     private output = 0n;
@@ -133,10 +134,7 @@ export class RelaySession {
     frontClosed(ws: WebSocket): void {
         if (ws !== this.ws) return;
         this.ws = null;
-        if (!this.enabled) {
-            this.tcp?.destroy();
-            reserved.delete(this);
-        }
+        if (!this.confirmed) this.close(1000, 'Frontend disconnected before session activation');
     }
 
     authorized(msg: Control, origin: string | null): boolean {
@@ -186,6 +184,8 @@ export class RelaySession {
                 type: 'session.enabled', sessionId: this.id, secret: this.secret.toString('base64'),
                 input: this.input.toString(), output: this.output.toString(),
             });
+        } else if (msg.type === 'session.confirm') {
+            this.confirmed = true;
         } else if (msg.type === 'session.ack') {
             const acked = offsetOf(msg.output);
             if (acked !== null && acked <= this.output) this.release(acked);

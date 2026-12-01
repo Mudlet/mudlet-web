@@ -166,6 +166,7 @@ export class ResumableSocket {
             this.abort('The proxy\'s session marker does not match this connection.');
             return;
         }
+        this.ws?.send(JSON.stringify({ type: 'session.confirm' }));
         this.flushHeld();
     }
 
