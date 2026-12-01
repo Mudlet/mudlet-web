@@ -232,7 +232,7 @@ describe('reconnect automatically', () => {
         const sock = hold();
         await drop(sock);                                  // a detach, not a drop: the one automatic resume starts
         const attempt = socket();
-        expect(attempt.url).toBe('wss://proxy.invalid/resume?host=achaea.com&port=23');
+        expect(attempt.url).toBe('wss://proxy.invalid/resume');
         await act(async () => { attempt.onopen?.({}); send(attempt, { type: 'session.unavailable', reason: 'unavailable' }); });
         expect(redials).toBe(0);
 

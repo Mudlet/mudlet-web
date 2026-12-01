@@ -516,6 +516,21 @@ describe('session resumption through the real proxy', () => {
         await game.until(() => game.closed());
     });
 
+    it('refuses the resume endpoint without dialing the game when resumption is disabled', async () => {
+        game = await startGame();
+        const refused = await onEndpoint({
+            type: 'session.resume', sessionId: 'session-1', secret: 'c2VjcmV0',
+            output: '0', inputAcked: '0', inputEnd: '0',
+        }, undefined, `${resumeUrl(plainPort)}?host=${game.host}&port=${game.port}`);
+        const code = await Promise.race([
+            refused.closed.then(([closeCode]) => closeCode),
+            game.until(() => game.connects() > 0).then(() => 0),
+        ]);
+        expect(code).toBe(1008);
+        expect(game.connects()).toBe(0);
+        expect(game.received()).toBe('');
+    });
+
     it('lets the new client play and hang up on a proxy without it, exactly as before', async () => {
         game = await startGame();
         const bus = new EventBus<MudClientEvents>();

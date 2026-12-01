@@ -157,6 +157,8 @@ export class ResumableSocket {
         if (typeof sessionId === 'string' && typeof secret === 'string') {
             const url = new URL(this.baseUrl);
             url.pathname = `${url.pathname.replace(/\/$/, '')}/resume`;
+            url.searchParams.delete('host');
+            url.searchParams.delete('port');
             this.session = { id: sessionId, secret, url: url.toString() };
         }
         // Both ends number the same bytes only if the marker matches what we sent and received so far.

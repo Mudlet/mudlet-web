@@ -209,7 +209,7 @@ describe('session resumption (client)', () => {
         client.send('offline');
         expect(ws.envelopes().map(e => e.text)).toEqual(['look\r\n', 'peek\r\n']);
         const dial = resume();
-        expect(dial.url).toBe('wss://relay.test/relay/resume?host=game.test&port=23');
+        expect(dial.url).toBe('wss://relay.test/relay/resume');
         expect(dial.controls()).toMatchObject([{ type: 'session.resume', ...sameSession, output: '7', inputAcked: '6', inputEnd: '12' }]);
         dial.text({ type: 'session.resumed', input: '6', backendConnected: true });
         expect(dial.envelopes()).toEqual([
@@ -235,7 +235,7 @@ describe('session resumption (client)', () => {
         expect(shown).toBe('banner\n');
         dial.drop();
         expect(events.at(-1)).toBe('client.detached');
-        expect(resume().url).toBe('wss://relay.test/relay/resume?host=game.test&port=23');
+        expect(resume().url).toBe('wss://relay.test/relay/resume');
     });
 
     it('lets a socket replaced by a later connect() report nothing about the one that replaced it', () => {
@@ -290,7 +290,7 @@ describe('session resumption (client)', () => {
         client.disconnect();
         expect(events).toEqual(['client.detached', 'client.disconnect']);
         const end = BrowserMockWebSocket.all[1];
-        expect(end.url).toBe('wss://relay.test/relay/resume?host=game.test&port=23');
+        expect(end.url).toBe('wss://relay.test/relay/resume');
         end.onopen?.({});
         expect(end.controls()).toMatchObject([{ type: 'session.end', ...sameSession }]);
         expect(end.envelopes()).toEqual([]);
@@ -416,7 +416,8 @@ describe('session resumption (MudSession)', () => {
     it('keeps a custom proxy\'s path and query on resume and end, and dials a different target afresh', () => {
         const authed = 'wss://relay.test/auth?token=abc.123&keep=1&keep=2&host=game.test&port=23'
             + '&tls=1&tlsIgnoreExpired=1&tlsIgnoreSelfSigned=1&tlsIgnoreAll=1';
-        const endpoint = authed.replace('/auth?', '/auth/resume?');
+        const endpoint = 'wss://relay.test/auth/resume?token=abc.123&keep=1&keep=2'
+            + '&tls=1&tlsIgnoreExpired=1&tlsIgnoreSelfSigned=1&tlsIgnoreAll=1';
         const ws = connectRetained(authed);
         ws.drop();
         const dial = resume(authed);
