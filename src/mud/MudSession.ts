@@ -185,10 +185,18 @@ export class MudSession {
         if (this.client?.isSocketOpen()) event.preventDefault();
     };
 
+    /** A persisted pagehide enters bfcache and must retain the session. A real
+     *  unload gets one best-effort end on the live socket; backgrounding only
+     *  fires visibilitychange and never reaches here. */
+    private readonly pageHide = (event: PageTransitionEvent) => {
+        if (!event.persisted) this.disconnect();
+    };
+
     constructor(options: MudSessionOptions = {}) {
         this.options = { ...options };
         if (typeof window !== 'undefined') {
             window.addEventListener('beforeunload', this.beforeUnload);
+            window.addEventListener('pagehide', this.pageHide);
         }
         this.windows.setConsoleRegistry(this.consoles);
         // The main output area reports its character grid here on every resize;
@@ -1200,6 +1208,7 @@ export class MudSession {
         this.cancelFailedConnectionRetry();
         if (typeof window !== 'undefined') {
             window.removeEventListener('beforeunload', this.beforeUnload);
+            window.removeEventListener('pagehide', this.pageHide);
         }
         // Persist any pending map view changes (e.g. a just-changed per-area
         // zoom) before tearing down. The save is async but the worker + IDB
