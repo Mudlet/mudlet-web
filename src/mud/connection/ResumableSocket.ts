@@ -43,6 +43,7 @@ export class ResumableSocket {
     onresume: (() => void) | null = null;
     /** A resume/end attempt closed without an answer. */
     onunreachable: (() => void) | null = null;
+    onwarning: ((reason: string) => void) | null = null;
 
     private ws: WebSocket | null = null;
     private dialing: WebSocket | null = null;
@@ -88,11 +89,12 @@ export class ResumableSocket {
         } else if (this.phase === 'live') {
             this.submit(data);
         } else if (this.phase !== 'ended') {
+            if (this.phase === 'away' && this.heldBytes + data.length > MAX_UNSETTLED_BYTES) {
+                this.onwarning?.('[ WARN  ]  - Too much input is waiting on the game connection. This input was not sent; use Connect to resume before sending more.\n');
+                return;
+            }
             this.held.push(data);
             this.heldBytes += data.length;
-        }
-        if (this.heldBytes + Number(this.sent - this.acked) > MAX_UNSETTLED_BYTES) {
-            this.abort('Too much input is waiting on the game connection; the session cannot continue safely.');
         }
     }
 

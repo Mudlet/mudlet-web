@@ -734,6 +734,7 @@ export class MudClient {
             this.socket.onopen = null;
             this.socket.ondetach = null;
             this.socket.onresume = null;
+            this.socket.onwarning = null;
         }
         this.mccpHandler.reset();
         this.echoHandler.reset();
@@ -777,6 +778,7 @@ export class MudClient {
                     ? '[ WARN  ]  - The proxy could not be reached to end the game session, so the character may still be logged in. It is retried when this page is next visible.\n'
                     : '[ WARN  ]  - The proxy could not be reached to resume the game session, which it still holds. Use Connect to try again, or Disconnect to end it.\n');
             };
+            socket.onwarning = reason => this.eventBus.emit('client.warning', reason);
 
             this.socket.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
                 const receivedAt = performance.now();
@@ -1016,6 +1018,7 @@ export class MudClient {
         socket.onopen = null;
         socket.ondetach = null;
         socket.onresume = null;
+        socket.onwarning = null;
         // Measured before close(), which some implementations settle at once.
         const outputPending = socket.bufferedAmount > 0;
         socket.close();

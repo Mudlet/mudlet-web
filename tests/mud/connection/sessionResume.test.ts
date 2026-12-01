@@ -252,15 +252,31 @@ describe('session resumption (client)', () => {
         expect(events).toEqual([]);
     });
 
-    it('ends the session, saying why, rather than dropping input it cannot hold while away', () => {
+    it('keeps the session live when more than one MiB of input awaits acknowledgement', () => {
+        enable();
+        const input = 'x'.repeat(1024 * 1024);
+        client.send(input);
+        expect(errors).toEqual([]);
+        expect(events).toEqual([]);
+        expect(ws.controls().some(control => control.type === 'session.end')).toBe(false);
+        ws.text({ type: 'session.ack', input: String(input.length + 2) });
+        client.send('next');
+        expect(ws.envelopes().at(-1)).toEqual({ offset: BigInt(input.length + 2), text: 'next\r\n' });
+    });
+
+    it('refuses input beyond the detached buffer without ending the session', () => {
         lose();
-        client.send('x'.repeat(1024 * 1024));              // past the bound on what may wait for the game
-        expect(errors.join()).toMatch(/Too much input/);
-        expect(events).toEqual(['client.detached', 'client.disconnect']);
-        const end = BrowserMockWebSocket.all[1];                  // and the relay is still asked to end it
-        end.onopen?.({});
-        expect(end.controls()).toMatchObject([{ type: 'session.end', ...sameSession }]);
-        end.text({ type: 'session.ended' });
+        client.send('held');
+        client.send('x'.repeat(1024 * 1024));              // this command does not fit and is not queued
+        expect(errors).toEqual([]);
+        expect(warnings.join()).toMatch(/Too much input.*not sent/);
+        expect(events).toEqual(['client.detached']);
+        expect(BrowserMockWebSocket.all).toHaveLength(1);  // no session.end attempt
+        const dial = resume();
+        dial.text({ type: 'session.resumed', input: '12', backendConnected: true });
+        expect(dial.envelopes()).toEqual([{ offset: 12n, text: 'held\r\n' }]);
+        client.send('after');
+        expect(dial.envelopes().at(-1)).toEqual({ offset: 18n, text: 'after\r\n' });
     });
 
     it('keeps an end its live socket never answered pending, and retries it as an end — never a resume — on the next visit', () => {
