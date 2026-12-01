@@ -6448,6 +6448,16 @@ export class ScriptingEngine implements EngineHost {
      *  subscription, and by feedTriggers via the host so synthetic batches share
      *  ordering semantics with network output. */
     processFlushBatch(groups: { text: string; type: string; fromServer?: boolean; unended?: boolean }[]): void {
+        // The main console's view holds still until the whole batch is handled.
+        this.api.holdMainScroll();
+        try {
+            this.processFlushGroups(groups);
+        } finally {
+            this.api.releaseMainScroll();
+        }
+    }
+
+    private processFlushGroups(groups: { text: string; type: string; fromServer?: boolean; unended?: boolean }[]): void {
         for (const { text, type, fromServer, unended } of groups) {
             try {
                 const lines = text.split('\n');
