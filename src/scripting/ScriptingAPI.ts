@@ -1,7 +1,7 @@
 import type { MudSession, ScriptLogSource, ShowSentTextMode, BlankLinesBehaviour } from '../mud/MudSession';
 import type { TelnetNegotiatorFlags } from '../mud/connection/TelnetNegotiator';
 import { splitSentCommands } from '../mud/commandSplit';
-import { mxpOpenableAddress } from '../mud/protocol/mxp';
+import { mxpGameLinkAddress, mxpOpenableAddress, parseGameLinkAddress } from '../mud/protocol/mxp';
 import type { AliasEngine } from '../mud/aliases/AliasEngine';
 import type { TriggerEngine } from '../mud/triggers/TriggerEngine';
 import type { TimerEngine } from '../mud/timers/TimerEngine';
@@ -3696,8 +3696,10 @@ export class ScriptingAPI {
             // nothing, as an address the desktop cannot open does nothing.
             return {
                 onClick: () => {
+                    if (!isLive()) return;
                     const address = mxpOpenableAddress(payload);
-                    if (isLive() && address) this.openUrl(address);
+                    if (address) this.openUrl(address);
+                    else if (mxpGameLinkAddress(payload)) this.connectFromGameLink(payload);
                 },
                 title: hint || undefined,
                 autoUnderline: true,
@@ -7734,14 +7736,15 @@ export class ScriptingAPI {
      * mud-mode) so they survive a reload — the analogue of Mudlet's profile
      * write. Returns false for an out-of-range port.
      */
-    connectToServer(host: string, port = 23, save = false): boolean {
+    connectToServer(host: string, port = 23, save = false, tls?: boolean): boolean {
         if (!Number.isFinite(port) || port < 1 || port > 65535) return false;
         const state = useAppStore.getState();
         const conn = state.connections.find(c => c.id === this.connectionId);
+        const tlsOverride = tls === undefined ? {} : { tls };
         const url = connectionUrl(
             conn
-                ? { ...conn, mode: 'mud', host, port }
-                : { id: this.connectionId, name: '', mode: 'mud', host, port },
+                ? { ...conn, mode: 'mud', host, port, ...tlsOverride }
+                : { id: this.connectionId, name: '', mode: 'mud', host, port, ...tlsOverride },
             state.client.userProxyUrl,
         );
         if (!url) return false;
@@ -7751,6 +7754,22 @@ export class ScriptingAPI {
         this.connectTarget = { host, port, url, dials: this.session.dialCount };
         this.dialConnect(url);
         return true;
+    }
+
+    /**
+     * Mudlet `connectFromGameLink(url)` — what an MXP `<A>` to a `telnet://` or
+     * `telnets://` address runs. The game chose the address, so the player is
+     * asked before the profile is moved to it; a `telnets://` one is dialled
+     * with TLS. Answers false, connecting nowhere, for anything that is not a
+     * game address with a host, or when the player declines.
+     */
+    connectFromGameLink(url: string): boolean {
+        const target = parseGameLinkAddress(String(url ?? ''));
+        if (!target) return false;
+        const where = `${target.host}:${target.port}${target.tls ? ' (secure)' : ''}`;
+        if (typeof window === 'undefined' || typeof window.confirm !== 'function') return false;
+        if (!window.confirm(`The game is asking to connect you to ${where}. Connect?`)) return false;
+        return this.connectToServer(target.host, target.port, false, target.tls);
     }
 
     /**

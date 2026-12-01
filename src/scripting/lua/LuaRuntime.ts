@@ -1966,6 +1966,10 @@ export class LuaRuntime implements IScriptingRuntime {
         // the Bridge.lua wrapper, matching Mudlet's contract.
         this.lua.global.set('__mudlet_connectToServer', (host: unknown, port?: unknown, save?: unknown) =>
             this.api.connectToServer(String(host ?? ''), port === undefined ? 23 : Number(port), !!save));
+        // What an MXP <A> to a telnet:// or telnets:// address runs: asks the
+        // player, then connects the profile there.
+        this.lua.global.set('connectFromGameLink', (url: unknown) =>
+            this.api.connectFromGameLink(String(url ?? '')));
         // Cancels the command the innermost sysDataSendRequest dispatch is
         // vetting. Outside one there is no such command: desktop answers nil and
         // a message and stops nothing, so a stray deny cannot swallow whatever
