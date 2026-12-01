@@ -121,7 +121,11 @@ export function installCommandLineBindings({ lua, api, emitEvent }: BindingConte
         const css = String((named ? b : a) ?? '');
         api.noteCmdLineStyleSheet(name, css);
         if (name === 'main') return true;
-        if (api.cmdLines.has(name)) return api.cmdLines.setStyleSheet(name, css);
+        if (api.cmdLines.has(name)) {
+            const ok = api.cmdLines.setStyleSheet(name, css);
+            api.polishCmdLine(name);
+            return ok;
+        }
         return api.windows.setCmdLineStyleSheet(name, css);
     });
     lua.global.set('__getCmdLineStyleSheet', (name?: unknown) =>

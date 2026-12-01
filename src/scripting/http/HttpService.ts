@@ -22,6 +22,10 @@ import { fileUrlParts, normalizeUserUrl } from './userUrl';
 // `response` is the record described at responseRecord(); error events carry
 // it too (Mudlet's slot_httpRequestFinished appends it to both), empty when
 // no reply ever arrived.
+//
+// Every request also gets an id, which each function hands back as its third
+// return value and every event it raises (progress included) carries as its
+// LAST argument — the one way to tell two requests to the same url apart.
 
 type EmitFn = (event: string, args: unknown[]) => void;
 type VFSGetter = () => ProfileVFS | null;
@@ -35,6 +39,12 @@ type LocalReader = (path: string) => Uint8Array | null;
 // a 10MB/sec stream coalesces into the same cadence rather than firing
 // thousands of events into Lua per second.
 const PROGRESS_THROTTLE_MS = 100;
+
+// The last request id handed out. Module-wide rather than per service, so ids
+// only ever go up for the life of the page: a profile reset builds a new
+// runtime (and service), and a reply still in flight from before it must not
+// share an id with a request made after.
+let lastRequestId = 0;
 
 // How long an origin stays proxied after a direct fetch to it failed. A failure
 // cannot tell CORS from a server that was briefly down, so it is not held
@@ -115,7 +125,29 @@ export class HttpService {
         private readonly localReader: LocalReader = () => null,
     ) {}
 
-    downloadFile(saveTo: string, rawUrl: string): void {
+    /**
+     * A view of this service whose every event carries a fresh request id as
+     * its last argument, and that id. The view shares everything else (the
+     * proxy bookkeeping included) with this service; only `emit` is its own,
+     * so each request's continuations report under its id however they
+     * interleave with another's.
+     */
+    private forRequest(): { req: HttpService; id: number } {
+        const id = ++lastRequestId;
+        const emit = this.emit;
+        const req = Object.create(this) as HttpService;
+        Object.defineProperty(req, 'emit', { value: (event: string, args: unknown[]) => emit(event, [...args, id]) });
+        return { req, id };
+    }
+
+    /** Starts the download and returns its request id. */
+    downloadFile(saveTo: string, rawUrl: string): number {
+        const { req, id } = this.forRequest();
+        req.startDownload(saveTo, rawUrl);
+        return id;
+    }
+
+    private startDownload(saveTo: string, rawUrl: string): void {
         const url = normalizeUserUrl(rawUrl);
         const scheme = explicitScheme(url);
         // `file:` means the local filesystem, and here that is the VFS. Qt's
@@ -141,23 +173,38 @@ export class HttpService {
         });
     }
 
-    getHTTP(url: string, headers?: Record<string, string>): void {
-        void this.runRequest('GET', normalizeUserUrl(url), undefined, headers, 'sysGetHttpDone', 'sysGetHttpError');
+    // Each of these starts the request and returns its id.
+    getHTTP(url: string, headers?: Record<string, string>): number {
+        const { req, id } = this.forRequest();
+        void req.runRequest('GET', normalizeUserUrl(url), undefined, headers, 'sysGetHttpDone', 'sysGetHttpError');
+        return id;
     }
 
-    postHTTP(data: string | null, url: string, headers?: Record<string, string>, file?: string): void {
-        this.upload('POST', data, normalizeUserUrl(url), headers, file, 'sysPostHttpDone', 'sysPostHttpError');
+    postHTTP(data: string | null, url: string, headers?: Record<string, string>, file?: string): number {
+        const { req, id } = this.forRequest();
+        req.upload('POST', data, normalizeUserUrl(url), headers, file, 'sysPostHttpDone', 'sysPostHttpError');
+        return id;
     }
 
-    putHTTP(data: string | null, url: string, headers?: Record<string, string>, file?: string): void {
-        this.upload('PUT', data, normalizeUserUrl(url), headers, file, 'sysPutHttpDone', 'sysPutHttpError');
+    putHTTP(data: string | null, url: string, headers?: Record<string, string>, file?: string): number {
+        const { req, id } = this.forRequest();
+        req.upload('PUT', data, normalizeUserUrl(url), headers, file, 'sysPutHttpDone', 'sysPutHttpError');
+        return id;
     }
 
-    deleteHTTP(url: string, headers?: Record<string, string>): void {
-        void this.runRequest('DELETE', normalizeUserUrl(url), undefined, headers, 'sysDeleteHttpDone', 'sysDeleteHttpError');
+    deleteHTTP(url: string, headers?: Record<string, string>): number {
+        const { req, id } = this.forRequest();
+        void req.runRequest('DELETE', normalizeUserUrl(url), undefined, headers, 'sysDeleteHttpDone', 'sysDeleteHttpError');
+        return id;
     }
 
-    customHTTP(method: string, data: string | null, url: string, headers?: Record<string, string>, file?: string): void {
+    customHTTP(method: string, data: string | null, url: string, headers?: Record<string, string>, file?: string): number {
+        const { req, id } = this.forRequest();
+        req.startCustom(method, data, url, headers, file);
+        return id;
+    }
+
+    private startCustom(method: string, data: string | null, url: string, headers?: Record<string, string>, file?: string): void {
         // Qt's QNetworkReplyHttpImpl remaps a custom request whose verb is one
         // of the standard five (compared case-insensitively) to that verb's own
         // operation (`remapCustom`), and Mudlet picks the event by operation —

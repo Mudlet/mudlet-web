@@ -129,6 +129,16 @@ export class MudSession {
      *  ScriptingAPI. */
     blankLinesBehaviour: BlankLinesBehaviour = 'show';
 
+    /** Mudlet `silenceLine("on")`: keep every game line from the screen
+     *  reader until `silenceLine("off")`. Read by ScreenReaderLog. */
+    lineSilencing = false;
+    /** The game line whose triggers are running was `silenceLine()`d, or the
+     *  pieces of it to leave unspoken (`silenceText`). ScriptingEngine resets
+     *  both before each line's triggers; ScreenReaderLog reads them when that
+     *  line's 'message' goes out, which is synchronous with its triggers. */
+    currentLineSilenced = false;
+    currentLineSilencedTexts: string[] = [];
+
     /** Bounded script.log buffer so the editor panel can backfill entries that
      *  arrived before it was first opened (e.g. errors during initial load). */
     private static readonly SCRIPT_LOG_LIMIT = 500;
@@ -1044,6 +1054,12 @@ export class MudSession {
      *  the busted `pumpEvents` path, which cannot wait for a real timer. */
     pumpServerWrap(): boolean {
         return this.client?.pumpServerWrapDue() ?? false;
+    }
+
+    /** The game's unfinished line, taken from the client so text fed locally
+     *  can carry it on (see LineAssembler.takePendingLine). */
+    takePendingServerLine(): string {
+        return this.client?.takePendingLine() ?? '';
     }
 
     /** Mudlet `setConfig("inputLineStrictUnixEndings", …)`. Live — the next

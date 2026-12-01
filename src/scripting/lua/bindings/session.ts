@@ -136,6 +136,14 @@ export function installSessionBindings(
         );
     });
 
+    // Mudlet silenceLine([mode]) / silenceText(text) / getLineSilencing():
+    // screen-reader silencing of game lines. Bridge.lua checks the arguments
+    // and passes a validated mode ("on"/"off", or nil for this line only).
+    lua.global.set('__silenceLine', (mode?: unknown) =>
+        api.silenceLine(mode === 'on' || mode === 'off' ? mode : undefined));
+    lua.global.set('__silenceText', (text: unknown) => api.silenceText(String(text ?? '')));
+    lua.global.set('getLineSilencing', () => api.getLineSilencing());
+
     // Mudlet hasFocus([window]) → bool. True when the named console (or the
     // main command bar when omitted) holds keyboard focus.
     lua.global.set('hasFocus', (name?: unknown) =>

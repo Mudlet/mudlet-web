@@ -6,7 +6,7 @@
 -- drive busted through its programmatic core API instead and collect results
 -- into a plain table the JS side can JSON-encode.
 --
--- Usage (from JS):  require('runBusted')({ '/lua/specs/StringUtils_spec.lua' })
+-- Usage (from JS):  require('runBusted')({ '/specs/StringUtils_spec.lua' })
 -- Returns: {
 --   total, passed, failed, errors, pending,
 --   failures = { { spec, name, message, trace }, ... },

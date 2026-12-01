@@ -491,7 +491,14 @@ export function ProfileSession({ connection, autoConnect, vfs, settingsOpen, onT
                     loggerRef.current = live;
                     scriptOwnedLogger.current = true;
                 }
-                return live.startFileLog(format) !== null;
+                if (live.startFileLog(format) !== null) return true;
+                const refusal = live.openRefusal;
+                if (scriptOwnedLogger.current) {
+                    scriptOwnedLogger.current = false;
+                    loggerRef.current = null;
+                    void live.stop();
+                }
+                return refusal ?? false;
             }
             const live = loggerRef.current;
             if (!live) return true;

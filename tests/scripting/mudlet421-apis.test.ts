@@ -83,7 +83,9 @@ describe('Mudlet 4.21 API additions', () => {
     // ordinary profile data and round-trip for real, so the getters answer with
     // Mudlet's own defaults rather than with nothing.
     it('IRC getters answer with the configured settings', () => {
-      expect(env.run('return getIrcNick()')).toBe('Mudlet');
+      // A profile that never had a nick is given one, "Mudlet" and a number.
+      expect(env.run('return getIrcNick()')).toMatch(/^Mudlet\d+$/);
+      expect(env.run('return getIrcNick() == getIrcNick()')).toBe(true);
       expect(env.run('return (getIrcServer())')).toBe('irc.libera.chat');
       expect(env.run('return select(2, getIrcServer())')).toBe(6667);
       expect(env.run('return table.concat(getIrcChannels(), ",")')).toBe('#mudlet');
@@ -108,7 +110,8 @@ describe('Mudlet 4.21 API additions', () => {
       expect(env.run('local _, e = mmcp.chatTo("nobody", "hi") return e'))
         .toMatch(/no client by that name or id/);
       expect(env.run('return mmcp.getClientList()')).toBeNull();
-      expect(env.run('return mmcp.chatName()')).toBe('');
+      // never empty: an unnamed profile chats under the default
+      expect(env.run('return mmcp.chatName()')).toBe('Mudlet');
     });
   });
 
