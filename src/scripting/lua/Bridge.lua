@@ -7810,7 +7810,10 @@ end
 -- would still occupy the engine and delay everything queued behind it.
 local function __tts_say(who, raw, text, index)
     text = __tts_check(who, 1, text, "string")
-    if text:match("^%s*$") then
+    -- The engine is handed the text with its angle brackets (and their
+    -- &lt;/&gt; spellings) dropped (TtsManager's sanitize), so text that is
+    -- nothing but those would reach it empty and stall the queue (#4688).
+    if text:gsub("&lt;", ""):gsub("&gt;", ""):gsub("[<>]", ""):match("^%s*$") then
         return nil, who .. ": skipped empty text to speak (TTS)"
     end
     if index ~= nil then

@@ -775,6 +775,26 @@ export interface MapLabelOptions {
     outline?: { r: number; g: number; b: number };
 }
 
+/** The pixel size of a label's image — a PNG, as a base64 string or bytes —
+ *  read from its IHDR header, or null when it is not one. */
+function labelImageSize(pixMap: unknown): { width: number; height: number } | null {
+    let bytes: Uint8Array;
+    if (typeof pixMap === 'string') {
+        try {
+            bytes = Uint8Array.from(atob(pixMap.slice(0, 32)), c => c.charCodeAt(0));
+        } catch {
+            return null;
+        }
+    } else if (pixMap instanceof Uint8Array) {
+        bytes = pixMap;
+    } else {
+        return null;
+    }
+    if (bytes.length < 24 || bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) return null;
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return { width: dv.getUint32(16), height: dv.getUint32(20) };
+}
+
 /** `value` when it is a usable positive number, else `fallback`. */
 function numOr(value: number | undefined, fallback: number): number {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
@@ -2054,6 +2074,21 @@ export class MapStore {
                 for (const rid of found) zs.add(this.rooms.get(rid)!.z);
                 area.zLevels = [...zs].sort((a, b) => a - b);
                 this.updateAreaBounds(areaId);
+            }
+        }
+        // A label's size is rounded to pixels to paint it, which a NaN or an
+        // infinity cannot be: such a label takes the size of its own image.
+        for (const [areaId, labels] of this.labels) {
+            for (const label of labels) {
+                const size = label.size;
+                if (!size || (Number.isFinite(size[0]) && Number.isFinite(size[1]))) continue;
+                const image = labelImageSize(label.pixMap as unknown);
+                label.size = image ? [image.width, image.height] : [0, 0];
+                issues.push({
+                    severity: 'info', areaId,
+                    message: `In area with ID: ${areaId} the label with ID: ${label.id} had a size that is not a`
+                        + ` finite number, it has been given the size of its image.`,
+                });
             }
         }
         for (const id of this.rooms.keys()) {
