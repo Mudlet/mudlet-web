@@ -1,4 +1,5 @@
 import type { BindingContext } from './context';
+import { boundPx } from '../pixelBounds';
 import { MAP_WIDGET_ID } from '../../../ui/windows/types';
 
 /** Mudlet's docking-area codes → the side names WindowManager docks against
@@ -276,8 +277,8 @@ export function installUserWindowBindings({
             : [undefined, a, b, c, d, e];
         return api.createMiniConsole(
             String(name ?? ''),
-            Number(x), Number(y),
-            Number(w), Number(h),
+            boundPx(x), boundPx(y),
+            boundPx(w), boundPx(h),
             parent,
         );
     });
@@ -294,8 +295,8 @@ export function installUserWindowBindings({
         if (typeof name !== 'string' || !name) return false;
         const made = api.cmdLines.create(name, {
             parent: parent && parent !== 'main' ? parent : 'main',
-            x: Number(x), y: Number(y),
-            width: Number(w), height: Number(h),
+            x: boundPx(x), y: boundPx(y),
+            width: boundPx(w), height: boundPx(h),
         });
         // A sub command line is BORN with a stylesheet, built from the profile's
         // command line background colour — not with an empty one. Mudlet's
@@ -370,14 +371,14 @@ export function installUserWindowBindings({
         // (createMiniConsole behaves the same way, and the Bridge.lua wrapper
         // turns the reuse into Mudlet's `false, "... moving/resizing ..."`).
         if (api.scrollBoxes.has(name)) {
-            api.scrollBoxes.move(name, Math.trunc(Number(x)), Math.trunc(Number(y)));
-            api.scrollBoxes.resize(name, Math.trunc(Number(w)), Math.trunc(Number(h)));
+            api.scrollBoxes.move(name, boundPx(x), boundPx(y));
+            api.scrollBoxes.resize(name, boundPx(w), boundPx(h));
             return true;
         }
         return api.scrollBoxes.create(name, {
             parent: parent && parent !== 'main' ? parent : 'main',
-            x: Math.trunc(Number(x)), y: Math.trunc(Number(y)),
-            width: Math.trunc(Number(w)), height: Math.trunc(Number(h)),
+            x: boundPx(x), y: boundPx(y),
+            width: boundPx(w), height: boundPx(h),
         });
     });
     // Mudlet deleteScrollBox(name) → bool. Destroys a scroll box created via

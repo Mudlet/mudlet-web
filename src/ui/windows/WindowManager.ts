@@ -186,7 +186,7 @@ export class WindowManager {
     private readonly createdSizesDue = new Set<string>();
     /** Per-window last reported character grid (cols, rows) — used to gate
      *  sysConsoleSizeChanged so the event fires only on actual grid changes. */
-    private readonly lastEmittedGrid = new Map<string, { cols: number; rows: number }>();
+    private readonly lastEmittedGrid = new Map<string, { cols: number; rows: number; gutter: number }>();
     private readonly activeTabGroups = new Map<string, string>(); // groupId → active panelId
     /** Per-window command-line state. Keyed by window id; entry exists only
      *  after enableCommandLine. The actual rendered <input> lives in TextPanel
@@ -1177,6 +1177,11 @@ export class WindowManager {
         this.reportConsoleGrid(id, cols, rows);
     }
 
+    /** Whether `id` has reported a grid through {@link reportConsoleGrid}. */
+    hasReportedGrid(id: string): boolean {
+        return this.lastEmittedGrid.has(id);
+    }
+
     /**
      * Raise sysConsoleSizeChanged(name, columns, rows, gutter) for a console
      * whose character grid is now `cols` × `rows`, unless that is the grid it
@@ -1186,17 +1191,19 @@ export class WindowManager {
      * (which reports nothing on its own) left unreported.
      */
     reportConsoleGrid(id: string, cols: number, rows: number): void {
-        const last = this.lastEmittedGrid.get(id);
-        if (last && last.cols === cols && last.rows === rows) return;
-        this.lastEmittedGrid.set(id, { cols, rows });
         // The 4th argument is the timestamp gutter's width in columns —
         // TConsole::raiseMudletResizeEvent's `showTimeStamps() ?
         // TBuffer::smTimeStampFormat.size() : 0`. Main's column is the
-        // profile's setting; every other console's is its own.
+        // profile's setting; every other console's is its own. It is part of
+        // what was reported, so turning timestamps on or off reports even when
+        // the columns and rows stay as they were.
         const shown = id === 'main'
             ? selectProfileField(useAppStore.getState(), this._connectionId, 'showTimestamps') === true
             : this.timeStampsEnabled(id) === true;
         const gutter = shown ? TIMESTAMP_GUTTER_COLUMNS : 0;
+        const last = this.lastEmittedGrid.get(id);
+        if (last && last.cols === cols && last.rows === rows && last.gutter === gutter) return;
+        this.lastEmittedGrid.set(id, { cols, rows, gutter });
         this.onRaiseEvent?.('sysConsoleSizeChanged', [id, cols, rows, gutter]);
         // Keep NAWS in sync with the main output area's character grid.
         if (id === 'main') this.onMainConsoleResize?.(cols, rows);

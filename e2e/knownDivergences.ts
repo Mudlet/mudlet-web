@@ -56,6 +56,38 @@ const TORN_DOWN_REASON =
     + 'loop for one profile\'s teardown to happen underneath another\'s script.';
 
 export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
+    AProfileStyleSheetReach: [
+        {
+            name: 'Application and profile style sheets reach what is inside / reaches a widget by its properties',
+            reason:
+                'Everything this it() asks of the cascade is implemented (ui/qss/qssCascade.ts over the widget tree '
+                + 'in scripting/qssWidgetTree.ts), and every assertion passes but one: '
+                + '`QDockWidget[floating="false"] QLabel` reaching the label in a window the spec opened with '
+                + 'openUserWindow(name, false, false). On desktop that window is docked on the right (the default '
+                + 'docking area) and autoDock=false only stops it docking again once dragged off, so its dock reports '
+                + 'floating false. Mudlet Web opens an autoDock=false window floating and locked there '
+                + '(WindowManager.open, lockFloating) — its layout has no right-hand dock a script\'s window is put in '
+                + 'unasked — and the [floating] property answers what is on screen: true. Reporting "false" for a '
+                + 'window the player sees floating would make a sheet written for docked windows restyle a floating '
+                + 'one; docking every autoDock=false window would rearrange every existing profile\'s layout. Either '
+                + 'is worse than this selector missing.',
+        },
+    ],
+    ConsoleEdges: [
+        {
+            name: 'Console edges / refuses names it cannot use / a miniconsole or a scroll box named main keeps its name with or without a parent window given',
+            reason:
+                'Desktop keeps the main console apart from the map of sub-consoles it looks names up in, so a '
+                + 'miniconsole or scroll box can be called "main" there (and is then unreachable by most by-name '
+                + 'calls, which take "main" to mean the main console). In Mudlet Web "main" is the main console\'s key '
+                + 'in every registry a widget lives in — WindowManager\'s elements, overlay hosts and resize '
+                + 'observers, the session\'s console map, the parent every overlay names — so a second widget under '
+                + 'that name was taken for the main console: it overwrote main\'s element registration and could '
+                + 'never be deleted. Giving it its own key would mean renaming the main console\'s key through every '
+                + 'one of those, for a name no script can address anyway. createMiniConsole/createScrollBox refuse '
+                + '"main" instead (Bridge.lua), with a message, and leave the main console untouched.',
+        },
+    ],
     Mapper: [
         {
             name: 'Tests saveMap and loadMap / Tests the saveMap argument contract / resolves a relative location against the profile directory',
