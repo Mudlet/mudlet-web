@@ -195,10 +195,18 @@ export class MudSession {
         if (this.client?.isSocketOpen()) event.preventDefault();
     };
 
+    /** A persisted pagehide enters bfcache and must retain the session. A real
+     *  unload gets one best-effort end on the live socket; backgrounding only
+     *  fires visibilitychange and never reaches here. */
+    private readonly pageHide = (event: PageTransitionEvent) => {
+        if (!event.persisted) this.disconnect();
+    };
+
     constructor(options: MudSessionOptions = {}) {
         this.options = { ...options };
         if (typeof window !== 'undefined') {
             window.addEventListener('beforeunload', this.beforeUnload);
+            window.addEventListener('pagehide', this.pageHide);
         }
         this.windows.setConsoleRegistry(this.consoles);
         // The main output area reports its character grid here on every resize;
@@ -228,6 +236,11 @@ export class MudSession {
         // raises sysDisconnectionEvent. A lost connection is the other way
         // round — see the `client.disconnected` subscription below.
         this.events.on('client.connect', () => { this.setStatus('connected'); this.announceConnected(); });
+        // Retain the game lifecycle, but do not claim connected while away.
+        this.events.on('client.detached', () => this.setStatus('connecting'));
+        this.events.on('client.resumed', () => this.setStatus(this.connectedAt !== null ? 'connected' : 'connecting'));
+        // A failed resume is not permission to log into a new game.
+        this.events.on('client.sessionFailed', () => { this.dontReconnect = true; });
         // A CHARSET exchange decides what encoding the session reads its game in,
         // and the answer belongs to the profile rather than to the socket that
         // happened to negotiate it. Subscribed here, for the session's lifetime:
@@ -304,7 +317,14 @@ export class MudSession {
     /** The number of dials so far — see {@link dialedUrl}. */
     get dialCount(): number { return this.dials; }
 
+    /** The relay holds the game, but the browser transport is lost. */
+    transportDetached(): boolean {
+        return this.client?.transportDetached() ?? false;
+    }
+
     connect(url: string): void {
+        // Connect to a held game resumes it rather than logging in again.
+        if (url === this.lastUrl && this.client?.resumeTransport()) return;
         this.lastUrl = url;
         this.dials += 1;
         // A running replay feeds the same parsing pipeline the live socket is
@@ -1204,6 +1224,7 @@ export class MudSession {
         this.cancelFailedConnectionRetry();
         if (typeof window !== 'undefined') {
             window.removeEventListener('beforeunload', this.beforeUnload);
+            window.removeEventListener('pagehide', this.pageHide);
         }
         // Persist any pending map view changes (e.g. a just-changed per-area
         // zoom) before tearing down. The save is async but the worker + IDB
