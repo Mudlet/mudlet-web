@@ -309,7 +309,7 @@ wss.on('connection', (ws, req) => {
                     codes: blocking.map(p => p.code),
                     cert: describeCert(cert),
                 });
-                session.close(1011, `Proxy: TLS certificate rejected: ${codes}`);
+                session.backendClosed(1011, `Proxy: TLS certificate rejected: ${codes}`);
                 return;
             }
             console.log(`[proxy] Connected to ${host}:${port} over ${secure.getProtocol() ?? 'TLS'}`);
@@ -347,12 +347,12 @@ wss.on('connection', (ws, req) => {
         console.error(`[proxy] TCP error for ${host}:${port}: ${err.message}`);
         const phase = tcpConnected ? 'TCP error' : `connect to ${host}:${port} failed`;
         const reason = err.code ? `Proxy: ${phase}: ${err.code}` : `Proxy: ${phase}: ${err.message}`;
-        session.close(1011, reason);
+        session.backendClosed(1011, reason);
     });
 
     tcp.on('close', () => {
         console.log(`[proxy] TCP closed for ${host}:${port}`);
-        session.close(1000, 'TCP connection closed');
+        session.backendClosed(1000, 'TCP connection closed');
     });
 
     // Client frames are binary (a Buffer, or fragments).

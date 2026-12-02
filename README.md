@@ -76,7 +76,9 @@ yarn
 yarn start    # listens on ws://localhost:3001 by default
 ```
 
-Set `SESSION_RESUME=1` to let browsers reattach to the same game connection after a network drop, without logging in again. Offers require a browser origin in `SESSION_RESUME_ORIGINS` (comma-separated; default `https://web.mudlet.org`); add your client's origin when self-hosting. Reservations count toward `SESSION_RESUME_MAX` (default 32); overflow uses the plain proxy without evicting existing sessions. Sessions stay in memory without an expiry timer, ending on Disconnect, backend close, or the 16 MiB retained-output limit. Once 1 MiB of input awaits the relay, further commands are held (up to another 1 MiB, then refused with a warning) and sent as it acknowledges them.
+Set `SESSION_RESUME=1` to let browsers reattach to the same game connection after a network drop, without logging in again. Offers require a browser origin in `SESSION_RESUME_ORIGINS` (comma-separated; default `https://web.mudlet.org`); add your client's origin when self-hosting. Reservations count toward `SESSION_RESUME_MAX` (default 32); overflow uses the plain proxy without evicting existing sessions.
+
+The relay keeps a detached session for 30 minutes from the loss of its browser connection. Reattaching cancels that deadline; player inactivity while connected does not start it. If the game closes while the browser is away, returning before the same deadline delivers the remaining output followed by the disconnect. Explicit Disconnect and the 16 MiB retained-output limit still end the session immediately. Once 1 MiB of input awaits the relay, further commands are held (up to another 1 MiB, then refused with a warning) and sent as it acknowledges them.
 
 New clients and relays negotiate confirmation before retaining a disconnected session; older peers retain the prior handshake. The short-lived development snapshot `aad759c` required confirmation without advertising it, so a new client cannot resume against that snapshot after a drop. Upgrade that relay together with the client.
 

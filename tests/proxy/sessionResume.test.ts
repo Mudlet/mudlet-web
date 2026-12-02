@@ -311,6 +311,26 @@ describe('session resumption through the real proxy', () => {
         return r;
     }
 
+    it('replays a detached game goodbye before its normal close without another backend', async () => {
+        game = await startGame();
+        const peer = new Promise<net.Socket>(resolve => servers[0].once('connection', resolve));
+        const a = await enable();
+        await game.until(() => game.connects() === 1);
+        const detached = once(await peer, 'close');
+        a.raw.sock.terminate();
+        await detached;
+        game.write('GOODBYE\n');
+        game.hangUp();
+        await game.until(() => game.closed());
+        const b = await onEndpoint({ type: 'session.resume', sessionId: a.id, secret: a.secret, output: a.output, inputAcked: a.input, inputEnd: a.input });
+        await b.closed;
+        expect(Buffer.concat(b.frames.map(frame => frame.subarray(8))).toString()).toContain('GOODBYE\n');
+        expect(b.order.indexOf('frame')).toBeLessThan(b.order.indexOf('session.ended'));
+        expect(b.seen.find(c => c.type === 'session.ended')).toMatchObject({ failed: false });
+        expect(await b.closed).toEqual([1000, 'TCP connection closed']);
+        expect(game.connects()).toBe(1);
+    });
+
     it('keeps one backend and one login through two frontend drops, losing nothing and re-running nothing', async () => {
         game = await startGame();
         network = await startNetwork(resumePort);
@@ -659,23 +679,23 @@ describe('session resumption through the real proxy', () => {
         expect(await next.control('session.offer')).toBeDefined();          // the freed slot opens the door again
     });
 
-    it('does not expire a detached session while its backend stays open', async () => {
+    it('expires a detached session and releases its backend and capacity', async () => {
+        const capped = await startRelay(true, '1');
+        servers.push(capped.server);
         game = await startGame();
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         try {
-            const peer = new Promise<net.Socket>(resolve => servers[0].once('connection', resolve));
-            const a = await enable();
+            const peer = new Promise<net.Socket>(resolve => capped.server.once('connection', resolve));
+            const a = await enable('', '', capped.port);
             const detached = once(await peer, 'close');
             a.raw.sock.terminate();
             await detached;
-            vi.advanceTimersByTime(30 * 24 * 60 * 60 * 1000);
-            const b = await onEndpoint({ type: 'session.resume', sessionId: a.id, secret: a.secret, output: a.output, inputAcked: a.input, inputEnd: a.input });
-            const verdict = await Promise.race([b.control('session.resumed'), b.control('session.unavailable')]);
-            expect(verdict.type).toBe('session.resumed');
-            b.send(envelope(0n, 'STILL-HERE\r\n'));
-            await game.until(() => game.received().includes('STILL-HERE'));
-            expect(game.connects()).toBe(1);
-            expect(game.closed()).toBe(false);
+            vi.advanceTimersByTime(30 * 60 * 1000);
+            await game.until(() => game.closed());
+            const b = await onEndpoint({ type: 'session.resume', sessionId: a.id, secret: a.secret, output: a.output, inputAcked: a.input, inputEnd: a.input }, undefined, resumeUrl(capped.port));
+            expect((await b.control('session.unavailable')).type).toBe('session.unavailable');
+            const next = raw(proxyUrl(capped.port));
+            expect(await next.control('session.offer')).toBeDefined();
         } finally {
             vi.useRealTimers();
         }
