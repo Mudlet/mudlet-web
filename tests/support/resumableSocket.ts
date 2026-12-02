@@ -52,9 +52,11 @@ function envelope(offset: bigint, text: string): ArrayBuffer {
     return framed.buffer;
 }
 
-export const OFFER = { type: 'session.offer', offerId: 'offer-1' } as const;
+export const OFFER = { type: 'session.offer', versions: [1, 2], offerId: 'offer-1' } as const;
+export const V1_OFFER = { type: 'session.offer', versions: [1], offerId: 'offer-1' } as const;
+export const UNVERSIONED_OFFER = { type: 'session.offer', offerId: 'offer-1' } as const;
 export const marker = (input = 0n, output = 0n): Control => ({
-    type: 'session.enabled', sessionId: 'session-1', secret: 'c2VjcmV0',
+    type: 'session.enabled', sessionId: 'session-1', secret: 'c2VjcmV0', resumePath: 'resume',
     input: String(input), output: String(output),
 });
 export const sameSession = { sessionId: 'session-1', secret: 'c2VjcmV0' } as const;
