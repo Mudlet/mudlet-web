@@ -146,7 +146,7 @@ export class RelaySession {
         if (ws !== this.ws) return;
         this.ws = null;
         if (!this.confirmed) this.close(1000, 'Frontend disconnected before session activation');
-        else this.expiry = setTimeout(() => this.close(1000, 'Detached session expired'), DETACHED_LIFETIME_MS);
+        else if (this.expiry === null) this.expiry = setTimeout(() => this.close(1000, 'Detached session expired'), DETACHED_LIFETIME_MS);
     }
 
     authorized(msg: Control, origin: string | null): boolean {
@@ -162,8 +162,10 @@ export class RelaySession {
         const submitted = offsetOf(msg.inputEnd);
         if (read === null || acked === null || submitted === null
             || read < this.released || read > this.output || acked > this.input || this.input > submitted) return false;
-        if (this.expiry !== null) clearTimeout(this.expiry);
-        this.expiry = null;
+        if (!this.terminal) {
+            if (this.expiry !== null) clearTimeout(this.expiry);
+            this.expiry = null;
+        }
         this.release(read);
         this.ws?.terminate();
         this.ws = ws;
@@ -174,7 +176,7 @@ export class RelaySession {
         });
         if (this.tlsEstablished) this.control(this.tlsEstablished);
         for (const { framed } of this.retained) this.send(framed);
-        if (this.terminal) this.close(this.terminal.code, this.terminal.reason, this.terminal.failed);
+        this.finishTerminal();
         return true;
     }
 
@@ -209,7 +211,10 @@ export class RelaySession {
             this.confirmed = true;
         } else if (msg.type === 'session.ack') {
             const acked = offsetOf(msg.output);
-            if (acked !== null && acked <= this.output) this.release(acked);
+            if (acked !== null && acked <= this.output) {
+                this.release(acked);
+                this.finishTerminal();
+            }
         } else if (msg.type === 'session.end' && this.authorized(msg, this.origin)) {
             this.end(ws);
         }
@@ -222,6 +227,12 @@ export class RelaySession {
         let done = 0;
         while (done < this.retained.length && this.retained[done].end <= upTo) this.retainedBytes -= this.retained[done++].framed.length;
         this.retained.splice(0, done);
+    }
+
+    private finishTerminal(): void {
+        if (this.terminal && this.released === this.output) {
+            this.close(this.terminal.code, this.terminal.reason, this.terminal.failed);
+        }
     }
 
     private send(framed: Buffer): void {
@@ -246,7 +257,7 @@ export class RelaySession {
             this.terminal = { code, reason, failed };
             this.tcp?.destroy();
             this.tcp = null;
-        } else this.close(code, reason, failed);
+        } else this.close(code, reason);
     }
 
     /** A failed stream must not trigger auto-reconnect and a fresh login. */

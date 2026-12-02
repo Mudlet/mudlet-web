@@ -52,6 +52,7 @@ describe('detached relay lifetime', () => {
         expect(destroy).toHaveBeenCalledOnce();
         const next = new Front();
         expect(session.resume(socket(next), resume)).toBe(true);
+        control(session, next, { type: 'session.ack', output: '7' });
         expect(next.messages.map(v => typeof v === 'string' ? JSON.parse(v).type : v.subarray(8).toString())).toEqual(['session.resumed', 'goodbye', 'session.ended']);
         expect(marker(next, 'session.ended').failed).toBe(false);
         expect(next.close).toHaveBeenCalledWith(1000, 'TCP connection closed');
@@ -77,5 +78,16 @@ describe('detached relay lifetime', () => {
         expect(session.resume(socket(next), resume)).toBe(true);
         expect(marker(next, 'session.ended').failed).toBe(true);
         expect(next.close).toHaveBeenCalledWith(1011, 'broken stream');
+    });
+    it('finishes immediately when the resume cursor already covers final output', () => {
+        vi.useFakeTimers();
+        const { session, front, resume } = enabled();
+        session.frontClosed(socket(front));
+        session.fromGame(Buffer.from('done'));
+        session.backendClosed(1000, 'TCP connection closed');
+        const next = new Front();
+        expect(session.resume(socket(next), { ...resume, output: '4' })).toBe(true);
+        expect(next.messages.map(v => typeof v === 'string' ? JSON.parse(v).type : 'frame')).toEqual(['session.resumed', 'session.ended']);
+        expect(next.close).toHaveBeenCalledWith(1000, 'TCP connection closed');
     });
 });
