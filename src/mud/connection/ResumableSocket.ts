@@ -8,6 +8,9 @@ const MAX_UNSETTLED_BYTES = 1024 * 1024;
 // the explicit end handshake, without imposing a lifetime on the retained session.
 const END_HANDSHAKE_TIMEOUT_MS = 10_000;
 
+/** Only v2 offers negotiate confirmation; legacy offers retain on accept. */
+const CONFIRMED_VERSION = 2;
+
 type Control = Record<string, unknown>;
 type MessageData = ArrayBuffer | string;
 
@@ -54,6 +57,9 @@ export class ResumableSocket {
     private phase: Phase = 'plain';
     private session: { id: string; secret: string; url: string } | null = null;
     private offerId: string | null = null;
+    /** The generation the relay's offer and our accept agreed on, or `null`
+     *  while no offer has been taken. Only v2 confirms its marker. */
+    private agreed: number | null = null;
     private sent = 0n;
     private acked = 0n;
     private received = 0n;
@@ -161,9 +167,13 @@ export class ResumableSocket {
 
     private offered(msg: Control): void {
         if (this.phase !== 'plain' || typeof msg.offerId !== 'string') return;
+        const versions = msg.versions;
+        if (versions !== undefined && (!Array.isArray(versions) || !versions.some(v => v === 1 || v === CONFIRMED_VERSION))) return;
+        const agreed = Array.isArray(versions) && versions.includes(CONFIRMED_VERSION) ? CONFIRMED_VERSION : 1;
         this.offerId = msg.offerId;
+        this.agreed = agreed;
         this.phase = 'offered';
-        this.ws?.send(JSON.stringify({ type: 'session.accept', offerId: msg.offerId }));
+        this.ws?.send(JSON.stringify({ type: 'session.accept', offerId: msg.offerId, version: agreed }));
     }
 
     private enabled(msg: Control): void {
@@ -181,7 +191,8 @@ export class ResumableSocket {
             this.abort('The proxy\'s session marker does not match this connection.');
             return;
         }
-        this.ws?.send(JSON.stringify({ type: 'session.confirm' }));
+        // Never send a confirmation to a relay that did not advertise it.
+        if (this.agreed === CONFIRMED_VERSION) this.ws?.send(JSON.stringify({ type: 'session.confirm' }));
         this.flushHeld();
     }
 

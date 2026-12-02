@@ -286,14 +286,21 @@ describe('session resumption through the real proxy', () => {
     /** Connect (with extra proxy `query`), send `prefix` as plain game input,
      *  accept the offer, and return the enabled session's credentials. `port`
      *  and `target` serve a relay/backup other than the shared ones. */
-    async function enable(prefix = '', query = '', port = resumePort, target = game): Promise<{ raw: Raw; id: string; secret: string; input: string; output: string }> {
+    async function enable(prefix = '', query = '', port = resumePort, target = game, version: number | null = 2): Promise<{ raw: Raw; id: string; secret: string; input: string; output: string }> {
         const r = raw(proxyUrl(port, target) + query);
         const offer = await r.control('session.offer');
         if (prefix) r.send(Buffer.from(prefix, 'latin1'));
-        r.send({ type: 'session.accept', offerId: offer.offerId });
+        accept(r, offer, version);
         const marker = await r.control('session.enabled');
-        r.send({ type: 'session.confirm' });
+        if (version === 2) r.send({ type: 'session.confirm' });
         return { raw: r, id: String(marker.sessionId), secret: String(marker.secret), input: String(marker.input), output: String(marker.output) };
+    }
+
+    /** The accept a client of that generation puts on the wire. */
+    function accept(r: Raw, offer: Control, version: number | null): void {
+        r.send(version === null
+            ? { type: 'session.accept', offerId: offer.offerId }
+            : { type: 'session.accept', offerId: offer.offerId, version });
     }
 
     /** A fresh socket on the resume endpoint with its first message sent. */
@@ -566,7 +573,7 @@ describe('session resumption through the real proxy', () => {
         game = await startGame();
         const a = raw(proxyUrl(resumePort));
         const offer = await a.control('session.offer');
-        a.send({ type: 'session.accept', offerId: offer.offerId });
+        a.send({ type: 'session.accept', offerId: offer.offerId, version: 2 });
         const marker = await a.control('session.enabled');
         a.sock.terminate();
         await a.closed;
@@ -577,6 +584,43 @@ describe('session resumption through the real proxy', () => {
             output: String(marker.output), inputAcked: String(marker.input), inputEnd: String(marker.input),
         });
         expect((await refused.control('session.unavailable')).type).toBe('session.unavailable');
+    });
+
+    it.each([1, null])('retains and resumes a legacy client with accept version %s', async version => {
+        game = await startGame();
+        const a = raw(proxyUrl(resumePort));
+        const offer = await a.control('session.offer');
+        expect(offer.versions).toEqual(expect.arrayContaining([1, 2]));
+        accept(a, offer, version);
+        const marker = await a.control('session.enabled');
+        expect(marker.resumePath).toBe('resume');
+        a.sock.terminate();
+        await a.closed;
+        const b = await onEndpoint({
+            type: 'session.resume', sessionId: marker.sessionId, secret: marker.secret,
+            output: marker.output, inputAcked: marker.input, inputEnd: marker.input,
+        });
+        const resumed = await b.control('session.resumed');
+        expect(typeof resumed.catchupEnd).toBe('string');
+        b.send(envelope(BigInt(String(marker.input)), 'LEGACY\r\n'));
+        await game.until(() => game.received().includes('LEGACY\r\n'));
+        expect(game.connects()).toBe(1);
+        expect(game.closed()).toBe(false);
+    });
+
+    it('consumes an unsupported acceptance and keeps the connection plain', async () => {
+        game = await startGame();
+        const a = raw(proxyUrl(resumePort));
+        const offer = await a.control('session.offer');
+        a.send({ type: 'session.accept', offerId: offer.offerId, version: 3, extra: true });
+        a.send(Buffer.from('PLAIN\r\n'));
+        const result = await Promise.race([
+            game.until(() => game.received().includes('PLAIN\r\n')).then(() => 'plain'),
+            a.closed.then(() => 'closed'),
+        ]);
+        expect(result).toBe('plain');
+        expect(game.received()).toBe('PLAIN\r\n');
+        expect(a.seen.some(c => c.type === 'session.enabled')).toBe(false);
     });
 
     it('admits at most SESSION_RESUME_MAX offered connections, serving the rest as the plain proxy', async () => {

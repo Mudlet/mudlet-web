@@ -7,6 +7,12 @@ const MAX_RETAINED_OUTPUT_BYTES = 16 * 1024 * 1024;
 const configuredMax = Number.parseInt(process.env.SESSION_RESUME_MAX ?? '', 10);
 const MAX_RESUMABLE_SESSIONS = configuredMax > 0 ? configuredMax : 32;
 
+/** The released v1 client requires this relative path in its marker. */
+const RESUME_PATH = 'resume';
+
+/** v1 retains on accept; v2 waits for confirmation of the marker. */
+const VERSIONS = [1, 2] as const;
+
 // Reserve at offer time; an unaccepted offer still occupies a slot.
 const reserved = new Set<RelaySession>();
 
@@ -83,7 +89,7 @@ export class RelaySession {
         if (offer && reserved.size >= MAX_RESUMABLE_SESSIONS) offer = false;   // full: the plain proxy, as ever
         if (offer) reserved.add(this);
         this.offerId = offer ? randomUUID() : null;
-        if (this.offerId !== null) this.control({ type: 'session.offer', offerId: this.offerId });
+        if (this.offerId !== null) this.control({ type: 'session.offer', versions: [...VERSIONS], offerId: this.offerId });
     }
 
     control(payload: Control): void {
@@ -153,7 +159,11 @@ export class RelaySession {
         this.release(read);
         this.ws?.terminate();
         this.ws = ws;
-        this.control({ type: 'session.resumed', input: this.input.toString(), backendConnected: this.connected });
+        // Released v1 clients require catchupEnd before flushing held input.
+        this.control({
+            type: 'session.resumed', input: this.input.toString(),
+            catchupEnd: this.output.toString(), backendConnected: this.connected,
+        });
         if (this.tlsEstablished) this.control(this.tlsEstablished);
         for (const { framed } of this.retained) this.send(framed);
         return true;
@@ -177,12 +187,14 @@ export class RelaySession {
         }
         if (!this.enabled) {
             if (msg.type !== 'session.accept' || this.offerId === null || msg.offerId !== this.offerId) return false;
+            if (msg.version !== undefined && msg.version !== 1 && msg.version !== 2) return true;
+            this.confirmed = msg.version !== 2;            // legacy retains on accept
             this.enabled = true;
             this.released = this.output;                  // the raw prefix was delivered unretained
             sessions.set(this.id, this);
             this.control({
                 type: 'session.enabled', sessionId: this.id, secret: this.secret.toString('base64'),
-                input: this.input.toString(), output: this.output.toString(),
+                resumePath: RESUME_PATH, input: this.input.toString(), output: this.output.toString(),
             });
         } else if (msg.type === 'session.confirm') {
             this.confirmed = true;

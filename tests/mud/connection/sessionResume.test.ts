@@ -6,7 +6,7 @@ import type { MudClientEvents } from '../../../src/mud/events';
 import { ECHO_WILL, ECHO_WONT, SGA_WILL } from '../../../src/mud/protocol/constants';
 
 import {
-    BrowserMockWebSocket, OFFER, PROXY, marker, sameSession, visibility, visit,
+    BrowserMockWebSocket, OFFER, V1_OFFER, UNVERSIONED_OFFER, PROXY, marker, sameSession, visibility, visit,
 } from '../../support/resumableSocket';
 
 describe('session resumption (client)', () => {
@@ -79,7 +79,7 @@ describe('session resumption (client)', () => {
     it('accepts an offer, holds sends until the marker, then numbers them from the marker cursors', () => {
         client.send('pre');
         ws.text(OFFER);
-        expect(ws.controls()).toEqual([{ type: 'session.accept', offerId: 'offer-1' }]);
+        expect(ws.controls()).toEqual([{ type: 'session.accept', offerId: 'offer-1', version: 2 }]);
         client.send('held');
         ws.raw('banner');                                  // raw output counts toward the marker
         expect(ws.sentText()).toEqual(['pre\r\n']);
@@ -89,6 +89,30 @@ describe('session resumption (client)', () => {
         expect(ws.envelopes()).toEqual([{ offset: 5n, text: 'held\r\n' }]);
         client.send('next');
         expect(ws.envelopes()[1]).toEqual({ offset: 11n, text: 'next\r\n' });
+    });
+
+    it.each([V1_OFFER, UNVERSIONED_OFFER])('resumes a legacy relay without sending confirm: $versions', offer => {
+        ws.text(offer);
+        expect(ws.controls()).toEqual([{ type: 'session.accept', offerId: 'offer-1', version: 1 }]);
+        const legacyMarker = marker();
+        if (offer === UNVERSIONED_OFFER) delete legacyMarker.resumePath;
+        ws.text(legacyMarker);
+        expect(ws.controls().some(c => c.type === 'session.confirm')).toBe(false);
+        ws.drop();
+        const dial = resume();
+        expect(dial.controls()).toMatchObject([{ type: 'session.resume', ...sameSession }]);
+        dial.text({ type: 'session.resumed', input: '0', backendConnected: true });
+        client.send('look');
+        expect(dial.envelopes()).toEqual([{ offset: 0n, text: 'look\r\n' }]);
+    });
+
+    it('stays plain when the relay offers only unsupported versions', () => {
+        ws.text({ type: 'session.offer', offerId: 'future', versions: [3], extra: true });
+        client.send('look');
+        expect(ws.controls()).toEqual([]);
+        expect(ws.sentText()).toEqual(['look\r\n']);
+        ws.drop();
+        expect(events).toEqual(['client.disconnect']);
     });
 
     it('ends the session, saying so, when the marker does not describe this stream', () => {
@@ -416,7 +440,7 @@ describe('session resumption (client)', () => {
         client.send('held');                               // queued while the session is still being named
         client.disconnect();                               // the user hangs up in that window
         expect(ws.controls()).toEqual([
-            { type: 'session.accept', offerId: 'offer-1' },
+            { type: 'session.accept', offerId: 'offer-1', version: 2 },
             { type: 'session.cancel', offerId: 'offer-1' },  // an explicit stop, on the socket the offer went to
         ]);
         expect(events).toEqual(['client.disconnect']);     // one logical disconnect, no failure on top of it
