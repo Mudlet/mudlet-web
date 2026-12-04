@@ -130,8 +130,8 @@ async function collectLogs(connectionId: string): Promise<ExportLog[]> {
 }
 
 export interface CollectOptions {
-    /** Session logs aren't part of the Mudlet format; they ride along under
-     *  `logs/` so a migrating user doesn't leave history behind. */
+    /** Session logs ride along under `log/`, where desktop keeps its own, so
+     *  a migrating user doesn't leave history behind. */
     includeLogs?: boolean;
 }
 
@@ -151,6 +151,7 @@ export async function collectProfileExport(
     let data: PersistedProfileData;
     let hostBaseXml: string | undefined;
     let files: Record<string, Uint8Array>;
+    const profilePath = vfs.profilePath;
     try {
         data = readProfileData(vfs);
         hostBaseXml = readHostBase(vfs);
@@ -176,5 +177,5 @@ export async function collectProfileExport(
         }
     }
 
-    return { connection, data, files, hostBaseXml, mapBytes, logs };
+    return { connection, data, files, hostBaseXml, profilePath, mapBytes, logs };
 }
