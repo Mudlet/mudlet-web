@@ -6,11 +6,11 @@ every failing spec is a genuine Mudlet Web↔Mudlet parity gap, and re-syncing i
 clean copy + diff.
 
 - Upstream: https://github.com/Mudlet/Mudlet/tree/development/src/mudlet-lua/tests
-- Synced from commit: `aa30c122afbf2edef337b84c6d4fc1addb0b33e7` (2026-11-30)
+- Synced from commit: `1cad9ac8e8f6affc5f3694df7f7a35cc9df1b435` (2026-12-04)
 
 ## Files
 
-All 133 `*_spec.lua` files from Mudlet's tests directory are synced verbatim,
+All 139 `*_spec.lua` files from Mudlet's tests directory are synced verbatim,
 together with the `fixtures/` several of them read — a map to import, packages
 to install. A spec without its fixture fails on a missing file rather than on a
 parity gap, so the fixtures are as much part of the corpus as the specs.
