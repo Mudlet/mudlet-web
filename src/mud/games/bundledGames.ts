@@ -553,6 +553,28 @@ export const BUNDLED_GAMES: readonly BundledGame[] = [
         "description": "Realm of Magic is a free text-based fantasy role-playing game that has been running since 1993. Its social heart is Moonglow, a harbour town where adventurers meet, trade and set out from.\n\nLearn spells and alchemy, fight your way through more than fifty scripted quests and randomly generated assignments, join quests the immortals run live, and help defend the coast when the vikings raid. Join an order or a family, or take on a role such as judge or lord of the realm.\n\nRole play is encouraged, with detailed character descriptions and an extended emote command. A reduced-text port, 4002, is there for players using a screen reader.",
         "ownUi": "clientGui",
         "iconFile": "realmofmagic_480x120.png"
+    },
+    {
+        "name": "RetroMUD",
+        "hostUrl": "retromud.org",
+        "port": 3000,
+        "tlsEnabled": false,
+        "websiteInfo": "<a href='https://www.retromud.org/'>Website</a>",
+        "icon": ":/icons/retromud_480x120.png",
+        "description": "RetroMUD is a free text-based fantasy online role-playing game, with over 100 levels of play, a huge range of character advancement options, and dozens of quests across six different worlds. It's like six games in one.\n\nNew Mudlet profiles get the RetroMUD interface and mapper, with health bars, a party panel, chat tabs and maps of the guilds. Type rmap autoupdate off to stop them updating themselves.\n\nIt's not just a game, it's an attitude. New players welcome.",
+        "ownUi": "bundledLoader",
+        "iconFile": "retromud_480x120.png"
+    },
+    {
+        "name": "Times of Chaos",
+        "hostUrl": "timesofchaos.com",
+        "port": 9443,
+        "tlsEnabled": true,
+        "websiteInfo": "<a href='https://timesofchaos.com'>Website</a>",
+        "icon": ":/icons/timesofchaos_480x120.png",
+        "description": "Times of Chaos is a long-running free fantasy hack-and-slash MUD, with nearly 7,800 rooms across about 95 areas, levels up to 59 with remorts, and six classes, each with its own guild.\n\nTake on quests and dailies, collect achievements, visit the seasonal holiday fairs, build a player castle or work through a Zelda-inspired dungeon chain. New players start in a guided Mud School, with tutorial hints along the way.\n\nIn Mudlet the game's own interface installs and updates itself through GMCP Client.GUI: health, mana, endurance and experience gauges, a sidebar for your character, buffs, quests and combat, tabbed chat, and a mapper fed by GMCP Room.Info with click-to-walk. GA is sent after every prompt, and tocgui off turns the interface off again.\n\nNew players welcome.",
+        "ownUi": "clientGui",
+        "iconFile": "timesofchaos_480x120.png"
     }
 ];
 
