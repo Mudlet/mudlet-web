@@ -564,6 +564,17 @@ export const BUNDLED_GAMES: readonly BundledGame[] = [
         "description": "RetroMUD is a free text-based fantasy online role-playing game, with over 100 levels of play, a huge range of character advancement options, and dozens of quests across six different worlds. It's like six games in one.\n\nNew Mudlet profiles get the RetroMUD interface and mapper, with health bars, a party panel, chat tabs and maps of the guilds. Type rmap autoupdate off to stop them updating themselves.\n\nIt's not just a game, it's an attitude. New players welcome.",
         "ownUi": "bundledLoader",
         "iconFile": "retromud_480x120.png"
+    },
+    {
+        "name": "Times of Chaos",
+        "hostUrl": "timesofchaos.com",
+        "port": 9443,
+        "tlsEnabled": true,
+        "websiteInfo": "<a href='https://timesofchaos.com'>Website</a>",
+        "icon": ":/icons/timesofchaos_480x120.png",
+        "description": "Times of Chaos is a long-running free fantasy hack-and-slash MUD, with nearly 7,800 rooms across about 95 areas, levels up to 59 with remorts, and six classes, each with its own guild.\n\nTake on quests and dailies, collect achievements, visit the seasonal holiday fairs, build a player castle or work through a Zelda-inspired dungeon chain. New players start in a guided Mud School, with tutorial hints along the way.\n\nIn Mudlet the game's own interface installs and updates itself through GMCP Client.GUI: health, mana, endurance and experience gauges, a sidebar for your character, buffs, quests and combat, tabbed chat, and a mapper fed by GMCP Room.Info with click-to-walk. GA is sent after every prompt, and tocgui off turns the interface off again.\n\nNew players welcome.",
+        "ownUi": "clientGui",
+        "iconFile": "timesofchaos_480x120.png"
     }
 ];
 
