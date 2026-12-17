@@ -31,9 +31,21 @@ export function getFontGeneration(): number {
     return fontGeneration;
 }
 
+const fontGenerationListeners = new Set<() => void>();
+
 /** Note that a family became usable — see `getFontGeneration`. */
 export function bumpFontGeneration(): void {
     fontGeneration++;
+    for (const listener of fontGenerationListeners) listener();
+}
+
+/** Be told whenever the font generation moves — for a view that draws with a
+ *  measurement (a miniconsole's row height) and has to measure again once the
+ *  real font replaces the fallback it was measured against. Returns the
+ *  unsubscribe; shaped for `useSyncExternalStore`. */
+export function subscribeFontGeneration(listener: () => void): () => void {
+    fontGenerationListeners.add(listener);
+    return () => { fontGenerationListeners.delete(listener); };
 }
 
 // `loadingdone` covers the faces we never register by hand: `@font-face` rules

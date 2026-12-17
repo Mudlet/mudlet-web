@@ -2161,6 +2161,9 @@ export class WindowManager {
         // here — open() ran before this call could see isMiniConsole()==true,
         // so the initial overlayParentId() resolution missed it.
         this.touchOverlayWindows(win);
+        // The layout draws a miniconsole's rows differently (isMiniConsole in
+        // the window list), so it has to hear about the change.
+        this.notify();
     }
 
     isMiniConsole(id: string): boolean {
@@ -2329,12 +2332,13 @@ export class WindowManager {
         return win?.fontFamily ?? null;
     }
 
-    /** Pin a console's rendered row height, in px. Consoles normally lay rows
-     *  out at the stylesheet's `line-height`, which is roomier than the type
-     *  itself; an MXP frame instead has to match Mudlet's row metric
-     *  (`TTextEdit::mFontHeight` = ascent + descent), because its whole geometry
-     *  contract is "this many rows fit in this box". Undefined restores the
-     *  stylesheet default. */
+    /** Pin a console's rendered row height, in px. The main console and user
+     *  windows lay rows out at the stylesheet's `line-height`, which is roomier
+     *  than the type itself; an MXP frame instead has to match Mudlet's row
+     *  metric (`TTextEdit::mFontHeight` = ascent + descent), because its whole
+     *  geometry contract is "this many rows fit in this box". (A miniconsole's
+     *  row follows its font at render instead — see windowRowHeight.)
+     *  Undefined restores the stylesheet default. */
     setLineHeight(id: string, px: number | undefined): boolean {
         const win = this.windows.get(id);
         if (!win) return false;
@@ -3770,6 +3774,7 @@ export class WindowManager {
                 isActiveTab: dockGroup ? this.activeTabGroups.get(dockGroup) === id : undefined,
                 frameTabs: this.frameTabs.get(id),
                 isMxpFrame: this.mxpFrameIds.has(id) || undefined,
+                isMiniConsole: this.miniConsoles.has(id) || undefined,
             }))
             .sort((a, b) => a.zIndex - b.zIndex);
         this.onWindowsChange?.(arr, { ...this.dockExtents });
