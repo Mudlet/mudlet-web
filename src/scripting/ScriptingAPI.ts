@@ -52,9 +52,9 @@ import {
     getRegisteredFontFamilies,
     getCachedLocalFonts,
     primeLocalFontsCache,
-    getFontGeneration,
     DEFAULT_OUTPUT_FONT_FAMILY,
 } from '../utils/fontLoader';
+import { measureMonospaceCell, consoleRowHeight } from '../utils/fontMetrics';
 import { isQtResourcePath, qtResourceBytes, qtResourceUrl } from '../assets/qt-resources';
 import { ProfilesPresence } from './profilesPresence';
 import { MapStore } from '../map/MapStore';
@@ -670,10 +670,6 @@ function measureColumnCapacity(el: HTMLElement | null): number {
     return Math.floor(width / charWidth);
 }
 
-// Default monospace stack used by the output panels — mirrors --font-mono in
-// App.css. Used as the fallback family when the profile has no outputFont set.
-const DEFAULT_MONO_STACK = `'Bitstream Vera Sans Mono', 'Cascadia Code', 'Fira Code', 'Consolas', 'Courier New', monospace`;
-
 // Mudlet's getMousePosition() returns the cursor position relative to the
 // main console widget. There's no equivalent of QCursor::pos() on the web —
 // the browser only exposes the cursor through events — so we passively track
@@ -691,48 +687,6 @@ if (typeof document !== 'undefined') {
     document.addEventListener('pointermove', track, { passive: true, capture: true });
     document.addEventListener('mousedown',   track, { passive: true, capture: true });
 }
-
-/**
- * Measures the pixel size of an average character cell for `family` at `size`
- * points. Backs Mudlet's `calcFontSize(...)` — scripts use the returned (w, h)
- * to pre-size miniconsoles for a column/row count. Font sizes are Qt point
- * sizes everywhere in the Mudlet API, and Mudlet Web renders them as CSS `pt`
- * (StickyOutputPanel), so the cell is measured at the CSS-px equivalent
- * (1pt = 4/3 px at 96dpi) to match both Mudlet's QFontMetrics numbers and what
- * the DOM actually paints. The width is measured via a canvas 2D context
- * (monospace fonts have a uniform advance, so any glyph works); height uses
- * the font bounding box ascent+descent when available, falling back to 1.2x
- * size which matches the line-height Qt's QFontMetrics reports for common
- * fonts.
- *
- * The numbers here are NOT rounded, even though Mudlet's are (QFontMetrics
- * answers in whole pixels). Qt can round because TTextEdit then *lays the text
- * out* on that same integer grid; the DOM lays it out on the font's real
- * fractional advance, so a rounded-down cell would hand this client's own
- * column arithmetic a column that does not exist. The classic case is
- * `getColumnCount`, which is `floor(usableWidth / cellW)`: at 11pt Fira Code
- * the true advance is 9.02px, and rounding it to 9 reports 26 columns for a
- * 234px console when only 25 fit — every padded row then folds its right-hand
- * value onto the next line.
- *
- * `calcFontSize` is the one caller that DOES round, because a Lua script
- * multiplies what it returns back up into a widget size — see the note there.
- */
-// Geyser calls calcFontSize on the per-constraint path (character-unit
-// constraints), so a single re-layout of a large widget tree can reach it
-// thousands of times. Allocating a canvas + 2D context per call costs ~41µs;
-// the result depends only on (family, size), so measure once and reuse both the
-// context and the answer. Measured over 5000 calls: 207ms → 0.1ms.
-//
-// …but only until a font loads: canvas resolves the family against the faces
-// the document has *right now*, so a cell measured before the profile's own
-// font arrives is a fallback's cell. The whole cache is dropped when the font
-// generation moves (see fontLoader.getFontGeneration) rather than keyed by it,
-// so the entries measured against the fallback don't linger.
-let measureCtx: CanvasRenderingContext2D | null | undefined;
-
-const measureCache = new Map<string, [number, number]>();
-let measureCacheGeneration = -1;
 
 /** Mudlet's scrollback floor and ceiling for setConsoleBufferSize — shared with
  *  the profile setting so the Lua API and the Settings control agree on both
@@ -758,50 +712,6 @@ const MAX_CONSOLE_BUFFER_LINES = MAX_CONSOLE_BUFFER_SIZE;
  */
 function mxpWindowId(name: string): string {
     return name;
-}
-
-/** What {@link measureMonospaceCell} takes a cell's width from: an "M", what
- *  this client's own column arithmetic has always used; a "W", the width
- *  TTextEdit draws a column in and `calcFontSize(window)` reports; or the
- *  average advance over printable ASCII, standing in for
- *  `QFontMetrics::averageCharWidth()` (canvas cannot read the font's own OS/2
- *  average) — the same on a monospaced font, narrower than a "W" otherwise. */
-type CellSample = 'M' | 'W' | 'average';
-const PRINTABLE_ASCII = Array.from({ length: 0x7f - 0x20 }, (_, i) => String.fromCharCode(0x20 + i)).join('');
-
-function measureMonospaceCell(family: string, size: number, sample: CellSample = 'M'): [number, number] {
-    const px = size * 4 / 3;
-    const fallback: [number, number] = [px * 0.6, px * 1.2];
-    if (typeof document === 'undefined') return fallback;
-    const generation = getFontGeneration();
-    if (generation !== measureCacheGeneration) {
-        measureCache.clear();
-        measureCacheGeneration = generation;
-    }
-    const cacheKey = `${family}|${size}|${sample}`;
-    const hit = measureCache.get(cacheKey);
-    if (hit) return hit;
-    if (measureCtx === undefined) {
-        measureCtx = document.createElement('canvas').getContext('2d');
-    }
-    const ctx = measureCtx;
-    if (!ctx) return fallback;
-    const stack = family && family.trim()
-        ? `"${family.trim().replace(/[\\"]/g, '\\$&')}", ${DEFAULT_MONO_STACK}`
-        : DEFAULT_MONO_STACK;
-    ctx.font = `${px}px ${stack}`;
-    const m = ctx.measureText(sample === 'W' ? 'W' : 'M');
-    const ascent = m.fontBoundingBoxAscent;
-    const descent = m.fontBoundingBoxDescent;
-    const height = (typeof ascent === 'number' && typeof descent === 'number')
-        ? ascent + descent
-        : px * 1.2;
-    const width = sample === 'average'
-        ? ctx.measureText(PRINTABLE_ASCII).width / PRINTABLE_ASCII.length
-        : m.width;
-    const cell: [number, number] = [width, height];
-    measureCache.set(cacheKey, cell);
-    return cell;
 }
 
 // ── Windows ───────────────────────────────────────────────────────────────────
@@ -5852,14 +5762,19 @@ export class ScriptingAPI {
         const sheet = isMain ? null : this.qssTextFont(windowName!);
         const family = sheet?.family ?? (isMain ? null : this.session.windows.getFont(windowName!)) ?? profileFamily;
         const fontSize = sheet?.size ?? (isMain ? null : this.session.windows.getFontSize(windowName!)) ?? profileSize;
-        const [, cellH] = measureMonospaceCell(family, fontSize);
+        const wm = this.session.windows;
+        const id = isMain ? 'main' : windowName!;
+        // A miniconsole draws its rows in exactly consoleRowHeight of its own
+        // font, or the profile's (windowRowHeight), so its rows are counted in
+        // that — not in a stylesheet's font, which its inline size outranks.
+        const cellH = !isMain && wm.isMiniConsole(id) && !wm.isMxpFrame(id)
+            ? consoleRowHeight(wm.getFont(id) ?? profileFamily, wm.getFontSize(id) ?? profileSize)
+            : measureMonospaceCell(family, fontSize)[1];
         if (cellH <= 0) return 0;
 
         // With the split screen open the rows are the upper pane's, as
         // desktop's TTextEdit counts them: the lower pane is laid over the
         // bottom of the console's text pane.
-        const wm = this.session.windows;
-        const id = isMain ? 'main' : windowName!;
         if (el) {
             const cs = getComputedStyle(el);
             const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
@@ -6436,8 +6351,9 @@ export class ScriptingAPI {
             const size = selectProfileField(useAppStore.getState(), this.connectionId, 'fontSize') ?? 12;
             if (font?.family) this.session.windows.setFont(id, font.family);
             this.session.windows.setFontSize(id, size);
-            // …and to Mudlet's row metric. Consoles normally lay rows out at the
-            // stylesheet's roomier line-height; a frame is a fixed box that has
+            // …and to Mudlet's row metric. The main console and user windows lay
+            // rows out at the stylesheet's roomier line-height (miniconsoles get
+            // theirs from windowRowHeight); a frame is a fixed box that has
             // to hold the rows the server sized it for, so it uses ascent+descent
             // like TTextEdit::mFontHeight. ~10% tighter, which is the difference
             // between a map fitting and overflowing by a row.
@@ -9174,10 +9090,12 @@ export class ScriptingAPI {
             if (!Number.isFinite(size) || size < 1) return null;
             family = fontName && String(fontName).trim() ? String(fontName) : mainFamily();
         }
-        const [width, height] = measureMonospaceCell(family, size, sample);
+        const [width] = measureMonospaceCell(family, size, sample);
         // qRound, which is what QFontMetrics::averageCharWidth() applies to the
         // fractional advance — so the answer matches Mudlet's for a given font.
-        return [Math.round(width), Math.round(height)];
+        // The height is the whole-pixel row a miniconsole is drawn in
+        // (consoleRowHeight), as desktop's is the row TTextEdit draws.
+        return [Math.round(width), consoleRowHeight(family, size)];
     }
 
     /**

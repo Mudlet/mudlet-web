@@ -242,7 +242,9 @@ export function StickyOutputPanel({
         document.addEventListener('mouseup', onUp);
     };
 
-    const containerClass = ['output-container', className].filter(Boolean).join(' ');
+    // A pinned row height (a miniconsole, an MXP frame) leaves no leading
+    // around the text, so the runs drop the padding that otherwise fills it.
+    const containerClass = ['output-container', lineHeight ? 'output-container--pinned-rows' : '', className].filter(Boolean).join(' ');
 
     // Mudlet wrap indents: continuation lines are indented by wrapHangingIndent
     // (CSS padding-left), and newline-started lines by wrapIndent — expressed
@@ -320,6 +322,7 @@ export function StickyOutputPanel({
                     ...(foreground ? { color: foreground } : {}),
                     ...(fontSize ? { fontSize: `${fontSize}pt` } : {}),
                     ...(fontFamily ? { fontFamily: `${fontFamily}, monospace` } : {}),
+                    ...(lineHeight ? { lineHeight: `${lineHeight}px` } : {}),
                     ...wrapCols,
                     ...indentStyle,
                 }}

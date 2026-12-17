@@ -27,7 +27,7 @@ interface TextPanelProps {
     mouseEvents?: MouseEventRegistry;
     fontSize?: number;
     fontFamily?: string;
-    /** Rendered row height in px (MXP frames). See WindowManager.setLineHeight. */
+    /** Rendered row height in px (MXP frames, miniconsoles). See windowRowHeight. */
     lineHeight?: number;
     wrapAt?: number;
     wrapIndent?: number;
