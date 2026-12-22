@@ -364,6 +364,7 @@ describe('reopening a profile with an imported archive module', () => {
         const vfs = {
             profilePath: root,
             exists: (p: string) => under(p).length > 0,
+            stat: (p: string) => (m.has(p) ? { type: 'file' } : under(p).length ? { type: 'dir' } : null),
             rmdir: (p: string) => { for (const k of under(p)) m.delete(k); },
             mkdir: () => {},
             writeFile: (p: string, t: string) => { m.set(p, strToU8(t)); },
@@ -398,9 +399,9 @@ describe('reopening a profile with an imported archive module', () => {
     });
 
     // desktop names the module from config.lua, the archive keeps its file name
-    it('keeps the module\'s folder when the archive is named otherwise', () => {
+    it('reloads from an archive named otherwise and keeps the module\'s folder', () => {
         const { manifest, has, data } = importAndReopen('Foo-1.2.mpackage');
-        expect(manifest.sourcePath).toBeUndefined();
+        expect(manifest.sourcePath).toBe('/p/Foo/Foo-1.2.mpackage');
         expect(data.aliases.some(a => a.name === 'foo')).toBe(true);
         expect(has('Foo/settings.lua')).toBe(true);
         expect(has('Foo/Foo-1.2.mpackage')).toBe(true);

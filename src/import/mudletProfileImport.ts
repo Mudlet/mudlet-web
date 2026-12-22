@@ -2,7 +2,7 @@ import { unzipSync, strFromU8 } from 'fflate';
 import type { PackageManifest } from '../storage/schema';
 import { extractHostPackageXml, parseMudletProfile, type MudletProfileImport, type MudletModuleRef } from './mudletHost';
 import { parseMudletXml, type MudletImportResult } from './mudletXmlImport';
-import { archiveExtension, archiveXmlEntries, looksLikeZip, packageNameFromFile, parseConfigLuaText } from './packageInstaller';
+import { archiveExtension, archiveXmlEntries, looksLikeZip, parseConfigLuaText } from './packageInstaller';
 import { canonicalServerEncoding } from '../mud/protocol/charset';
 import { MAX_HISTORY } from '../ui/commandHistory';
 import { decodeProfileData } from './qtProfileData';
@@ -685,22 +685,28 @@ export function addModuleToBundle(
         const archivePath = inTree ? treePath! : `${key}/${name}`;
         bundle.files[archivePath] = bytes;
         for (const xml of xmlEntries) foldIntoAutomation(bundle, key, parseMudletXml(strFromU8(unpacked.get(xml)!), { packageName: key }));
+        // Desktop syncs a module into `<module>.xml` inside its archive
+        // (Host::updateModuleZip), whatever the package's own XML was called,
+        // so an archive that has been synced can hold both - and the stale one
+        // may sort first. `<module>.xml` is the one the module now is.
+        const own = xmlEntries.find(e => e.toLowerCase() === `${key.toLowerCase()}.xml`);
         registerModule(bundle, {
             name: key,
             installedAt: '',
             kind: 'module',
             sync: ref.globalSave,
             priority: ref.priority,
-            xmlPath: xmlEntries[0],
+            xmlPath: own ?? xmlEntries[0],
             sourceFile: name,
-            // Reloaded from the archive, as desktop does - unless it syncs: Mudlet
-            // Web syncs to the XML and leaves the archive alone (desktop rewrites
-            // it), so reloading from the archive would undo every synced edit.
-            // And only when the archive's own name is the module's: a reload
-            // unpacks into the folder named after the archive and renames it over
-            // the module's, which would take the archive and the module's own
-            // files with it.
-            ...(ref.globalSave || packageNameFromFile(name) !== key ? {} : { sourcePath: archivePath }),
+            // Reloaded from the archive, as desktop does, with every XML at its
+            // root - whatever the archive is called: a versioned `ui-1.2.mpackage`
+            // is named `ui` by its config.lua on reload as on install, and the
+            // reload leaves the module's folder, the archive in it and the files
+            // the module wrote for itself where they are (reloadModuleFromVfs).
+            // Unless it syncs: Mudlet Web syncs to the XML and leaves the archive
+            // alone (desktop rewrites it), so reloading from the archive would
+            // undo every synced edit.
+            ...(ref.globalSave ? {} : { sourcePath: archivePath }),
         });
         return bundle;
     }
