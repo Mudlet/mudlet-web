@@ -575,6 +575,28 @@ export const BUNDLED_GAMES: readonly BundledGame[] = [
         "description": "Times of Chaos is a long-running free fantasy hack-and-slash MUD, with nearly 7,800 rooms across about 95 areas, levels up to 59 with remorts, and six classes, each with its own guild.\n\nTake on quests and dailies, collect achievements, visit the seasonal holiday fairs, build a player castle or work through a Zelda-inspired dungeon chain. New players start in a guided Mud School, with tutorial hints along the way.\n\nIn Mudlet the game's own interface installs and updates itself through GMCP Client.GUI: health, mana, endurance and experience gauges, a sidebar for your character, buffs, quests and combat, tabbed chat, and a mapper fed by GMCP Room.Info with click-to-walk. GA is sent after every prompt, and tocgui off turns the interface off again.\n\nNew players welcome.",
         "ownUi": "clientGui",
         "iconFile": "timesofchaos_480x120.png"
+    },
+    {
+        "name": "Efferdland",
+        "hostUrl": "efferdland.de",
+        "port": 31416,
+        "tlsEnabled": true,
+        "websiteInfo": "<a href='https://efferdland.de/'>Website</a><br><a href='https://github.com/Hutschat/EL_mudlet'>Mudlet package</a><br><a href='https://discord.gg/8YE3bb6Kz'>Discord</a>",
+        "icon": ":/icons/efferdland_120x30.png",
+        "description": "Efferdland (formerly AnderLand) is a German-language fantasy MUD running on LDMud. Pick a race - from dwarves, elves and hobbits to orcs, ogres and goblins - join a guild and explore a large hand-written world of towns, forests, plains, mountains and islands.\n\nNew characters start next to Mupfelinchen, who takes them to Mittwelt, a newbie area with its own park, woods and village. Your character charts the world with an in-game map, and the map grows with the mapping skill.\n\nIn Mudlet the game's interface installs itself on login through GMCP Client.GUI and keeps itself up to date: health, mana and poison bars, a mapper fed by GMCP Room.Info with Mittwelt and the rooms around your race's starting point already drawn, a legend for taverns, shops, guilds and other special rooms, channel tabs with timestamps, and speedwalk by double-click. GA is sent after every prompt; 'gui aus' removes the interface, 'gui an' brings it back.\n\nPlain telnet on port 31415 works too. Blind players can connect to blindmud.de instead, which starts in a screen-reader friendly mode. A channel is mirrored to Discord, and the MUD is connected to Intermud 2 and 3. Players should understand German.",
+        "ownUi": "clientGui",
+        "iconFile": "efferdland_120x30.png"
+    },
+    {
+        "name": "Vampire Wars - The Final Sunset",
+        "hostUrl": "godwars.net",
+        "port": 4888,
+        "tlsEnabled": false,
+        "websiteInfo": "<a href='https://www.godwars.net/~caine/vw/'>Website</a><br><a href='https://www.godwars.net/~caine/vw/play/'>Play in the browser</a><br><a href='https://discord.gg/u8AKcMs46J'>Discord</a>",
+        "icon": ":/icons/vampirewars_480x120.png",
+        "description": "Vampire Wars: The Final Sunset is a free player-killing MUD of vampires and the Knights who hunt them, set in the 1920s and running since 2001.\n\nStart in Chicago and ride the trains and steamships to New York, New Orleans, London, Paris, Rome, Berlin, Shanghai, Yokohama and beyond. Join one of eight vampire clans or take the Knight's vows, and fight for heads, generation and territory.\n\nBetween wars there are world bosses, Mythical quests tied to the crafting professions, rum runs past Prohibition agents, a new story every month, a nightly newspaper, card tables in the speakeasies, achievements and a monthly ladder. New players start with a guided walk through Union Station and can find a mentor.\n\nIn Mudlet the game's own interface installs and updates itself through GMCP Client.GUI: a character card, health, mana, move and blood gauges, daily tasks, tabbed chat, and a mapper fed by GMCP Room.Info with the starting rooms already drawn and double-click to walk. GA is sent after every prompt, and gui off turns the interface off again.\n\nNew players welcome.",
+        "ownUi": "clientGui",
+        "iconFile": "vampirewars_480x120.png"
     }
 ];
 
