@@ -5,12 +5,13 @@
 // `mpackage = "ui"` — imported from a desktop profile and reopened through the
 // real reloadModuleFromVfs over a real ProfileVFS, then exported again.
 import { describe, it, expect, beforeAll } from 'vitest';
-import { strToU8, zipSync } from 'fflate';
+import { strFromU8, strToU8, zipSync } from 'fflate';
 import { configure, InMemory, mkdirSync } from '@zenfs/core';
 import { addModuleToBundle, buildMudletProfileBundle, resolveModulesFromTree, type MudletProfileBundle } from '../../src/import/mudletProfileImport';
 import { bundleToConnectionData } from '../../src/import/applyMudletProfile';
 import { exportModules } from '../../src/import/mudletProfileExport';
 import { reloadModuleFromVfs } from '../../src/import/packageInstaller';
+import { parseMudletXml } from '../../src/import/mudletXmlImport';
 import { ProfileVFS } from '../../src/scripting/vfs/ProfileVFS';
 import type { PackageManifest } from '../../src/storage/schema';
 
@@ -125,6 +126,24 @@ describe('a renamed archive module', () => {
         expect(aliasNames(reloadModuleFromVfs(manifest, vfs))).toEqual(['first']);
     });
 
+    // Found by file name in a folder named after the archive itself: a reload
+    // from there would stage in that folder and move it over the module's.
+    it('keeps its folder\'s own files when the archive sits in a folder of its own file name', () => {
+        const bundle = importBundle({ 'P/ui-1.2/ui-1.2.mpackage': uiArchive() }, 'ui', 'ui-1.2.mpackage');
+        const vfs = vfsWith(bundle.files);
+        const manifest = bundleToConnectionData(bundle, 'now', vfs.profilePath).packages.find(p => p.name === 'ui')!;
+        expect(manifest.sourcePath).toBe(`${vfs.profilePath}/ui/ui-1.2.mpackage`);
+        vfs.writeFile(`${vfs.profilePath}/ui/settings.lua`, '-- mine');
+        for (let open = 0; open < 2; open++) {
+            const out: { manifest?: PackageManifest } = {};
+            expect(aliasNames(reloadModuleFromVfs(manifest, vfs, undefined, out))).toEqual(['first', 'second']);
+            expect(out.manifest?.sourcePath).toBe(manifest.sourcePath);
+            expect(vfs.readFile(`${vfs.profilePath}/ui/settings.lua`)).toBe('-- mine');
+        }
+        // the profile's own copy is left where it was
+        expect(vfs.exists(`${vfs.profilePath}/ui-1.2/ui-1.2.mpackage`)).toBe(true);
+    });
+
     it('is exported as an archive module, not as one of its XMLs', () => {
         const bundle = importBundle(files(), 'ui', 'ui-1.2.mpackage');
         const profilePath = '/profiles/x';
@@ -154,5 +173,23 @@ describe('a synced archive module', () => {
         const manifest = bundleToConnectionData(bundle, 'now', '/p').packages.find(p => p.name === 'ui')!;
         expect(manifest).toMatchObject({ sync: true, xmlPath: 'ui.xml' });
         expect(manifest.sourcePath).toBeUndefined();
+    });
+
+    // Never synced on desktop, so no `<module>.xml` yet: every root XML has to
+    // survive the reopen and the round trip, not only the first.
+    it('keeps every root XML when it has no <module>.xml yet', () => {
+        const bundle = importBundle({ 'P/ui/ui-1.2.mpackage': uiArchive() }, 'ui', 'ui-1.2.mpackage', true);
+        const vfs = vfsWith(bundle.files);
+        const data = bundleToConnectionData(bundle, 'now', vfs.profilePath);
+        const manifest = data.packages.find(p => p.name === 'ui')!;
+        expect(manifest).toMatchObject({ sync: true, xmlPath: 'ui.xml' });
+        expect(aliasNames(reloadModuleFromVfs(manifest, vfs))).toEqual(['first', 'second']);
+        // reopened, nothing is there twice
+        expect(aliasNames(bundle.profile.automation)).toEqual(['first', 'second']);
+
+        const { entries, generated } = exportModules({ data: { version: 1, ...data }, files: bundle.files, profilePath: vfs.profilePath });
+        expect(entries).toEqual([{ key: 'ui', sync: true, priority: 0, filepath: 'modules/ui.xml' }]);
+        const exported = parseMudletXml(strFromU8(generated['modules/ui.xml']), { packageName: 'ui' });
+        expect(aliasNames(exported)).toEqual(['first', 'second']);
     });
 });

@@ -1,8 +1,9 @@
-import { unzipSync, strFromU8 } from 'fflate';
+import { unzipSync, strFromU8, strToU8 } from 'fflate';
 import type { PackageManifest } from '../storage/schema';
 import { extractHostPackageXml, parseMudletProfile, type MudletProfileImport, type MudletModuleRef } from './mudletHost';
 import { parseMudletXml, type MudletImportResult } from './mudletXmlImport';
-import { archiveExtension, archiveXmlEntries, looksLikeZip, parseConfigLuaText } from './packageInstaller';
+import { serializeMudletXml } from './mudletXmlExport';
+import { archiveExtension, archiveXmlEntries, looksLikeZip, packageNameFromFile, parseConfigLuaText } from './packageInstaller';
 import { canonicalServerEncoding } from '../mud/protocol/charset';
 import { MAX_HISTORY } from '../ui/commandHistory';
 import { decodeProfileData } from './qtProfileData';
@@ -682,14 +683,40 @@ export function addModuleToBundle(
         // The archive is what the module is: what it unpacks replaces what desktop
         // had unpacked, and files the module wrote for itself stay.
         for (const [path, data] of unpacked) bundle.files[`${key}/${path}`] = data;
-        const archivePath = inTree ? treePath! : `${key}/${name}`;
+        // Reloaded where it lies in the profile, unless that is a folder named
+        // after the archive's own file (`ui-1.2/ui-1.2.mpackage` for module
+        // `ui`): a reload stages an archive kept there in that folder and moves
+        // the folder over the module's, taking the files the module wrote for
+        // itself with it. Kept in the module's folder instead, it is unpacked in
+        // place, as every other archive module is.
+        const ownName = packageNameFromFile(name);
+        const stagedOverModule = inTree && ownName !== key && treePath!.startsWith(`${ownName}/`);
+        const archivePath = inTree && !stagedOverModule ? treePath! : `${key}/${name}`;
         bundle.files[archivePath] = bytes;
-        for (const xml of xmlEntries) foldIntoAutomation(bundle, key, parseMudletXml(strFromU8(unpacked.get(xml)!), { packageName: key }));
+        const parsed = xmlEntries.map(xml => parseMudletXml(strFromU8(unpacked.get(xml)!), { packageName: key }));
+        for (const result of parsed) foldIntoAutomation(bundle, key, result);
         // Desktop syncs a module into `<module>.xml` inside its archive
         // (Host::updateModuleZip), whatever the package's own XML was called,
         // so an archive that has been synced can hold both - and the stale one
         // may sort first. `<module>.xml` is the one the module now is.
-        const own = xmlEntries.find(e => e.toLowerCase() === `${key.toLowerCase()}.xml`);
+        let own = xmlEntries.find(e => e.toLowerCase() === `${key.toLowerCase()}.xml`);
+        // A synced module is reloaded from, and synced into, one XML. One that
+        // desktop never synced may still hold several at its root, and reading
+        // back only the first would drop the rest on the next open - and the
+        // next sync would then write the shortened module over it. So it gets
+        // its `<module>.xml` now, holding all of them: what desktop's sync
+        // makes, and what this client's own sync (syncModuleToFile) would write.
+        if (ref.globalSave && !own && xmlEntries.length > 1) {
+            own = `${key}.xml`;
+            bundle.files[`${key}/${own}`] = strToU8(serializeMudletXml({
+                scripts: parsed.flatMap(r => r.scripts),
+                aliases: parsed.flatMap(r => r.aliases),
+                triggers: parsed.flatMap(r => r.triggers),
+                timers: parsed.flatMap(r => r.timers),
+                keys: parsed.flatMap(r => r.keys),
+                buttons: parsed.flatMap(r => r.buttons),
+            }, key));
+        }
         registerModule(bundle, {
             name: key,
             installedAt: '',
