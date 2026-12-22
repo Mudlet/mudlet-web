@@ -1,6 +1,7 @@
 import { EventBus } from "../../core/EventBus";
 import { AnsiAwareBuffer } from "../text/FormatState";
 import { createPassthroughProcessor, type ChunkProcessor } from "../triggers/ChunkProcessor";
+import type { CustomEscapeParser } from "../text/customEscape";
 import {
     CharsetHandler,
     CHARSET_COMMAND_CODE,
@@ -66,6 +67,9 @@ export interface MudClientOptions {
     mccpEnabled?: boolean;
     commandEcho?: boolean;
     chunkProcessor?: ChunkProcessor;
+    /** The profile's setCustomEscapeDelimiters() parser; every run of server
+     *  text goes through it before decoding while it has delimiters. */
+    customEscape?: CustomEscapeParser;
     /** Milliseconds to hold a partial trailing line (text after the last `\n`)
      *  before flushing it as a prompt. Mirrors Mudlet's "Network packet timeout"
      *  preference; defaults to 300ms. Once a server has sent IAC GA or IAC EOR
@@ -228,6 +232,8 @@ function bytesToLatin1(bytes: Uint8Array): string {
 type InboundItem =
     | { kind: 'read'; data: string; receivedAt?: number }
     | { kind: 'notice'; notice: string }
+    /** A compressed stream starts here: the telnet parser starts it clean. */
+    | { kind: 'streamStart' }
     | { kind: 'piece'; data: string; receivedAt?: number; original: string; split: boolean }
     | { kind: 'text'; data: string; receivedAt?: number };
 
@@ -313,6 +319,7 @@ export class MudClient {
     private socket: WebSocket | null = null;
     private readonly eventBus: EventBus<MudClientEvents>;
     private readonly chunkProcessor: ChunkProcessor;
+    private readonly customEscape: CustomEscapeParser | null;
     private messageBuffer: { text: string; type: string }[] = [];
     private readonly gmcpStream: (data: string) => void;
     private readonly msdpStream: (data: string) => void;
@@ -429,6 +436,7 @@ export class MudClient {
             mccpEnabled = true,
             commandEcho = true,
             chunkProcessor,
+            customEscape,
             promptTimeoutMs,
             gmcpEnabled = true,
             mttsEnabled = true,
@@ -459,6 +467,7 @@ export class MudClient {
         this.commandEcho = commandEcho;
         this.eventBus = eventBus;
         this.chunkProcessor = chunkProcessor ?? createPassthroughProcessor();
+        this.customEscape = customEscape ?? null;
         this.subprotocols = subprotocols;
         this.strictUnixEndings = inputLineStrictUnixEndings;
         this.forceGaOff = specialForceGAOff;
@@ -588,7 +597,7 @@ export class MudClient {
             // offering compression again afterwards is told DO again.
             this.negotiator.forgetServerOption(0x55);
             this.negotiator.forgetServerOption(0x56);
-        });
+        }, true);
         this.mccpHandler.enabled = mccpEnabled;
 
         this.echoHandler = new EchoHandler(
@@ -1741,7 +1750,17 @@ export class MudClient {
                 const split = pieces.length !== 1 || pieces[0] !== item.data;
                 queue.unshift(...pieces.map((piece): InboundItem => typeof piece === 'string'
                     ? { kind: 'piece', data: piece, receivedAt: item.receivedAt, original: item.data, split }
-                    : { kind: 'notice', notice: piece.notice }));
+                    : 'notice' in piece ? { kind: 'notice', notice: piece.notice } : { kind: 'streamStart' }));
+                continue;
+            }
+            if (item.kind === 'streamStart') {
+                // cTelnet::processSocketData: "compressed data starts in clean
+                // state". A subnegotiation left open before the start sequence —
+                // a refused MCCP v1 start, which has no IAC before its SE — would
+                // otherwise swallow everything the stream inflates to.
+                queue.shift();
+                this.pendingTelnet = '';
+                this.subnegRepair.reset();
                 continue;
             }
             if (item.kind === 'notice') {
@@ -1901,6 +1920,9 @@ export class MudClient {
         // `fixUnnecessaryLinebreaks` works on the whole run, before it is
         // decoded or split, because desktop decides it on the raw block at the
         // GA — a run with no marker after it is never touched.
+        // TBuffer::translateToPlainText takes a game's own in-band escapes out
+        // before any ANSI is parsed, raising sysCustomEscapeReceived for each.
+        if (this.customEscape?.active) sanitized = this.customEscape.process(sanitized);
         if (hasPrompt && !promptStartPosted) sanitized = this.assembler.stripPromptBlockNewline(sanitized);
         if (hasPrompt && debugGaEnabled()) {
             const marker = processable.endsWith(TELNET_GA) ? 'GA' : 'EOR';

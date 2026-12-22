@@ -177,6 +177,9 @@ Transactions are driven through the Luasql connection (`conn:commit()`/`conn:rol
 | `getAreaRooms(areaID)` | ✅ | JS-exposed (0-indexed) |
 | `getAreaRooms1(areaID)` | ✅ | Bridge.lua — 1-based reindex |
 | `getAreaTable()` | ✅ | JS-exposed |
+| `getAreaParent(areaID)` | ✅ | Bridge.lua — nil at the top level; (nil, errMsg) for an unknown area |
+| `setAreaParent(areaID, parentID\|nil)` | ✅ | Bridge.lua — nests an area (TArea `zoneAreaRef`/`isZone`, kept in the binary file and as `parentArea` in JSON); refuses loops and the default area; raises `sysAreaParentChanged` |
+| `getAreaChildren([areaID[, recursive]])` | ✅ | Bridge.lua — nil for the top level; recursive lists the subtree depth first |
 | `getAreaTableSwap()` | ✅ | Bridge.lua re-keys numeric-string ids back to integers |
 | `getAreaUserData(areaID, key)` | ✅ | Bridge.lua → `__getAreaUserData` |
 | `getCustomEnvColorTable()` | ✅ | Bridge.lua |
@@ -454,6 +457,7 @@ Mudlet Web-specific extras (not on the wiki): `getMapMode`/`setMapMode("viewing"
 | `permTimer(name, parent, delay, code)` | ✅ | Persistent one-shot timer; returns the new id or -1 |
 | `permKey(name, parent, modifier, key, code)` | ✅ | `modifier` is the Qt::KeyboardModifier int (1=shift, 2=ctrl, 4=alt, 8=meta; -1 → none). `key` accepts a Qt::Key int or a KeyboardEvent.code string |
 | `printCmdLine([name,] text)` | ✅ | Routes to overlay cmd lines, per-userwindow cmd lines, or the main bar |
+| `setMainCommandLineGeometry([window,] x, y, w, h[, maxHeight])` / `getMainCommandLineGeometry()` / `resetMainCommandLineGeometry()` | ✅ | The command bar is portalled into one host that `MainCommandLinePlacement` moves between the footer slot and the main window / a user window / a scroll box; it grows upward to the rows its text takes, up to `maxHeight`. Hiding or deleting the window holding it puts it back. `Geyser.MainCommandLine` is loaded |
 | `raiseEvent(name, ...)` | ✅ | |
 | `raiseGlobalEvent(name, ...)` | ✅ | Cross-tab via `BroadcastChannel` (`GlobalEventChannel`). Fires the event in every OTHER open profile (each runs in its own browser tab), never the sender; incoming events dispatch through `emitEvent` so `registerAnonymousEventHandler` handlers fire. Args limited to string/number/boolean/nil (matches Mudlet); the sender's profile name is appended as the last arg. No per-profile opt-in (matches Mudlet's `postInterHostEvent`). **Asynchronous:** the other profiles' handlers run a task later, not before `raiseGlobalEvent` returns as on desktop — to ask another profile for a value, have it reply with an event of its own and act on the value in that handler, not on the next line (`knownDivergences.ts`, #453) |
 | `registerNamedTimer(parent, name, delay, code)` | ✅ | IDManager.lua |
@@ -508,6 +512,8 @@ Mudlet Web-specific extras (not on the wiki): `getMapMode`/`setMapMode("viewing"
 | `disconnect()` | ✅ | `MudSession.disconnect` |
 | `downloadFile(url, path)` | ✅ | Bridge.lua → `HttpService.downloadFile`, writes to profile VFS |
 | `feedTelnet(data)` | ✅ | Injects raw bytes into `MudClient.processIncomingData` (telnet strip → ANSI → triggers → render). Mudlet Web feeds the live inbound pipeline (Mudlet only loops back when unconnected) |
+| `setCustomEscapeDelimiters(openSeq, closeSeq [, argSep [, visualCodes]])` | ✅ | `CustomEscapeParser` (`mud/text/customEscape.ts`, a port of `TBuffer::processCustomEscapeStream`), held on the session so it survives a reconnect; runs over each run of server bytes before decoding and raises `sysCustomEscapeReceived(code, arg, body)` |
+| `clearCustomEscapeDelimiters()` | ✅ | Clears the delimiters and drops any frame left open |
 | `getConnectionInfo()` | ✅ | Bridge.lua → host, port, connected |
 | `getHTTP(url [, headers])` | ✅ | Bridge.lua → `HttpService.getHTTP`; fires `sysGetHttpDone`/`sysGetHttpError` |
 | `getIrcChannels()` / `getIrcConnectedHost()` / `getIrcNick()` / `getIrcServer()` | ❌ stub | No IRC client in Mudlet Web; bind as warning-emitting no-op stubs (getters return empty table / `""`) |
@@ -793,6 +799,7 @@ through byte-identical — app stylesheets are also Mudlet Web's brand-styling h
 | `getBorderSizes()` | ✅ | JS-exposed |
 | `getClipboardText()` | ✅ | Returns a session text-clipboard mirror synchronously (Mudlet's signature); the OS clipboard can only be read async in the browser, so it kicks off a best-effort `navigator.clipboard.readText` refresh for the next call. Distinct from `copy`/`paste`'s rich-text buffer |
 | `getCmdLineStyleSheet([name])` | ✅ | (Mudlet 5.0) The QSS last applied with `setCmdLineStyleSheet` (`""` when none) |
+| `getCmdLinePlaceholder([name])` / `setCmdLinePlaceholder([name,] text)` / `resetCmdLinePlaceholder([name])` | ✅ | Held per command line in `ScriptingAPI`; the main bar's goes to `CommandBar` (`script.cmdlineplaceholder`), an overlay line's to its `CommandLineManager` state. A user window's own line records it without drawing it yet |
 | `getColorWildcard()` | ✅ | Returns the captured colour wildcard from the current trigger |
 | `getColumnCount([window])` | ✅ | JS-exposed |
 | `getColumnNumber([window])` | ✅ | JS-exposed |
@@ -816,6 +823,8 @@ through byte-identical — app stylesheets are also Mudlet Web's brand-styling h
 | `getMousePosition()` | ✅ | Bridge.lua — last-seen cursor position in main viewport coords |
 | `getProfileTabNumber(name)` | ✅ | No tab UI in Mudlet Web; single-profile, so always returns 1 |
 | `getMainWindowSize()` | ✅ | Returns `window.innerWidth, window.innerHeight` |
+| `getMainWindowInfo()` | ✅ | The main window's logical size, width/height class (compact/medium/expanded), orientation, pointer (`fine`/`coarse`), hover, devicePixelRatio and pixelScale (always 1 — CSS pixels are already logical). A new table each call |
+| `setAdaptiveLayout(owner, adaptive)` | ✅ | Recorded per owner; changes nothing, as a tab's main window always has the tab's shape. Empty owner → `nil, msg` |
 | `getRowCount([window])` | ✅ | JS-exposed |
 | `getScroll([window])` | ✅ | Returns the scroll position (top-most visible line) |
 | `getScrollBarVisible([name])` | ✅ | (Mudlet 5.0) Whether the window's vertical scroll bar is shown (`enableScrollBar`/`disableScrollBar`) |
@@ -1035,7 +1044,10 @@ Reconciled against the authoritative [Mudlet Event Engine](https://wiki.mudlet.o
 | `mapOpenEvent` | ✅ | Mapper opened |
 | `mapModeChangeEvent` | ✅ | View↔edit transitions (`setMapMode`/`getMapMode`) — arg: "viewing"/"editing" |
 | `sysManualLocationSetEvent` | ✅ | `MapPanel`'s right-click "Set player location" — arg: roomID |
+| `sysAreaParentChanged` | ✅ | `setAreaParent`, and each child a `deleteArea` moves up to the deleted area's parent — args: areaID, oldParent, newParent (nil for the top level) |
 | `sysMapAreaChanged` | ✅ | Whenever the displayed area changes — args: newAreaID, prevAreaID (-1 on initial transition) |
+| `sysMapDeleted` | ✅ | After `deleteMap()` has emptied the map |
+| `sysMapLoaded` | ✅ | After a binary, XML or JSON map has loaded (script `loadMap`/`loadJsonMap`, the mapper's load dialog, a map download); not for a load that fails |
 | `sysMapDownloadEvent` | ✅ | GMCP `Client.Map` records the game's MMP map URL; the map panel then offers "Download map from game" (hamburger menu + empty-state overlay). Fires after the downloaded map parses and loads. Both binary `.dat` and IRE-style `.xml` maps are supported |
 | `sysMapWindowMousePressEvent` | ✅ | args: button (1=left, 2=right, 3=middle), x, y |
 | `sysMapperButtonAction` | ✅ | (Mudlet 5.1) The player pressed the client's map button (toolbar, Toolbox menu or shortcut) while a script had `setConfig("mapperButton", "scripted")` — the client leaves the map alone so a UI package can show its own. `"disabled"` greys the button and swallows the press; `"default"` (each session's start) toggles the map as usual |
@@ -1045,6 +1057,9 @@ Reconciled against the authoritative [Mudlet Event Engine](https://wiki.mudlet.o
 | Event | Status | Notes |
 |---|---|---|
 | `sysWindowResizeEvent` | ✅ | Main output resize — args: width, height |
+| `sysMainCommandLineMoved` | ✅ | `"placed"` or `"footer"`, as the main command line is placed by a script or goes back to the footer row |
+| `sysMainCommandLineHeightChanged` | ✅ | A placed main command line's height and the height its rows want; at most three per change, so a handler that never lets it settle stops |
+| `sysMainWindowClassChanged` | ✅ | No args — raised after the main-window resize that changes a `getMainWindowInfo()` class or orientation |
 | `sysUserWindowResizeEvent` | ✅ | User-window / miniconsole resize — args: width, height, name |
 | `sysConsoleSizeChanged` | ✅ | Char-grid change. Cols come from the wrap setting (falling back to `floor(width / fontSize*0.6)`); rows from `floor(height / lineHeight)`. Also force-fires on `setWindowWrap`, and before `sysWindowResizeEvent` on a resize or border change — args: name, columns, rows, timestamp gutter (13 while main shows timestamps, else 0) |
 | `sysWindowOverflowEvent` | ✅ | Non-scrolling console (`scrollState.scrollingEnabled === false`) when `scrollHeight > clientHeight`; overflowLines = `ceil(overflowPx / lineHeight)` — args: name, overflowLines |

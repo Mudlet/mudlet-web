@@ -1,5 +1,6 @@
 import {Lua, LuaReturn, LuaType, LUA_GLOBALSINDEX, LUA_REGISTRYINDEX, LuaThread} from 'wasmoon-lua5.1';
 import { boundPx } from './pixelBounds';
+import type { CustomVisualCodes } from '../../mud/text/customEscape';
 
 // lauxlib's sentinels: luaL_ref's answer for nil, and "no reference" (which
 // luaL_unref ignores).
@@ -1902,6 +1903,27 @@ export class LuaRuntime implements IScriptingRuntime {
         // U+5F8D, one char where three bytes were sent). See byteArmor.ts.
         this.lua.global.set('__feedTelnet', (data: unknown) =>
             this.api.feedTelnet(unarmor(String(data ?? ''))));
+        // Mudlet setCustomEscapeDelimiters / clearCustomEscapeDelimiters. Bridge.lua
+        // validates and armors every delimiter and code: they are matched
+        // against the server's raw bytes. Each completed frame comes back as
+        // sysCustomEscapeReceived(code, arg, body), raised while its run of text
+        // is still being parsed, as TBuffer raises it.
+        this.api.setCustomEscapeListener((code, arg, body) =>
+            this.emitEvent('sysCustomEscapeReceived', [code, arg, body]));
+        this.lua.global.set('__setCustomEscapeDelimiters', (
+            open: unknown, close: unknown, sep: unknown, ...rest: unknown[]
+        ) => {
+            const bytes = (v: unknown) => (typeof v === 'string' ? unarmor(v) : '');
+            const [reset, fg, bg, bold, italic, underline, blink, reset2] = rest.slice(0, 8).map(bytes);
+            const codes: CustomVisualCodes = {
+                reset, fg, bg, bold, italic, underline, blink, reset2,
+                inlineCodes: rest.slice(8).map(bytes),
+            };
+            this.api.setCustomEscapeDelimiters(bytes(open), bytes(close), bytes(sep), codes);
+        });
+        this.lua.global.set('clearCustomEscapeDelimiters', () => {
+            this.api.clearCustomEscapeDelimiters();
+        });
         // Mudlet `loadReplay(fileName)` — play back a binary replay (.dat) from
         // the profile VFS. The format parse + chunk scheduling live in
         // MudSession; this binding just reads the bytes. Returns an
