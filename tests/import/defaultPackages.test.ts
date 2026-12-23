@@ -66,6 +66,7 @@ const ARCHIVE_PATHS: Record<string, string> = {
     'icesus-loader.mpackage': 'src/import/defaults/icesus-loader/icesus-loader.mpackage',
     'mg-loader.mpackage': 'src/import/defaults/mg-loader/mg-loader.mpackage',
     'MedBootstrap.mpackage': 'src/import/defaults/MedBootstrap/MedBootstrap.mpackage',
+    'RetroBootstrap.mpackage': 'src/import/defaults/RetroBootstrap/RetroBootstrap.mpackage',
 };
 
 /** What a profile on `host` ends up with. Defaults to a newly-created profile —
@@ -250,7 +251,7 @@ describe('default packages', () => {
         }
         expect(ALL_DEFAULTS.map(d => d.name))
             .toEqual(['run-lua-code', 'echo', 'enable-accessibility', 'deleteOldProfiles', 'mudlet-mapper', 'generic_mapper', 'mpkg', 'gui-drop', 'mudlet-base-ui',
-                'CF_Loader', 'icesus-loader', 'mg-loader', 'MedBootstrap']);
+                'CF_Loader', 'icesus-loader', 'mg-loader', 'MedBootstrap', 'RetroBootstrap']);
     });
 
     describe('game loaders', () => {
@@ -264,7 +265,11 @@ describe('default packages', () => {
             'mg.morgengrauen.info': 'mg-loader',
             'morgengrauen.info': 'mg-loader',
             'medievia.com': 'MedBootstrap',
+            'retromud.org': 'RetroBootstrap',
         };
+        // The loaders whose own packages bring the game's mapper, so the
+        // profile gets no generic_mapper (HostManager::defaultPackages).
+        const BRINGS_MAPPER = new Set(['retromud.org']);
         const loaderNames = new Set(Object.values(LOADERS));
 
         it('installs the game\'s loader on the game\'s hosts', () => {
@@ -282,7 +287,13 @@ describe('default packages', () => {
                 expect(gameLoader(host), `host ${host}`).toBeDefined();
                 expect(ownUiArrives(host, true), `host ${host}`).toBe(true);
             }
-            expect(Object.keys(LOADERS).sort()).toEqual([...LOADER_UI_HOSTS].sort());
+            // ...and no loader for a game the catalogue knows otherwise. The
+            // runtime and game-catalogue syncs land as separate PRs, so a loader
+            // may arrive before its game is listed; that one has nothing to check.
+            const catalogued = new Set(BUNDLED_GAMES.flatMap(g => [g.hostUrl, ...(g.alternateHostUrls ?? [])]));
+            for (const host of Object.keys(LOADERS).filter(h => catalogued.has(h))) {
+                expect(LOADER_UI_HOSTS, `host ${host}`).toContain(host);
+            }
         });
 
         it('installs no loader anywhere else', () => {
@@ -302,9 +313,16 @@ describe('default packages', () => {
             // setupPreInstallPackages adds generic_mapper whenever the IRE mapper
             // isn't picked. The Icesus and MorgenGrauen packages the loaders
             // fetch remove it themselves; nothing here second-guesses that.
-            for (const host of Object.keys(LOADERS)) {
+            for (const host of Object.keys(LOADERS).filter(h => !BRINGS_MAPPER.has(h))) {
                 expect(namesFor(host), `host ${host}`).toContain('generic_mapper');
             }
+        });
+
+        it('gives RetroMUD no generic_mapper, as its loader brings the game\'s own', () => {
+            const names = namesFor('retromud.org');
+            expect(names).toContain('RetroBootstrap');
+            expect(names).not.toContain('generic_mapper');
+            expect(names).not.toContain('mudlet-mapper');
         });
 
         it('installs the loader on established profiles too, like every default but the starter UI', () => {
