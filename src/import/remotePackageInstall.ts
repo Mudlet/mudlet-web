@@ -177,3 +177,16 @@ export function clientGuiDeclinesBaseUi(value: unknown): boolean {
     if (typeof baseui === 'boolean') return !baseui;
     return typeof baseui === 'string' && baseui.trim().toLowerCase() === 'false';
 }
+
+/**
+ * Whether a `Client.GUI` payload declines upgrading an installed copy —
+ * `{"upgrade": false}`, or the string "false" trimmed and in any case, as for
+ * `baseui` (cTelnet::parseGUIUpgradeDeclinedFromJSON). A package that is not
+ * installed is still downloaded; only the JSON object form can decline.
+ */
+export function clientGuiDeclinesUpgrade(value: unknown): boolean {
+    if (!value || typeof value !== 'object') return false;
+    const upgrade = (value as { upgrade?: unknown }).upgrade;
+    if (typeof upgrade === 'boolean') return !upgrade;
+    return typeof upgrade === 'string' && upgrade.trim().toLowerCase() === 'false';
+}

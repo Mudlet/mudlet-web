@@ -89,15 +89,26 @@ export function useStickyOutput(
     }, [splitViewThreshold, applySplitView]);
 
     // Fires before the browser scrolls — lets us show the sticky with zero visual delay.
+    //
+    // It must only open the split for a wheel that is going to scroll: a scroll
+    // event is what closes it again, so opening it over a console with nothing
+    // to scroll left it stuck open (#503). That is a console whose text all
+    // fits, one a script called disableScrolling on, and a Ctrl+wheel zoom.
     const handleWheel = useCallback((e: WheelEvent) => {
         const el = outputRef.current;
-        if (!el || isSplitViewRef.current || Date.now() < suppressUntilRef.current) return;
-        if (e.deltaY < 0) {
-            const distFromBottom = Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);
-            if (distFromBottom <= splitViewThreshold) {
-                applySplitView(true);
-            }
+        if (!el || e.ctrlKey) return;
+        const atBottom = Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) <= splitViewThreshold;
+        if (!atBottom) return;
+        if (isSplitViewRef.current) {
+            // Already at the end, so no scroll event will follow to close it —
+            // the text shrank to fit while the split was up.
+            if (e.deltaY > 0) applySplitView(false);
+            return;
         }
+        if (e.deltaY >= 0 || Date.now() < suppressUntilRef.current) return;
+        if (el.scrollHeight - el.clientHeight <= splitViewThreshold) return;
+        if (el.classList.contains('mudlet-no-scrolling')) return;
+        applySplitView(true);
     }, [splitViewThreshold, applySplitView]);
 
     // Resizing the console must not cost the reader their place at the tail.
@@ -122,7 +133,12 @@ export function useStickyOutput(
         const el = outputRef.current;
         if (!el || typeof ResizeObserver === 'undefined') return;
         const pin = () => {
-            if (isSplitViewRef.current) return;
+            if (isSplitViewRef.current) {
+                // Grown until everything fits: nothing is scrolled back any
+                // more, and a view already at the top fires no scroll event.
+                if (el.scrollHeight - el.clientHeight <= splitViewThreshold) applySplitView(false);
+                return;
+            }
             suppressUntilRef.current = Date.now() + 150;
             el.scrollTop = el.scrollHeight;
         };
@@ -132,7 +148,7 @@ export function useStickyOutput(
         });
         observer.observe(el);
         return () => observer.disconnect();
-    }, []);
+    }, [splitViewThreshold, applySplitView]);
 
     useEffect(() => {
         const outputEl = outputRef.current;
@@ -142,6 +158,10 @@ export function useStickyOutput(
 
         outputEl.addEventListener('scroll', handleScroll, { passive: true });
         outputEl.addEventListener('wheel', handleWheel, { passive: true });
+        // The split's lower pane covers the bottom of the console and takes the
+        // wheel there.
+        const stickyOuter = stickyAreaEl.parentElement;
+        stickyOuter?.addEventListener('wheel', handleWheel, { passive: true });
 
         const c = setupOutputRenderer(source, {
             outputWrapper: outputEl,
@@ -163,6 +183,7 @@ export function useStickyOutput(
             setControls(null);
             outputEl.removeEventListener('scroll', handleScroll);
             outputEl.removeEventListener('wheel', handleWheel);
+            stickyOuter?.removeEventListener('wheel', handleWheel);
             c.teardown();
         };
     }, [source, handleScroll, handleWheel, stickyLines]);

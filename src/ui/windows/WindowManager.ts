@@ -21,6 +21,7 @@ import { DEFAULT_CMD_LINE_HOST, SubCommandLine, type CmdLineHost } from '../cmdl
 import { cssEscape } from '../labels/qtCss';
 import { splitUpperPaneHeight } from '../output/clearSplit';
 import { outputRows } from '../output/outputRows';
+import { MainCommandLinePlacement } from './MainCommandLinePlacement';
 
 interface ScriptWindowData extends ScriptWindowRenderData {
     pendingText: Array<string | AnsiAwareBuffer>;
@@ -151,7 +152,20 @@ export type WindowsChangedFn = (
     dockExtents: Record<DockSide, number>,
 ) => void;
 
+/** getMainWindowInfo()'s width class, height class and orientation for a
+ *  main window of w×h logical pixels, as one comparable key. The breakpoints
+ *  are Bridge.lua's (Material's window size classes). */
+function mainWindowClassKey(w: number, h: number): string {
+    const wc = w < 600 ? 'compact' : w < 840 ? 'medium' : 'expanded';
+    const hc = h < 480 ? 'compact' : h < 900 ? 'medium' : 'expanded';
+    return `${wc}/${hc}/${h >= w ? 'portrait' : 'landscape'}`;
+}
+
 export class WindowManager {
+    /** Where the main command line is: the footer row, or placed by a script
+     *  (setMainCommandLineGeometry). See MainCommandLinePlacement. */
+    readonly mainCommandLine = new MainCommandLinePlacement();
+
     readonly mapStore = new MapStore();
     private readonly windows       = new Map<string, ScriptWindowData>();
     private readonly controls      = new Map<string, OutputRendererControls>();
@@ -182,6 +196,8 @@ export class WindowManager {
     private portalHolding: HTMLDivElement | null = null;
     private readonly resizeObservers = new Map<string, ResizeObserver>();
     private readonly lastEmittedSize = new Map<string, { w: number; h: number }>();
+    /** The main window's classes as last reported, for sysMainWindowClassChanged. */
+    private lastMainWindowClass: string | null = null;
     /** User windows opened but not yet reported by {@link pumpCreatedSizes}. */
     private readonly createdSizesDue = new Set<string>();
     /** Per-window last reported character grid (cols, rows) — used to gate
@@ -635,6 +651,7 @@ export class WindowManager {
         // Re-render: parented miniconsoles whose parent just mounted need a
         // chance to portal into the freshly registered viewport.
         this.notify();
+        this.mainCommandLine.retarget();
     }
 
     getViewport(id: string): HTMLElement | undefined {
@@ -791,6 +808,7 @@ export class WindowManager {
         // Main-parented miniconsoles portal into this element; re-render so the
         // FloatingWindowLayer picks up the new (or cleared) target.
         this.notify();
+        this.mainCommandLine.retarget();
     }
 
     getMainOverlayHost(): HTMLElement | null {
@@ -813,6 +831,7 @@ export class WindowManager {
         if (this.overlayHosts.get(id) === element) return;
         this.overlayHosts.set(id, element);
         this.notify();
+        this.mainCommandLine.retarget();
     }
 
     unregisterOverlayHost(id: string, element?: HTMLElement): void {
@@ -1006,6 +1025,16 @@ export class WindowManager {
             // so the name must be the third arg, not the first.
             if (id === 'main') {
                 this.onRaiseEvent('sysWindowResizeEvent', this.mainResizeEventArgs(w, h));
+                // Mudlet raises sysMainWindowClassChanged (no arguments) after
+                // the resize that moved the main window into another width or
+                // height class or orientation — the ones getMainWindowInfo()
+                // reports — and never for a resize within the same ones.
+                const kind = mainWindowClassKey(w, h);
+                const before = this.lastMainWindowClass;
+                this.lastMainWindowClass = kind;
+                if (before !== null && before !== kind) {
+                    this.onRaiseEvent('sysMainWindowClassChanged', []);
+                }
             } else if (!this.isMiniConsole(id)) {
                 // Only a user window raises this in Mudlet (TConsole::resizeEvent
                 // checks for UserWindow): a miniconsole — or the embedded
@@ -1962,6 +1991,9 @@ export class WindowManager {
         // the callback is invoked without it — every consumer re-reads through
         // the store anyway.
         this.mapLoadCallback?.();
+        // TMap::loadMapFile raises it for a map loaded from the mapper or a
+        // download as well; a script's loadMap() raises its own in Bridge.lua.
+        this.onRaiseEvent?.('sysMapLoaded', []);
         return true;
     }
 
@@ -2892,6 +2924,19 @@ export class WindowManager {
         return true;
     }
 
+    /** Mudlet setCmdLinePlaceholder(name, text) on a window's own command line:
+     *  the hint its input shows while empty ("" for none). False when the
+     *  window has no command line of its own. */
+    setCmdLinePlaceholder(id: string, text: string): boolean {
+        const win = this.windows.get(id);
+        if (!win || !this.cmdLineState.has(id)) return false;
+        const next = text || undefined;
+        if (win.cmdLinePlaceholder === next) return true;
+        win.cmdLinePlaceholder = next;
+        this.notify();
+        return true;
+    }
+
     /**
      * Mudlet setCommandForegroundColor / setCommandBackgroundColor for a named
      * window. Mudlet styles a per-window command line through QSS, so the colour
@@ -2998,6 +3043,9 @@ export class WindowManager {
         this.cmdLineState.delete(id);
         this.cmdLineValueProbes.delete(id);
         win.cmdLineEnabled = false;
+        // A new line made by enableCommandLine starts with no hint, as the
+        // placeholder store in ScriptingAPI forgets it too.
+        win.cmdLinePlaceholder = undefined;
         win.cmdLineValue = '';
         win.cmdLineValueSeq = (win.cmdLineValueSeq ?? 0) + 1;
         this.notify();
@@ -3496,6 +3544,8 @@ export class WindowManager {
         if (viewMatch) this.mapViews.delete(Number(viewMatch[1]));
         this.onWindowClosed?.(id);
         this.notify();
+        // A main command line placed in it goes back to the footer row.
+        this.mainCommandLine.containerGone(id);
     }
 
     clearAll(): void {
@@ -3522,6 +3572,7 @@ export class WindowManager {
         win.visible = false;
         this.saveHint(id, win);
         this.notify();
+        this.mainCommandLine.containerGone(id);
     }
 
     show(id: string): boolean {
@@ -3766,11 +3817,11 @@ export class WindowManager {
 
     private notify(): void {
         const arr = [...this.windows.values()]
-            .map(({ id, title, kind, visible, x, y, width, height, zIndex, docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex, fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut, cmdLineEnabled, cmdLineStyleSheet, cmdLineValue, cmdLineValueSeq }) => ({
+            .map(({ id, title, kind, visible, x, y, width, height, zIndex, docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex, fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut, cmdLineEnabled, cmdLineStyleSheet, cmdLinePlaceholder, cmdLineValue, cmdLineValueSeq }) => ({
                 id, title, kind, visible, x, y, width, height, zIndex,
                 docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex,
                 fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut,
-                cmdLineEnabled, cmdLineStyleSheet, cmdLineValue, cmdLineValueSeq,
+                cmdLineEnabled, cmdLineStyleSheet, cmdLinePlaceholder, cmdLineValue, cmdLineValueSeq,
                 isActiveTab: dockGroup ? this.activeTabGroups.get(dockGroup) === id : undefined,
                 frameTabs: this.frameTabs.get(id),
                 isMxpFrame: this.mxpFrameIds.has(id) || undefined,

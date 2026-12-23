@@ -2183,6 +2183,34 @@ html, body, #root {
     min-width: 0;
 }
 
+/* The footer row the command bar sits in until a script places it elsewhere
+   (setMainCommandLineGeometry), and the host it moves with. */
+.main-command-line-slot {
+    flex-shrink: 0;
+}
+
+/* Placed by a script: the bar fills the box it was given (which
+   MainCommandLinePlacement grows upward as the text takes more rows), and the
+   input fills the bar, scrolling once the box can grow no more. */
+.main-command-line-host--placed > .command-bar {
+    height: 100%;
+    min-height: 0;
+    align-items: stretch;
+    padding-top: 0;
+    padding-bottom: 0;
+    box-sizing: border-box;
+}
+.main-command-line-host--placed .command-input-wrap {
+    display: flex;
+    flex-direction: column;
+}
+.main-command-line-host--placed .command-input.input {
+    flex: 1;
+    height: 100% !important;
+    min-height: 0;
+    max-height: none;
+}
+
 .prompt {
     position: absolute;
     left: 10px;

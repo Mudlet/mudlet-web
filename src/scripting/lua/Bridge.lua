@@ -667,6 +667,58 @@ function getMainWindowSize()
     return __mws_w, __mws_h
 end
 
+-- Mudlet `getMainWindowInfo()`: the main window's size in logical pixels and
+-- the classes a layout picks from (the breakpoints are Material's window size
+-- classes, which desktop uses too), with what the pointer can do. It reads the
+-- same rectangle getMainWindowSize() reports; a browser's CSS pixels are
+-- already logical, so pixelScale is 1 and the two agree exactly. A new table
+-- every call, so a script that edits one cannot change the next.
+function getMainWindowInfo()
+    local w, h = getMainWindowSize()
+    local env = __getMainWindowEnv()
+    local scale = 1
+    local width, height = w / scale, h / scale
+    return {
+        width = width,
+        height = height,
+        widthClass = __mudlet_width_class(width),
+        heightClass = __mudlet_height_class(height),
+        orientation = height >= width and "portrait" or "landscape",
+        pointer = env.pointer,
+        hover = env.hover,
+        devicePixelRatio = env.devicePixelRatio,
+        pixelScale = scale,
+    }
+end
+
+function __mudlet_width_class(width)
+    return width < 600 and "compact" or width < 840 and "medium" or "expanded"
+end
+
+function __mudlet_height_class(height)
+    return height < 480 and "compact" or height < 900 and "medium" or "expanded"
+end
+
+-- Mudlet `setAdaptiveLayout(owner, adaptive)`: a package declaring that it lays
+-- itself out for any window shape, so the app need not hold the main window to
+-- a desktop shape on its behalf. A browser tab's main window is always the
+-- shape of the tab, so there is nothing to hold; the declaration is recorded
+-- (per owner, as desktop keys it) and changes nothing on screen.
+__mudlet_adaptive_owners = __mudlet_adaptive_owners or {}
+function setAdaptiveLayout(owner, adaptive)
+    if type(owner) ~= "string" then
+        error("setAdaptiveLayout: bad argument #1 type (owner as string expected, got " .. type(owner) .. "!)", 2)
+    end
+    if type(adaptive) ~= "boolean" then
+        error("setAdaptiveLayout: bad argument #2 type (adaptive as boolean expected, got " .. type(adaptive) .. "!)", 2)
+    end
+    if owner == "" then
+        return nil, "owner must not be an empty string"
+    end
+    __mudlet_adaptive_owners[owner] = adaptive or nil
+    return true
+end
+
 -- Skip the Lua->JS crossing for moveWindow/resizeWindow when the geometry is
 -- unchanged. Measured: with getMainWindowSize cached, these two calls are ~54%
 -- of a reposition's cost (~2.4us of wasmoon marshalling each, ~2 per widget). A
@@ -2552,6 +2604,51 @@ function deleteCommandLine(name)
     end
     if __deleteCommandLine(name) then return true end
     return false, "command line \"" .. tostring(name) .. "\" does not exist"
+end
+
+-- Mudlet setMainCommandLineGeometry([window,] x, y, width, height[, maxHeight]):
+-- takes the main command line out of the footer row and places it in the main
+-- window, a user window or a scroll box. true, or nil and why it was refused.
+-- See MainCommandLinePlacement.ts.
+function setMainCommandLineGeometry(...)
+    local fname = "setMainCommandLineGeometry"
+    local window, x, y, width, height, maxHeight
+    local base = 0
+    if type((...)) == "string" then
+        window, x, y, width, height, maxHeight = ...
+        base = 1
+    else
+        window = "main"
+        x, y, width, height, maxHeight = ...
+    end
+    local function int(v, n, optional)
+        if v == nil and optional then return nil end
+        if type(v) ~= "number" then
+            error("bad argument #" .. (base + n) .. " type (" .. ({"x", "y", "width", "height", "maximum height"})[n]
+                .. " as number expected, got " .. type(v) .. "!)", 3)
+        end
+        return v >= 0 and math.floor(v) or -math.floor(-v)
+    end
+    x, y, width, height = int(x, 1), int(y, 2), int(width, 3), int(height, 4)
+    maxHeight = int(maxHeight, 5, true)
+    local ok = __setMainCommandLineGeometry(window, x, y, width, height, maxHeight)
+    if ok == true then return true end
+    return nil, ok
+end
+
+-- Mudlet getMainCommandLineGeometry() → x, y, width, height, window, maxHeight
+-- (six values, the last nil when there is no maximum), or nil while the line is
+-- in the footer row.
+function getMainCommandLineGeometry()
+    local g = __getMainCommandLineGeometry()
+    if not g then return nil end
+    return g.x, g.y, g.width, g.height, g.window, g.maxHeight
+end
+
+-- Mudlet resetMainCommandLineGeometry() → true: the main command line back in
+-- the footer row.
+function resetMainCommandLineGeometry()
+    return __resetMainCommandLineGeometry()
 end
 
 function deleteScrollBox(name)
@@ -6219,6 +6316,51 @@ do
     clearCmdLine  = namedGuard(clearCmdLine,  1)
 end
 
+-- ── Command-line placeholder ───────────────────────────────────────────────
+-- set/get/resetCmdLinePlaceholder([name,] ...): the dimmed hint a command line
+-- shows while it is empty. No name, nil, "" and "main" are the main command
+-- line; any other name has to be a command line now — one made with
+-- createCommandLine, or a console's own once enableCommandLine gave it one —
+-- and anything else (a label, a deleted line) answers nil and a message.
+do
+    local function target(who, name)
+        if name == nil or name == '' or name == 'main' then return 'main' end
+        if type(name) ~= 'string' then
+            error(who .. ": bad argument #1 type (command line name as string expected, got "
+                .. type(name) .. "!)", 3)
+        end
+        if __hasCmdLine(name) then return name end
+        return nil, "command-line name '" .. name .. "' not found"
+    end
+
+    function setCmdLinePlaceholder(...)
+        local n = select('#', ...)
+        local name, text
+        if n >= 2 then name, text = ... else text = ... end
+        if type(text) ~= 'string' and type(text) ~= 'number' then
+            error("setCmdLinePlaceholder: bad argument #" .. math.max(n, 1)
+                .. " type (text as string expected, got " .. (n == 0 and "no value" or type(text)) .. "!)", 2)
+        end
+        local line, err = target("setCmdLinePlaceholder", name)
+        if not line then return nil, err end
+        __setCmdLinePlaceholder(line, tostring(text))
+        return true
+    end
+
+    function getCmdLinePlaceholder(name)
+        local line, err = target("getCmdLinePlaceholder", name)
+        if not line then return nil, err end
+        return __getCmdLinePlaceholder(line)
+    end
+
+    function resetCmdLinePlaceholder(name)
+        local line, err = target("resetCmdLinePlaceholder", name)
+        if not line then return nil, err end
+        __resetCmdLinePlaceholder(line)
+        return true
+    end
+end
+
 -- ── Command-line name contracts ────────────────────────────────────────────
 -- Only a command line made with createCommandLine can carry an action, so the
 -- main bar is refused in the same words as a name that doesn't exist: from a
@@ -8933,6 +9075,48 @@ do
         return true
     end
 
+    -- setCustomEscapeDelimiters(openSeq, closeSeq [, argSep [, visualCodes]]).
+    -- Every refusal is (nil, message), in TLuaInterpreter's words and order;
+    -- a number is as good as a string anywhere a string is asked for. Everything
+    -- crosses armored, because it is matched against the server's raw bytes.
+    setCustomEscapeDelimiters = function(...)
+        local n = select('#', ...)
+        local openSeq, closeSeq, argSep, visual = ...
+        local function stringy(v) return type(v) == 'string' or type(v) == 'number' end
+        if not stringy(openSeq) then return nil, "openSeq must be a string" end
+        if not stringy(closeSeq) then return nil, "closeSeq must be a string" end
+        if n >= 3 and argSep ~= nil and not stringy(argSep) then return nil, "argSep must be a string or nil" end
+        if n >= 4 and visual ~= nil and type(visual) ~= 'table' then return nil, "visualCodes must be a table or nil" end
+        -- crosses flat: the eight visual codes in order ("" for none), then the
+        -- inline codes, as wasmoon hands a table over as a proxy
+        local codes = {}
+        local inlineList = {}
+        local keys = {"reset", "fg", "bg", "bold", "italic", "underline", "blink", "reset2"}
+        if type(visual) == 'table' then
+            for _, key in ipairs(keys) do
+                local v = visual[key]
+                if v ~= nil and not stringy(v) then return nil, "visualCodes entries must be strings or nil" end
+            end
+            local inline = visual.inlineCodes
+            if inline ~= nil then
+                if type(inline) ~= 'table' then return nil, "visualCodes.inlineCodes must be a table or nil" end
+                for i = 1, #inline do
+                    if not stringy(inline[i]) then return nil, "visualCodes.inlineCodes entries must be strings" end
+                    inlineList[i] = __mudlet_armor(tostring(inline[i]))
+                end
+            end
+        end
+        for i, key in ipairs(keys) do
+            local v = type(visual) == 'table' and visual[key] or nil
+            codes[i] = __mudlet_armor(v ~= nil and tostring(v) or "")
+        end
+        openSeq, closeSeq = tostring(openSeq), tostring(closeSeq)
+        if openSeq == "" or closeSeq == "" then return nil, "openSeq and closeSeq must not be empty" end
+        for _, code in ipairs(inlineList) do codes[#codes + 1] = code end
+        __setCustomEscapeDelimiters(__mudlet_armor(openSeq), __mudlet_armor(closeSeq),
+            __mudlet_armor(argSep ~= nil and tostring(argSep) or ""), unpack(codes))
+    end
+
     -- The perm* trigger constructors take a TABLE of patterns; an empty table is
     -- the documented way to make a group, but a bare string is a type error.
     -- The body then goes through reportInvalidLuaCodeParam at #4, in that order
@@ -10191,6 +10375,133 @@ do
     function loadJsonMap(...)
         if __mudlet_map_callback_busy() then return nil, MAP_IN_USE end
         return _loadJsonMap(...)
+    end
+end
+
+-- ── Nested areas, and the map's load/delete events ─────────────────────────
+-- setAreaParent / getAreaParent / getAreaChildren (TLuaInterpreterMapper.cpp),
+-- with sysAreaParentChanged(areaID, oldParent, newParent) for every change —
+-- nil for the top level — including the children a deleteArea moves up to the
+-- deleted area's own parent. sysMapLoaded follows a map that loaded (binary,
+-- XML or JSON) and sysMapDeleted a deleteMap(), as TMap raises them. Wrapped
+-- here, after the callback guards above, so that a refused call raises nothing.
+do
+    local function verifiedInt(fn, argno, what, value)
+        local n = __mudlet_int(value)
+        if n == nil then
+            error(("%s: bad argument #%d type (%s as number expected, got %s!)"):format(
+                fn, argno, what, type(value)), 3)
+        end
+        return n
+    end
+
+    local function fromArray(raw)
+        local out = {}
+        if type(raw) ~= 'table' then return out end
+        if raw[0] ~= nil then
+            local i = 0
+            while raw[i] ~= nil do out[#out + 1] = raw[i]; i = i + 1 end
+        else
+            for _, v in ipairs(raw) do out[#out + 1] = v end
+        end
+        return out
+    end
+
+    local function invalidArea(id) return ("number %d is not a valid areaID"):format(id) end
+
+    function setAreaParent(areaId, parentId)
+        areaId = verifiedInt("setAreaParent", 1, "areaID", areaId)
+        if parentId ~= nil then
+            parentId = verifiedInt("setAreaParent", 2, "parent areaID {nil for the top level}", parentId)
+        end
+        local r = __setAreaParent(areaId, parentId)
+        local result = r.result
+        if result == 'changed' then
+            raiseEvent("sysAreaParentChanged", areaId, r.oldParent, parentId)
+            return true
+        elseif result == 'unchanged' then
+            return true
+        elseif result == 'noSuchArea' then
+            return nil, invalidArea(areaId)
+        elseif result == 'noSuchParent' then
+            return nil, "parent " .. invalidArea(parentId)
+        elseif result == 'ownParent' then
+            return nil, "an area cannot be its own parent"
+        elseif result == 'defaultAreaAsParent' then
+            return nil, "the default area cannot have other areas nested in it"
+        elseif result == 'defaultAreaNested' then
+            return nil, "the default area cannot be nested in another area"
+        end
+        return nil, ("area %d is inside area %d, so it cannot be its parent"):format(parentId, areaId)
+    end
+
+    function getAreaParent(areaId)
+        areaId = verifiedInt("getAreaParent", 1, "areaID", areaId)
+        local parent = __getAreaParent(areaId)
+        if parent == false then return nil, invalidArea(areaId) end
+        return parent
+    end
+
+    function getAreaChildren(areaId, recursive)
+        if areaId ~= nil then
+            areaId = verifiedInt("getAreaChildren", 1, "areaID {nil for the top level}", areaId)
+        end
+        if recursive ~= nil and type(recursive) ~= 'boolean' then
+            error(("getAreaChildren: bad argument #2 type (recursive as boolean expected, got %s!)"):format(
+                type(recursive)), 2)
+        end
+        if areaId ~= nil and not __areaExists(areaId) then return nil, invalidArea(areaId) end
+        return fromArray(__getAreaChildren(areaId, recursive == true))
+    end
+
+    -- TRoomDB::afterAreaRemoved: each child moved up is reported once the area
+    -- is gone, unless a handler has since replaced or cleared the map, or moved
+    -- that child on itself (which reported its own move).
+    local _deleteArea = deleteArea
+    function deleteArea(...)
+        __takeAreaReparent()
+        local ok, err = _deleteArea(...)
+        local moved = __takeAreaReparent()
+        if ok and moved then
+            for _, child in ipairs(fromArray(moved.children)) do
+                if __mapGeneration() ~= moved.generation then break end
+                if __getAreaParent(child) == moved.parentId then
+                    raiseEvent("sysAreaParentChanged", child, moved.areaId, moved.parentId)
+                end
+            end
+        end
+        if ok then return ok end
+        return ok, err
+    end
+
+    local _deleteMap = deleteMap
+    function deleteMap(...)
+        local ok, err = _deleteMap(...)
+        if ok then
+            raiseEvent("sysMapDeleted")
+            return ok
+        end
+        return ok, err
+    end
+
+    local _loadMap = loadMap
+    function loadMap(...)
+        local ok, err = _loadMap(...)
+        if ok then
+            raiseEvent("sysMapLoaded")
+            return ok
+        end
+        return ok, err
+    end
+
+    local _loadJsonMap = loadJsonMap
+    function loadJsonMap(...)
+        local ok, err = _loadJsonMap(...)
+        if ok then
+            raiseEvent("sysMapLoaded")
+            return ok
+        end
+        return ok, err
     end
 end
 

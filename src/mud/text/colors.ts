@@ -117,6 +117,17 @@ export function resetAnsiPaletteToDefaults(): void {
     notifyPaletteChange();
 }
 
+/** Put the sixteen ANSI colours back to a set {@link getAnsi16Palette} returned
+ *  earlier, leaving the profile's own palette (what {@link resetAllPaletteColors}
+ *  restores) alone. For rewinding server redefinitions that were obeyed ahead
+ *  of the text they stand in, so that text can be decoded in order. */
+export function restoreAnsi16Palette(palette: readonly string[]): void {
+    for (let i = 0; i < 16; i++) {
+        if (HEX_RE.test(palette[i] ?? '')) writeAnsiSlot(i, palette[i]);
+    }
+    notifyPaletteChange();
+}
+
 /** Restore the entire palette to its base state: the profile's own sixteen
  *  colours, the built-in 256-colour table above them. */
 export function resetAllPaletteColors(): void {

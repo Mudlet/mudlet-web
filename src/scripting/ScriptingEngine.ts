@@ -101,7 +101,7 @@ import {MapOpenNotifier} from './MapOpenNotifier';
 import {installPackageFonts, refreshPackageFonts} from '../import/packageFonts';
 import {installPackageFromBytes, moduleXmlAbsolutePath, packageConfigSource, prepareModuleInstallFromVfsPath, preparePackageInstall, profileKeepsItsOwnDataIn, reloadModuleFromVfs, uninstallPackageFiles} from '../import/packageInstaller';
 import type {MudletImportResult} from '../import/mudletXmlImport';
-import {clientGuiDeclinesBaseUi, clientGuiPackageName, downloadFromUrl, filenameFromUrl, isClientGuiRedelivery, parseClientGuiPayload, parseClientMapPayload} from '../import/remotePackageInstall';
+import {clientGuiDeclinesBaseUi, clientGuiDeclinesUpgrade, clientGuiPackageName, downloadFromUrl, filenameFromUrl, isClientGuiRedelivery, parseClientGuiPayload, parseClientMapPayload} from '../import/remotePackageInstall';
 import {ensureDefaultPackages} from '../import/defaultPackages';
 import {serializeMudletXml, type SerializeInput} from '../import/mudletXmlExport';
 import {desktopProfileFileUpdates, isMudletProfileVfs, linkedConnectionFilesChanged, readNewestParseableXml} from '../import/mudletLink';
@@ -3430,6 +3430,12 @@ export class ScriptingEngine implements EngineHost {
         const existing = installed.find(p => p.sourceUrl === url)
             ?? installed.find(p => p.kind !== 'module' && p.name === urlName);
         if (isClientGuiRedelivery(existing, version)) return;
+        // {"upgrade": false}: a game whose interface updates itself from Lua
+        // wants it installed when missing and otherwise left alone — the
+        // package's own reinstall resets the recorded version, so without
+        // this the next offer would replace the updated copy
+        // (cTelnet::parseGUIUpgradeDeclinedFromJSON).
+        if (existing && clientGuiDeclinesUpgrade(value)) return;
 
         const vfs = this.vfs;
         if (!vfs) {
@@ -5695,6 +5701,10 @@ export class ScriptingEngine implements EngineHost {
     private async performReset(): Promise<void> {
         if (this.disposed) { this.resetting = false; return; }
         try {
+            // 0. The saved variables come back with the values they have now,
+            //    as on desktop, not with whatever the last debounced profile-data
+            //    flush happened to capture: take them out of `_G` before it goes.
+            this.captureSavedVariables();
             // 1. Stop autonomous Lua callers, then tear down the runtime + the
             //    automation engines (NOT the VFS — unlike destroy(); we reopen
             //    against the same mount). The engines are reusable after
@@ -7051,9 +7061,9 @@ export class ScriptingEngine implements EngineHost {
             }),
             // Built-in Client.GUI handler — Mudlet semantics. One entry point
             // for both wire formats: the client emits this after the gmcp.*
-            // event chain for the JSON shape (so scripts observe the payload
-            // before we act on it) and instead of it for the legacy shape,
-            // which Mudlet keeps out of the GMCP table entirely.
+            // event chain (so scripts observe the payload before we act on
+            // it); the legacy raw shape reaches the gmcp table as the
+            // {version, url} object desktop rebuilds it into.
             session.events.on('clientGui', (payload) => {
                 this.handleClientGui(payload);
             }),
