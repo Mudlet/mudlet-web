@@ -39,6 +39,7 @@ import cfLoaderUrl from './defaults/CF-loader/CF-loader.mpackage?url';
 import icesusLoaderUrl from './defaults/icesus-loader/icesus-loader.mpackage?url';
 import mgLoaderUrl from './defaults/mg-loader/mg-loader.mpackage?url';
 import medBootstrapUrl from './defaults/MedBootstrap/MedBootstrap.mpackage?url';
+import retroBootstrapUrl from './defaults/RetroBootstrap/RetroBootstrap.mpackage?url';
 
 interface DefaultPackage {
     /** Must match the manifest name produced by installPackageFromBytes. */
@@ -131,7 +132,9 @@ const MPKG: DefaultPackage = {
  * leaving the game's own package (CFGUI, Icesus, MorgenGrauen) in the list.
  * Downloads go through `downloadFile`, which falls back to the proxy when the
  * host answers no CORS. MedBootstrap stays installed: it installs MedUI through
- * mpkg and upgrades it on later opens.
+ * mpkg and upgrades it on later opens. RetroBootstrap stays installed too: on
+ * every open it installs retromud-mapper and retromud-gui from the package
+ * repository if either is missing.
  */
 const CF_LOADER: DefaultPackage = {
     name: 'CF_Loader', filename: 'CF-loader.mpackage', url: cfLoaderUrl, replacedBy: 'CFGUI',
@@ -145,18 +148,31 @@ const MG_LOADER: DefaultPackage = {
 const MED_BOOTSTRAP: DefaultPackage = {
     name: 'MedBootstrap', filename: 'MedBootstrap.mpackage', url: medBootstrapUrl,
 };
+const RETRO_BOOTSTRAP: DefaultPackage = {
+    name: 'RetroBootstrap', filename: 'RetroBootstrap.mpackage', url: retroBootstrapUrl,
+};
 
 /**
  * Each game's loader and the hosts it is installed for — verbatim from the loader
  * rows of `defaultScripts` in mudlet.cpp, MorgenGrauen by every name. Matched
  * exactly (`QStringList::contains` on the lowercased url), not by suffix.
  */
-const GAME_LOADERS: { pkg: DefaultPackage; hosts: string[] }[] = [
+const GAME_LOADERS: { pkg: DefaultPackage; hosts: string[]; bringsMapper?: boolean }[] = [
     { pkg: CF_LOADER, hosts: ['carrionfields.net'] },
     { pkg: ICESUS_LOADER, hosts: ['icesus.org'] },
     { pkg: MG_LOADER, hosts: ['mg.mud.de', 'mud.morgengrauen.info', 'mg.morgengrauen.info', 'morgengrauen.info'] },
     { pkg: MED_BOOTSTRAP, hosts: ['medievia.com'] },
+    // HostManager::defaultPackages gives RetroMUD no generic_mapper: the
+    // retromud-mapper RetroBootstrap installs would remove it, but only after
+    // it had greeted the player.
+    { pkg: RETRO_BOOTSTRAP, hosts: ['retromud.org'], bringsMapper: true },
 ];
+
+/** Whether the game at `host` has a loader that brings its own mapper, so it gets no generic_mapper. */
+function loaderBringsMapper(host: string | undefined): boolean {
+    if (!host) return false;
+    return !!GAME_LOADERS.find(l => l.hosts.includes(host.toLowerCase()))?.bringsMapper;
+}
 
 /** The loader Mudlet preinstalls for the game at `host`, if it has one. */
 export function gameLoader(host: string | undefined): DefaultPackage | undefined {
@@ -241,7 +257,9 @@ export const ALL_DEFAULTS: DefaultPackage[] = [
  * the player — and two mappers would both fire on the same movement. That holds
  * for the loader games too: Mudlet gives them generic_mapper like everyone else,
  * and the Icesus and MorgenGrauen packages their loaders fetch uninstall it
- * themselves, since each brings a mapper of its own.
+ * themselves, since each brings a mapper of its own. RetroMUD is the exception,
+ * as on desktop: its loader installs the game's mapper itself, so it gets no
+ * generic_mapper at all.
  *
  * A game with a bundled loader gets it ({@link gameLoader}), as Mudlet does.
  *
@@ -267,10 +285,9 @@ export function stockDefaults(
     const isIreMapperGame = !!host && IRE_MAPPER_GAMES.some(g => g.toLowerCase() === host);
     // run-lua-code, echo, enable-accessibility and deleteOldProfiles are `*` in
     // defaultScripts: every game gets them.
-    const packages = [
-        RUN_LUA_CODE, ECHO, ENABLE_ACCESSIBILITY, DELETE_OLD_PROFILES,
-        isIreMapperGame ? MUDLET_MAPPER : GENERIC_MAPPER,
-    ];
+    const packages = [RUN_LUA_CODE, ECHO, ENABLE_ACCESSIBILITY, DELETE_OLD_PROFILES];
+    if (isIreMapperGame) packages.push(MUDLET_MAPPER);
+    else if (!loaderBringsMapper(host)) packages.push(GENERIC_MAPPER);
     // Every host gets the package manager, except under the spec corpus — see TEST_BUILD.
     if (!TEST_BUILD) packages.push(MPKG);
     packages.push(GUI_DROP);
