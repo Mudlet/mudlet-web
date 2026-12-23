@@ -311,6 +311,10 @@ export function mudletJsonMapToMudletMap(src: unknown, droppedRoomWarnings: stri
         area.userData = { ...((rawArea.userData as Record<string, string>) ?? {}) };
         // TArea::writeJsonArea writes the key only for an area in grid mode.
         area.gridMode = rawArea.gridMode === true;
+        // TArea::readJsonArea: only the parent is written; isZone follows
+        // from it (marked below, once every area is read).
+        const parentArea = Number(rawArea.parentArea);
+        area.zoneAreaRef = Number.isInteger(parentArea) && parentArea > 0 ? parentArea : 0;
         areas[areaId] = area;
         areaNames[areaId] = typeof rawArea.name === 'string' ? rawArea.name : '';
         // TArea::readJsonArea: an export by an older Mudlet can carry the
@@ -448,6 +452,12 @@ export function mudletJsonMapToMudletMap(src: unknown, droppedRoomWarnings: stri
             zLevels.add(room.z);
         }
         area.zLevels = [...zLevels].sort((a, b) => a - b);
+    }
+    // Mark the parents the file names, as a binary file would carry them, so
+    // the load's repair (which drops a parent not marked a zone) keeps them.
+    for (const area of Object.values(areas)) {
+        const parent = areas[area.zoneAreaRef];
+        if (area.zoneAreaRef > 0 && parent) parent.isZone = true;
     }
 
     const mCustomEnvColors: Record<number, MudletColor> = {};
@@ -1118,6 +1128,13 @@ export class MapStore {
     // Set by LuaRuntime so dispatchMapEvent can fire raiseEvent into the runtime.
     // Cleared on runtime teardown to avoid firing into a closed lua_State.
     private mapEventDispatcher: ((eventName: string, args: unknown[]) => void) | null = null;
+    /** Moves on whenever the whole map is replaced or cleared (TRoomDB's
+     *  mMapGeneration), so a deleteArea still reporting the children it moved
+     *  up can tell that a handler has thrown that map away. */
+    mapGeneration = 0;
+    /** The children the last {@link deleteArea} moved up, for the caller to
+     *  report as sysAreaParentChanged once the delete is done. */
+    private lastAreaReparent: { areaId: number; parentId: number | null; children: number[]; generation: number } | null = null;
     // Mudlet registerMapInfo contributors. Insertion-ordered so the panel renders
     // entries in registration order (Mudlet behaves the same). Seeded in the
     // constructor with the two built-in contributors ("Short", "Full").
@@ -1212,6 +1229,7 @@ export class MapStore {
 
     /** Initialize with a single default area so scripts can start adding rooms immediately. */
     newEmptyMap(): void {
+        this.mapGeneration++;
         this.rooms.clear();
         this.areas.clear();
         this.areaNames.clear();
@@ -1276,6 +1294,7 @@ export class MapStore {
      * an already-materialised map.
      */
     beginBinaryLoad(header: MudletMapHeader): void {
+        this.mapGeneration++;
         this.rooms.clear();
         this.areas.clear();
         this.areaNames.clear();
@@ -1473,6 +1492,12 @@ export class MapStore {
             if (!room.hash) room.hash = hash;
         }
         this.pendingBinaryHashIndex = {};
+        // TMap::readMap / readJsonMapFile: a parent the file names is only kept
+        // when that parent is marked a zone (the JSON reader marks the parents
+        // it reads, so this only bites a binary file), parents that are gone,
+        // given to the default area, or that close a loop are cut, and isZone is
+        // worked out again from what is left.
+        this.repairAreaParents();
         // Mudlet restores the player room from mRoomIdHash[mProfileName] on load
         // (no fallback: a missing key means no position). Only accept an id that
         // actually resolves to a loaded room — or 0, desktop's "in no room",
@@ -1558,6 +1583,9 @@ export class MapStore {
                 // only when it is not the default.
                 ...((z => (z !== undefined && z !== MapStore.DEFAULT_MAP_ZOOM ? { zoom2D: z } : {}))(
                     this.areaZooms.get(this.areas.get(areaId)!))),
+                // Only the parent: isZone follows from it on reading.
+                ...((this.areas.get(areaId)?.zoneAreaRef ?? 0) > 0
+                    ? { parentArea: this.areas.get(areaId)!.zoneAreaRef } : {}),
                 // TArea::writeJsonArea counts what it writes.
                 roomCount: rooms.length,
                 // TArea::writeJsonUserData: a binary save replaces a script's
@@ -4053,6 +4081,18 @@ export class MapStore {
         // name — there is nothing else to take away, and refusing would leave
         // the name unremovable.
         const area = this.areas.get(id);
+        // TRoomDB::removeArea: the children move up to this area's own parent
+        // before it goes; reporting them waits until it is gone
+        // (takeAreaReparent).
+        const parentId = this.getAreaParent(id);
+        const movedChildren: number[] = [];
+        for (const [childId, child] of this.areas) {
+            if (child.zoneAreaRef === id) {
+                child.zoneAreaRef = parentId ?? 0;
+                movedChildren.push(childId);
+            }
+        }
+        movedChildren.sort((a, b) => a - b);
         const removed = new Set<number>();
         for (const roomId of area?.rooms ?? []) {
             const r = this.rooms.get(roomId);
@@ -4074,8 +4114,130 @@ export class MapStore {
         // TRoomDB::removeArea drops its place in the world layout too, which
         // an area given this id later would otherwise inherit.
         this.areaGraph.forgetArea(id);
+        if (parentId != null) this.updateIsZone(parentId);
+        this.lastAreaReparent = { areaId: id, parentId, children: movedChildren, generation: this.mapGeneration };
         this.notify();
         return null;
+    }
+
+    /** The children the last deleteArea moved up, handed over once. */
+    takeAreaReparent(): { areaId: number; parentId: number | null; children: number[]; generation: number } | null {
+        const r = this.lastAreaReparent;
+        this.lastAreaReparent = null;
+        return r;
+    }
+
+    // ── Nested areas ────────────────────────────────────────────────────────
+    // Mudlet keeps the nesting in two fields every map file has carried unused
+    // (TArea::isZone and zoneAreaRef), so older readers keep it intact and see
+    // a flat list: zoneAreaRef is the parent (0 at the top level), isZone marks
+    // an area with others nested in it. Only setAreaParent changes them.
+
+    /** TRoomDB::getAreaParent: null at the top level, or for a parent that is gone. */
+    getAreaParent(areaId: number): number | null {
+        const ref = this.areas.get(areaId)?.zoneAreaRef ?? 0;
+        return ref >= 1 && this.areaNames.has(ref) ? ref : null;
+    }
+
+    /** Whether an area of this id exists, a name-only one included. */
+    hasAreaName(areaId: number): boolean { return this.areaNames.has(areaId); }
+
+    /**
+     * TRoomDB::setAreaParent. Answers what happened, as the Lua binding needs
+     * the refusals told apart; a change is announced by the caller.
+     */
+    setAreaParent(areaId: number, parentId: number | null):
+        | { result: 'changed'; oldParent: number | null }
+        | { result: 'unchanged' | 'noSuchArea' | 'noSuchParent' | 'ownParent' | 'defaultAreaAsParent' | 'defaultAreaNested' | 'parentInside' } {
+        if (!this.areaNames.has(areaId)) return { result: 'noSuchArea' };
+        if (parentId != null) {
+            if (areaId < 1) return { result: 'defaultAreaNested' };
+            if (!this.areaNames.has(parentId)) return { result: 'noSuchParent' };
+            if (parentId < 1) return { result: 'defaultAreaAsParent' };
+            if (parentId === areaId) return { result: 'ownParent' };
+            const seen = new Set<number>();
+            for (let a: number | null = parentId; a != null && !seen.has(a); a = this.getAreaParent(a)) {
+                if (a === areaId) return { result: 'parentInside' };
+                seen.add(a);
+            }
+        }
+        const oldParent = this.getAreaParent(areaId);
+        if (oldParent === parentId) return { result: 'unchanged' };
+        // A name-only area has nowhere to keep its parent until it gets a record.
+        for (const id of [areaId, parentId]) {
+            if (id != null && !this.areas.has(id)) this.areas.set(id, makeArea());
+        }
+        this.areas.get(areaId)!.zoneAreaRef = parentId ?? 0;
+        for (const id of [oldParent, parentId]) if (id != null) this.updateIsZone(id);
+        this.notify();
+        return { result: 'changed', oldParent };
+    }
+
+    /**
+     * TRoomDB::getAreaChildren: the areas directly in `areaId` (null for the
+     * top level), by id; recursive lists the whole subtree depth first, each
+     * child followed by its own subtree.
+     */
+    getAreaChildren(areaId: number | null, recursive = false): number[] {
+        const ids = [...this.areaNames.keys()].sort((a, b) => a - b);
+        const children = ids.filter(id => this.getAreaParent(id) === areaId);
+        if (!recursive) return children;
+        const childrenOf = new Map<number, number[]>();
+        for (const id of ids) {
+            const p = this.getAreaParent(id);
+            if (p != null) {
+                const list = childrenOf.get(p);
+                if (list) list.push(id); else childrenOf.set(p, [id]);
+            }
+        }
+        const subtree: number[] = [];
+        const listed = new Set<number>(areaId != null ? [areaId] : []);
+        for (const child of children) {
+            const pending = [child];
+            while (pending.length > 0) {
+                const id = pending.pop()!;
+                if (listed.has(id)) continue;
+                listed.add(id);
+                subtree.push(id);
+                const kids = childrenOf.get(id) ?? [];
+                for (let i = kids.length - 1; i >= 0; i--) pending.push(kids[i]);
+            }
+        }
+        return subtree;
+    }
+
+    private updateIsZone(areaId: number): void {
+        const area = this.areas.get(areaId);
+        if (!area) return;
+        let zone = false;
+        for (const other of this.areas.values()) if (other.zoneAreaRef === areaId) { zone = true; break; }
+        area.isZone = zone;
+    }
+
+    /** TRoomDB::dropParentsThatAreNoZone + repairAreaParents + updateAllIsZone. */
+    private repairAreaParents(): void {
+        for (const area of this.areas.values()) {
+            if (area.zoneAreaRef > 0 && !this.areas.get(area.zoneAreaRef)?.isZone) area.zoneAreaRef = 0;
+        }
+        for (const [id, area] of this.areas) {
+            if (area.zoneAreaRef > 0 && (id < 1 || !this.areaNames.has(area.zoneAreaRef))) area.zoneAreaRef = 0;
+        }
+        const byId = [...this.areas.keys()].sort((a, b) => a - b);
+        for (const id of byId) {
+            const seen = new Set<number>([id]);
+            for (let a = this.getAreaParent(id); a != null; a = this.getAreaParent(a)) {
+                if (a === id) { this.areas.get(id)!.zoneAreaRef = 0; break; }
+                if (seen.has(a)) break;
+                seen.add(a);
+            }
+        }
+        for (const area of this.areas.values()) area.isZone = false;
+        for (const area of this.areas.values()) {
+            if (area.zoneAreaRef > 0) {
+                const parent = this.areas.get(area.zoneAreaRef);
+                if (parent) parent.isZone = true;
+            }
+        }
     }
 
     getAreaTable(): Record<string, number> {

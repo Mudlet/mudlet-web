@@ -168,6 +168,12 @@ export type MudClientEvents = {
     /** A line from the game that a trigger deleted before it was shown, so
      *  no `message` carries it (TBuffer::commitLine's gagged branch). */
     'line.gagged': [];
+    /** A trigger on `outer` fed a line of its own (feedTriggers), which is
+     *  about to go into the buffer below it. The fed line is shown before the
+     *  outer one is (that waits for the outer pass to end), but desktop's log
+     *  writes a line as the next one is appended (TBuffer::commitLine), so
+     *  `outer` is logged now, above what it fed. */
+    'line.nested': [outer: AnsiAwareBuffer];
     'flushLines': [groups: { text: string; type: string }[]];
     /** A GMCP message: `value` is its body as JSON.parse read it, `text` the
      *  body itself, which the Lua `gmcp` table is filled from by
@@ -287,6 +293,9 @@ export type MudEvents = MudClientEvents & {
     'script.cmdlinesuggestions': [items: string[]];
     /** Words Tab completion must never offer, whatever list they came from. */
     'script.cmdlineblacklist': [items: string[]];
+    /** The main command bar's placeholder (setCmdLinePlaceholder); null puts
+     *  the bar's own prompt back (resetCmdLinePlaceholder). */
+    'script.cmdlineplaceholder': [text: string | null];
     /** Whether the main command bar's history is persisted at all
      *  (setSaveCommandHistory); the size cap stays a separate setting. */
     'script.savecommandhistory': [save: boolean];

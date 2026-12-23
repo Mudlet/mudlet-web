@@ -29,6 +29,9 @@ export interface CmdLineState {
     /** Raw Qt-style CSS string from setCmdLineStyleSheet. Translated to scoped
      *  CSS at render time via {@link cmdLineQssToScopedCss}. */
     styleSheet?: string;
+    /** setCmdLinePlaceholder — the dimmed hint shown while the line is empty;
+     *  "" (the default) shows none. */
+    placeholder?: string;
     /** Lua-side Enter handler. Plain field; not part of the React snapshot. */
     action: ((text: string) => void) | null;
 }
@@ -193,6 +196,15 @@ export class CommandLineManager {
         const cl = this.cmdLines.get(name);
         if (!cl) return false;
         cl.styleSheet = css && css.trim() ? css : undefined;
+        this.notify(cl.parent);
+        return true;
+    }
+
+    /** Mudlet setCmdLinePlaceholder(name, text) — "" takes the hint away. */
+    setPlaceholder(name: string, text: string): boolean {
+        const cl = this.cmdLines.get(name);
+        if (!cl) return false;
+        cl.placeholder = text || undefined;
         this.notify(cl.parent);
         return true;
     }

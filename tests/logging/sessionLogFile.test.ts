@@ -19,7 +19,7 @@ function fakeSession() {
     return {
         session: {
             events: {
-                on: (_name: string, fn: Listener) => { listeners.push(fn); return () => {}; },
+                on: (name: string, fn: Listener) => { if (name === 'message') listeners.push(fn); return () => {}; },
             },
         },
         emit: (text: string | InstanceType<typeof AnsiAwareBuffer>, type = 'mud') => listeners.forEach(l => l(text, type)),
@@ -72,6 +72,28 @@ describe('session log files', () => {
         logger.stopFileLog();
         expect(files.get(path)).toContain(`October 2026.\n${'⎯'.repeat(80)}\nLog session starting at`);
         await logger.stop();
+    });
+
+    it('logs a line above the line its trigger fed, and only once', () => {
+        const byName = new Map<string, ((...a: unknown[]) => void)[]>();
+        const session = { events: { on: (name: string, fn: (...a: unknown[]) => void) => {
+            byName.set(name, [...(byName.get(name) ?? []), fn]); return () => {};
+        } } };
+        const fire = (name: string, ...args: unknown[]) => (byName.get(name) ?? []).forEach(l => l(...args));
+        const { files, vfs } = fakeVfs();
+        const logger = new SessionLogger(session as never, 'c', 'Prof', vfs);
+        logger.start();
+        const path = logger.startFileLog({ html: false })!;
+        const outer = new AnsiAwareBuffer('OUTER');
+        // The fed line is shown first; the outer one once its own pass ends.
+        fire('line.nested', outer);
+        fire('message', new AnsiAwareBuffer('INNER'), 'mud');
+        fire('line.nested', outer);
+        fire('message', new AnsiAwareBuffer('INNER2'), 'mud');
+        fire('message', outer, 'mud');
+        fire('message', new AnsiAwareBuffer('AFTER'), 'mud');
+        logger.stopFileLog();
+        expect(files.get(path)!.split('\n').slice(1, -2)).toEqual(['OUTER', 'INNER', 'INNER2', 'AFTER']);
     });
 
     it('writes each HTML line as fully coloured spans ending in <br>', async () => {

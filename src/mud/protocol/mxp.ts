@@ -237,7 +237,8 @@ const SUPPORTED_ELEMENTS: ReadonlyMap<string, readonly string[]> = new Map([
     ['br', []],
     ['sbr', []],
     ['nobr', []],
-    ['p', []],
+    // (P is not here: it is taken out of the line, but a paragraph's lines are
+    // not joined, so <SUPPORT p> is answered -p, as Mudlet answers it)
     ['hr', []],
     // Links
     ['send', ['href', 'hint', 'prompt', 'expire']],
@@ -296,7 +297,7 @@ const BUILTIN_ENTITIES: ReadonlyMap<string, string> = new Map(Object.entries({
  *  at all and is shown as the text it is, the way Mudlet's TMxpProcessor shows
  *  a tag no handler took. */
 const CONSUMED_ELEMENTS = new Set<string>([
-    "image", "relocate", "user", "password", "filter", "reset",
+    "p", "image", "relocate", "user", "password", "filter", "reset",
     "mxp", "script", "small", "tt", "samp", "center", "h1", "h2", "h3", "h4",
     "h5", "h6", "li", "ol", "ul", "attlist", "tag",
 ]);

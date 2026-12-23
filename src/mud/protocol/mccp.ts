@@ -37,9 +37,16 @@ export interface MccpNotice {
     notice: string;
 }
 
-/** One piece of a read, in stream order: text for the telnet pipeline, or a
- *  notice to post where it falls between the texts. */
-export type MccpPiece = string | MccpNotice;
+/** Where a compressed stream starts, between the plain text before it and the
+ *  inflated text. Only handed out to an owner that asked for it (see the
+ *  constructor). */
+export interface MccpStreamStart {
+    streamStart: true;
+}
+
+/** One piece of a read, in stream order: text for the telnet pipeline, a
+ *  notice to post where it falls between the texts, or where a stream began. */
+export type MccpPiece = string | MccpNotice | MccpStreamStart;
 
 interface InflateInternal extends pako.Inflate {
     strm: { output: Uint8Array; next_in: number; next_out: number; avail_out: number };
@@ -78,12 +85,17 @@ export class MccpHandler {
     private readonly sendRaw: (data: string) => void;
     private readonly onStreamEnd: () => void;
     private _enabled = true;
+    private readonly markStreamStarts: boolean;
 
     /** `onStreamEnd` runs when a stream finishes (Z_STREAM_END), where desktop
      *  resets `hisOptionState` for both compression options. */
-    constructor(sendRaw: (data: string) => void, onStreamEnd: () => void = () => {}) {
+    /** `markStreamStarts` puts an {@link MccpStreamStart} among the pieces
+     *  where each stream begins, for an owner whose telnet parser has to start
+     *  the compressed data clean, as desktop's does. */
+    constructor(sendRaw: (data: string) => void, onStreamEnd: () => void = () => {}, markStreamStarts = false) {
         this.sendRaw = sendRaw;
         this.onStreamEnd = onStreamEnd;
+        this.markStreamStarts = markStreamStarts;
     }
 
     isActive(): boolean {
@@ -148,7 +160,8 @@ export class MccpHandler {
 
         this.startCompression(data.charCodeAt(start + 2));
 
-        return after.length > 0 ? [before, ...this.decompress(after)] : [before];
+        const head: MccpPiece[] = this.markStreamStarts ? [before, { streamStart: true }] : [before];
+        return after.length > 0 ? [...head, ...this.decompress(after)] : head;
     }
 
     /** Forget the connection: the stream and what was agreed for it. */
@@ -184,7 +197,11 @@ export class MccpHandler {
                     break;
                 case MCCP1_WILL:
                     if (this.v2Accepted) {
+                        // Turned down, so a v1 agreed to earlier (a stream that
+                        // has since ended leaves it standing) is over as well:
+                        // its start sequence is no longer the start of a stream.
                         this.sendRaw(String.fromCharCode(IAC, DONT, OPT_COMPRESS));
+                        this.v1Accepted = false;
                     } else if (!this.v1Accepted) {
                         this.sendRaw(String.fromCharCode(IAC, DO, OPT_COMPRESS));
                         this.v1Accepted = true;

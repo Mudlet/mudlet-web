@@ -51,16 +51,32 @@ describe('GMCP payload parsing', () => {
 
   // Client.GUI predates the JSON body — Mudlet's cTelnet::setGMCPVariables
   // treats "does not parse as JSON" as the signal to try the older
-  // `<version>\n<url>` form, and returns before setGMCPTable so that shape
-  // never reaches the Lua gmcp table.
-  it('routes a non-JSON Client.GUI body to onClientGui instead of dropping it', () => {
+  // `<version>\n<url>` form, and rebuilds it as the JSON it stands for before
+  // setGMCPTable, so gmcp.Client.GUI reads the same whichever form arrived.
+  it('gives a raw Client.GUI body to the envelope and onClientGui as the JSON it stands for', () => {
+    const order: string[] = [];
     const seen: unknown[] = [];
     const gui: unknown[] = [];
-    const stream = createGmcpStream({ onEnvelope: ({ path, value }) => seen.push({ path, value }), onClientGui: p => gui.push(p) });
-    stream(frame('Client.GUI 39\nhttps://example.com/gui.mpackage'));
-    expect(gui).toEqual(['39\nhttps://example.com/gui.mpackage']);
-    // Legacy shape stays off the envelope path — no gmcp table entry, no events.
+    const stream = createGmcpStream({
+      onEnvelope: ({ path, value, text }) => { order.push('envelope'); seen.push({ path, value, text }); },
+      onClientGui: p => { order.push('clientGui'); gui.push(p); },
+    });
+    stream(frame('Client.GUI  39 \r\n https://example.com/gui.mpackage '));
+    const value = { version: '39', url: 'https://example.com/gui.mpackage' };
+    expect(seen).toEqual([{ path: 'Client.GUI', value, text: JSON.stringify(value) }]);
+    expect(gui).toEqual([value]);
+    expect(order).toEqual(['envelope', 'clientGui']);
+  });
+
+  it('keeps an incomplete raw Client.GUI body out of the gmcp table', () => {
+    const seen: unknown[] = [];
+    const gui: unknown[] = [];
+    const stream = createGmcpStream({ onEnvelope: e => seen.push(e), onClientGui: p => gui.push(p) });
+    stream(frame('Client.GUI 39'));
+    stream(frame('Client.GUI 39\n   '));
     expect(seen).toEqual([]);
+    // handed on raw, for parseClientGuiPayload to refuse
+    expect(gui).toEqual(['39', '39\n   ']);
   });
 
   it('sends a JSON Client.GUI body to both the envelope and onClientGui', () => {
