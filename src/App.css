@@ -2013,6 +2013,13 @@ html, body, #root {
     padding: 2px 0;
 }
 
+/* A console whose rows are pinned to the font's own height (StickyOutputPanel
+   lineHeight: miniconsoles, MXP frames) has no leading for that padding to
+   fill: a run's background would spill 2px into the rows above and below. */
+.output-container--pinned-rows .output-msg-content span {
+    padding: 0;
+}
+
 /* Keyboard-focused OSC 8 link (Ctrl+] / Ctrl+[). Applied to every run of the
    logical link so the highlight spans the whole link, not a single colour run.
    A background tint reads as one continuous box across adjacent runs (an

@@ -192,4 +192,7 @@ export interface ScriptWindowRenderData {
     frameTabs?: { pages: MxpTabPage[]; active: string };
     /** True for a console backing an MXP `<FRAME>` — draws the frame border. */
     isMxpFrame?: boolean;
+    /** True for a miniconsole (createMiniConsole) — its rows are drawn in
+     *  consoleRowHeight, the height calcFontSize reports. */
+    isMiniConsole?: boolean;
 }
