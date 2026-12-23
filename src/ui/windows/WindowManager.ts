@@ -376,6 +376,9 @@ export class WindowManager {
      *  ResizeObserver tick a script blocking the event loop never lets come.
      *  Unset, the sub-console's grid is measured off its panel as main's is. */
     onConsoleGeometryChanged?: (id: string, withChildren?: boolean) => void;
+    /** The font family the style sheets give a console's text, or null. A
+     *  miniconsole is drawn in it over its own font (see {@link notify}). */
+    sheetFontFamily?: (id: string) => string | null;
     /** Set by MapPanel — mirrors Mudlet's signal_mmpMapLocationChanged, which
      *  drives the mapper's "download map" affordance appearing/disappearing. */
     onMmpMapLocationChanged?: (url: string) => void;
@@ -3815,12 +3818,26 @@ export class WindowManager {
         return 20 + (this.windows.size % 8) * 30;
     }
 
+    /** A style sheet changed, or moved over other windows: the layout has to
+     *  hear which font its miniconsoles are drawn in now. */
+    refreshSheetFonts(): void {
+        if (this.miniConsoles.size > 0) this.notify();
+    }
+
+    /** The family a miniconsole is drawn in: a style sheet's outranks setFont's,
+     *  as in Qt. The layout draws this family inline and sizes the rows from it,
+     *  so the two cannot part ways. Other windows keep their own. */
+    private drawnFontFamily(id: string, own: string | undefined): string | undefined {
+        if (!this.miniConsoles.has(id) || this.mxpFrameIds.has(id)) return own;
+        return this.sheetFontFamily?.(id) ?? own;
+    }
+
     private notify(): void {
         const arr = [...this.windows.values()]
             .map(({ id, title, kind, visible, x, y, width, height, zIndex, docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex, fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut, cmdLineEnabled, cmdLineStyleSheet, cmdLinePlaceholder, cmdLineValue, cmdLineValueSeq }) => ({
                 id, title, kind, visible, x, y, width, height, zIndex,
                 docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex,
-                fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut,
+                fontSize, fontFamily: this.drawnFontFamily(id, fontFamily), lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut,
                 cmdLineEnabled, cmdLineStyleSheet, cmdLinePlaceholder, cmdLineValue, cmdLineValueSeq,
                 isActiveTab: dockGroup ? this.activeTabGroups.get(dockGroup) === id : undefined,
                 frameTabs: this.frameTabs.get(id),

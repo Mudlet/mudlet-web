@@ -13,6 +13,7 @@ import { useProfileField } from '../../storage';
 import { resolveSearchEngine } from '../../storage/schema';
 import { isClearSplitClick, splitUpperPaneHeight } from './clearSplit';
 import { clickMadeSelection } from './selectionGesture';
+import { monoFontStack } from '../../utils/fontLoader';
 
 const MIN_STICKY_HEIGHT = 40;
 /** The drag handle's CSS height: it is drawn over the top of the lower pane,
@@ -274,7 +275,7 @@ export function StickyOutputPanel({
         ...(backgroundExtra ?? {}),
         ...(foreground ? { color: foreground } : {}),
         ...(fontSize ? { fontSize: `${fontSize}pt` } : {}),
-        ...(fontFamily ? { fontFamily: `${fontFamily}, monospace` } : {}),
+        ...(fontFamily ? { fontFamily: monoFontStack(fontFamily) } : {}),
         ...(lineHeight ? { lineHeight: `${lineHeight}px` } : {}),
         ...wrapCols,
         ...indentStyle,
@@ -321,7 +322,7 @@ export function StickyOutputPanel({
                     ...(backgroundExtra ?? {}),
                     ...(foreground ? { color: foreground } : {}),
                     ...(fontSize ? { fontSize: `${fontSize}pt` } : {}),
-                    ...(fontFamily ? { fontFamily: `${fontFamily}, monospace` } : {}),
+                    ...(fontFamily ? { fontFamily: monoFontStack(fontFamily) } : {}),
                     ...(lineHeight ? { lineHeight: `${lineHeight}px` } : {}),
                     ...wrapCols,
                     ...indentStyle,

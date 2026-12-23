@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { StickyOutputPanel } from '../../src/ui/output/StickyOutputPanel';
+import { monoFontStack } from '../../src/utils/fontLoader';
 
 // A pinned row height (a miniconsole's calcFontSize row, an MXP frame's cell)
 // has to reach both panes of the console: the split view's lower pane is a
@@ -39,8 +40,8 @@ afterEach(() => {
     host.remove();
 });
 
-function renderPanel(lineHeight?: number) {
-    act(() => { root.render(createElement(StickyOutputPanel, { ...baseProps, lineHeight })); });
+function renderPanel(lineHeight?: number, fontFamily?: string) {
+    act(() => { root.render(createElement(StickyOutputPanel, { ...baseProps, lineHeight, fontFamily })); });
     return {
         container: host.querySelector<HTMLElement>('.output-container')!,
         wrapper: host.querySelector<HTMLElement>('.output-wrapper')!,
@@ -59,6 +60,19 @@ describe('a pinned row height', () => {
         expect(renderPanel(19).container.classList.contains('output-container--pinned-rows')).toBe(true);
         const css = readFileSync(resolve(__dirname, '../../src/App.css'), 'utf8');
         expect(css).toMatch(/\.output-container--pinned-rows \.output-msg-content span \{\s*padding: 0;\s*\}/);
+    });
+
+    // The row is measured in monoFontStack; drawn in another list, a font that
+    // isn't installed falls back to one the row wasn't measured for.
+    it('draws in the font list the row is measured in, with the name quoted', () => {
+        const { wrapper, sticky } = renderPanel(19, '3270 Font');
+        // The DOM may respell the quotes, which mean the same either way.
+        const names = (list: string) => list.replace(/["']/g, '');
+        for (const el of [wrapper, sticky]) expect(names(el.style.fontFamily)).toBe(names(monoFontStack('3270 Font')));
+        expect(monoFontStack('3270 Font')).toMatch(/^"3270 Font", 'Bitstream Vera Sans Mono', .*, monospace$/);
+        // The default stack must stay App.css's --font-mono.
+        const css = readFileSync(resolve(__dirname, '../../src/App.css'), 'utf8');
+        expect(css.match(/--font-mono:\s*([^;]+);/)?.[1]).toBe(monoFontStack(''));
     });
 
     it('leaves an unpinned console on the stylesheet\'s line-height and padding', () => {

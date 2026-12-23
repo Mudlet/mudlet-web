@@ -1,8 +1,4 @@
-import { getFontGeneration } from './fontLoader';
-
-// Default monospace stack used by the output panels — mirrors --font-mono in
-// App.css. Used as the fallback family when the profile has no outputFont set.
-const DEFAULT_MONO_STACK = `'Bitstream Vera Sans Mono', 'Cascadia Code', 'Fira Code', 'Consolas', 'Courier New', monospace`;
+import { getFontGeneration, monoFontStack } from './fontLoader';
 
 // Geyser calls calcFontSize on the per-constraint path (character-unit
 // constraints), so a single re-layout of a large widget tree can reach it
@@ -74,10 +70,7 @@ export function measureMonospaceCell(family: string, size: number, sample: CellS
     }
     const ctx = measureCtx;
     if (!ctx) return fallback;
-    const stack = family && family.trim()
-        ? `"${family.trim().replace(/[\\"]/g, '\\$&')}", ${DEFAULT_MONO_STACK}`
-        : DEFAULT_MONO_STACK;
-    ctx.font = `${px}px ${stack}`;
+    ctx.font = `${px}px ${monoFontStack(family ?? '')}`;
     const m = ctx.measureText(sample === 'W' ? 'W' : 'M');
     const ascent = m.fontBoundingBoxAscent;
     const descent = m.fontBoundingBoxDescent;

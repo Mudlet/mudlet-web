@@ -1336,6 +1336,7 @@ export class ScriptingAPI {
     ) {
         this.windows = new ScriptingWindowsAPI(session);
         session.windows.onConsoleGeometryChanged = (id, withChildren) => this.syncConsoleSize(id, withChildren);
+        session.windows.sheetFontFamily = id => this.qssTextFont(id)?.family ?? null;
         // Hand out a bound *call*, not the method itself. `this.host.rewriteCss`
         // would detach ScriptingEngine.rewriteCss from its instance, and it
         // dereferences this.vfs — so the label stylesheet path died with
@@ -5839,11 +5840,12 @@ export class ScriptingAPI {
         const fontSize = sheet?.size ?? (isMain ? null : this.session.windows.getFontSize(windowName!)) ?? profileSize;
         const wm = this.session.windows;
         const id = isMain ? 'main' : windowName!;
-        // A miniconsole draws its rows in exactly consoleRowHeight of its own
-        // font, or the profile's (windowRowHeight), so its rows are counted in
-        // that — not in a stylesheet's font, which its inline size outranks.
+        // A miniconsole draws its rows in exactly consoleRowHeight of its font
+        // (windowRowHeight), so its rows are counted in that: the family is a
+        // stylesheet's first, but the size is its own, which it is drawn at
+        // whatever a stylesheet says.
         const cellH = !isMain && wm.isMiniConsole(id) && !wm.isMxpFrame(id)
-            ? consoleRowHeight(wm.getFont(id) ?? profileFamily, wm.getFontSize(id) ?? profileSize)
+            ? consoleRowHeight(family, wm.getFontSize(id) ?? profileSize)
             : measureMonospaceCell(family, fontSize)[1];
         if (cellH <= 0) return 0;
 
@@ -6842,7 +6844,10 @@ export class ScriptingAPI {
     setWindow(windowName: string, name: string, x = 0, y = 0, show = true): boolean | string {
         const moved = this.setWindowUnpolished(windowName, name, x, y, show);
         // A widget changing parents is polished again, with all it holds.
-        if (moved === true) this.polishStyleSheets(name);
+        if (moved === true) {
+            this.polishStyleSheets(name);
+            this.session.windows.refreshSheetFonts();
+        }
         return moved;
     }
 
@@ -7385,6 +7390,8 @@ export class ScriptingAPI {
         const key = tag && tag.length > 0 ? tag : 'default';
         const el = this.styleTag('app', key, 'mudletAppStylesheet', key);
         el.textContent = rewriteQtSelectors(css ?? '');
+        this.appCss.set(key, css ?? '');
+        this.session.windows.refreshSheetFonts();
         // Mudlet's event carries (tag, profileName) — which sheet changed and
         // whose — not the CSS itself. A handler that wants the text has it
         // already; what it cannot otherwise know is which of several tagged
@@ -7409,6 +7416,7 @@ export class ScriptingAPI {
         const title = extractQtProperty(css ?? '', 'windowTitle');
         if (title !== undefined) this.session.windows.setTitle(name, title);
         this.polishStyleSheets(name);
+        this.session.windows.refreshSheetFonts();
         return true;
     }
 
@@ -7441,6 +7449,8 @@ export class ScriptingAPI {
     }
 
     private readonly userWindowCss = new Map<string, string>();
+    /** What setAppStyleSheet was last given, by tag. */
+    private readonly appCss = new Map<string, string>();
     /** What setProfileStyleSheet was last given. */
     private profileCss = '';
 
@@ -7554,6 +7564,7 @@ export class ScriptingAPI {
             }
         }
         this.polishStyleSheets();
+        this.session.windows.refreshSheetFonts();
         return true;
     }
 
@@ -8329,11 +8340,22 @@ export class ScriptingAPI {
         return node ? cascadedValues(node) : new Map();
     }
 
-    /** The font the sheets give a console's text (its TTextEdit). */
+    /** The font the sheets give a console's text (its TTextEdit). A
+     *  miniconsole's family may also come from an application sheet, which lies
+     *  under the others: it is drawn in the family answered here (see
+     *  WindowManager.sheetFontFamily), where other consoles leave application
+     *  sheets to the browser. Its size may not, as it is drawn at its own. */
     private qssTextFont(win: string): { size: number | null; family: string | null } | null {
-        if (!this.qssActive()) return null;
-        const v = this.qssValues(this.qssTree.textNode(win || 'main'));
-        const size = qssPointSize(v.get('font-size')), family = qssFamily(v.get('font-family'));
+        const wm = this.session.windows;
+        const app = wm.isMiniConsole(win) && !wm.isMxpFrame(win)
+            ? [...this.appCss.values()].filter(css => css.includes('font-family')) : [];
+        const active = this.qssActive();
+        if (!active && app.length === 0) return null;
+        const node = this.qssTree.textNode(win || 'main');
+        if (!node) return null;
+        const v = active ? cascadedValues(node) : new Map<string, string>();
+        const size = qssPointSize(v.get('font-size'));
+        const family = qssFamily((app.length > 0 ? cascadedValues(node, app) : v).get('font-family'));
         return size === null && family === null ? null : { size, family };
     }
 
@@ -9269,7 +9291,11 @@ export class ScriptingAPI {
             } else {
                 if (!this.session.windows.has(arg)) return null;
                 size = this.session.windows.getFontSize(arg) ?? mainSize();
-                family = this.session.windows.getFont(arg) ?? mainFamily();
+                // A miniconsole is drawn in a stylesheet's family over its own,
+                // and its rows are as high as the height answered here.
+                const sheet = this.session.windows.isMiniConsole(arg) && !this.session.windows.isMxpFrame(arg)
+                    ? this.qssTextFont(arg)?.family : null;
+                family = sheet ?? this.session.windows.getFont(arg) ?? mainFamily();
             }
         } else {
             size = Number(arg);
@@ -9423,6 +9449,7 @@ export class ScriptingAPI {
     destroy(): void {
         this.destroyed = true;
         this.session.windows.onConsoleGeometryChanged = undefined;
+        this.session.windows.sheetFontFamily = undefined;
         this.session.windows.mainCommandLine.dispose();
         this.session.windows.mainCommandLine.configure(null);
         this.scrollBoxes.onHiddenOrDestroyed = null;

@@ -12,8 +12,10 @@ import { consoleRowHeight } from '../../utils/fontMetrics';
  * - A miniconsole draws its rows in the height `calcFontSize(window)` reports
  *   ({@link consoleRowHeight}), as desktop does: scripts size these consoles in
  *   rows of that height, so a roomier line-height overflowed the box they were
- *   given and scrolled the first rows out of view. The font is the window's own
- *   or, failing that, the profile's — the one calcFontSize(window) measures.
+ *   given and scrolled the first rows out of view. The font is the one the
+ *   window is drawn in — a style sheet's or its own, which WindowManager has
+ *   already settled in `fontFamily` — or, failing that, the profile's: the one
+ *   calcFontSize(window) measures.
  * - Everything else (the main console, user windows) keeps the stylesheet's.
  */
 export function windowRowHeight(

@@ -240,6 +240,22 @@ let localFontsPrimePromise: Promise<void> | null = null;
  *  UI_spec checks that what comes back is a real name. */
 export const DEFAULT_OUTPUT_FONT_FAMILY = 'Bitstream Vera Sans Mono';
 
+// The stack consoles fall back to — mirrors --font-mono in App.css.
+const DEFAULT_MONO_STACK = `'Bitstream Vera Sans Mono', 'Cascadia Code', 'Fira Code', 'Consolas', 'Courier New', monospace`;
+
+/**
+ * The CSS `font-family` list for text in `family`; empty is the default stack.
+ *
+ * Text is drawn and measured (measureMonospaceCell) in this one list, so that
+ * when `family` isn't installed both fall back to the same font. The name is
+ * quoted because one that isn't a valid identifier ("3270 Font") otherwise
+ * makes the browser drop the whole declaration.
+ */
+export function monoFontStack(family: string): string {
+    const name = family.trim();
+    return name ? `${quoteFamily(name)}, ${DEFAULT_MONO_STACK}` : DEFAULT_MONO_STACK;
+}
+
 export function getUniversalDefaultFonts(): readonly string[] {
     return UNIVERSAL_FONT_DEFAULTS;
 }
@@ -413,5 +429,5 @@ export async function applyOutputFont(
         return;
     }
     await registerFontSource(font, vfs);
-    document.documentElement.style.setProperty(OUTPUT_FONT_VAR, quoteFamily(font.family));
+    document.documentElement.style.setProperty(OUTPUT_FONT_VAR, monoFontStack(font.family));
 }

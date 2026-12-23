@@ -15,6 +15,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createTestRuntime, type TestRuntime } from '../createTestRuntime';
 import type { ScriptWindowRenderData } from '../../src/ui/windows/types';
 import { windowRowHeight } from '../../src/ui/windows/windowRowHeight';
+import * as fontMetrics from '../../src/utils/fontMetrics';
 
 describe('miniconsole row height', () => {
     let env: TestRuntime;
@@ -64,6 +65,62 @@ describe('miniconsole row height', () => {
             .mockReturnValue({ family: null, size: 20 });
         expect(run('return getRowCount("rowqss")')).toBe(10);
         expect(drawnRow('rowqss')).toBe(calcHeight('rowqss'));
+    });
+
+    // Heights don't depend on the family without a canvas, so these look at
+    // which family is drawn and which one is measured.
+    describe('in a font a style sheet gives it', () => {
+        /** The families a call measured. */
+        const measured = (code: string) => {
+            const spy = vi.spyOn(fontMetrics, 'consoleRowHeight');
+            run(code);
+            const families = spy.mock.calls.map(([family]) => family);
+            spy.mockRestore();
+            return families;
+        };
+        const expectFont = (id: string, family: string) => {
+            expect(win(id).fontFamily).toBe(family);
+            expect(run(`return getFont("${id}")`)).toBe(family);
+            expect(measured(`calcFontSize("${id}")`)).toEqual([family]);
+            expect(measured(`getRowCount("${id}")`)).toEqual([family]);
+        };
+        // Installing a real <style> tag needs a DOM; only the sheet's text matters here.
+        beforeEach(() => {
+            vi.spyOn(env.api as unknown as { styleTag: () => unknown }, 'styleTag').mockReturnValue({});
+        });
+
+        it.each(['setProfileStyleSheet', 'setAppStyleSheet'])('%s: draws and measures that font', set => {
+            run('createMiniConsole("sheetmc", 0, 0, 200, 190)');
+            run(`${set}([[TTextEdit { font-family: "Sheet Mono"; }]])`);
+            expectFont('sheetmc', 'Sheet Mono');
+
+            // As in Qt, the sheet's stays over one a script sets until it goes.
+            env.session.windows.setFont('sheetmc', 'Own Mono');
+            expectFont('sheetmc', 'Sheet Mono');
+            run(`${set}("")`);
+            expectFont('sheetmc', 'Own Mono');
+        });
+
+        it('leaves a user window, which is not drawn in it, reporting its own', () => {
+            run('openUserWindow("sheetother", false)');
+            env.session.windows.setFont('sheetother', 'Own Mono');
+            run('setAppStyleSheet([[TTextEdit { font-family: "Sheet Mono"; }]])');
+            expect(win('sheetother').fontFamily).toBe('Own Mono');
+            expect(run('return getFont("sheetother")')).toBe('Own Mono');
+            run('setAppStyleSheet("")');
+        });
+
+        it('follows the miniconsole into and out of a styled user window', () => {
+            run('openUserWindow("sheetuw", false)');
+            run('createMiniConsole("sheetmv", 0, 0, 200, 190)');
+            env.session.windows.setFont('sheetmv', 'Own Mono');
+            run('setUserWindowStyleSheet("sheetuw", [[TTextEdit { font-family: "Sheet Mono"; }]])');
+            expectFont('sheetmv', 'Own Mono');
+            run('setWindow("sheetuw", "sheetmv", 0, 0, true)');
+            expectFont('sheetmv', 'Sheet Mono');
+            run('setWindow("main", "sheetmv", 0, 0, true)');
+            expectFont('sheetmv', 'Own Mono');
+        });
     });
 
     it('marking a window a miniconsole tells the layout at once', () => {
