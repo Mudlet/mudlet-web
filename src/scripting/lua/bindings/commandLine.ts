@@ -11,6 +11,24 @@ import { cmdLinePlainText } from '../../../ui/cmdline/plainText';
  * which cmdLineKind below resolves from the name Lua passed.
  */
 export function installCommandLineBindings({ lua, api, emitEvent }: BindingContext): void {
+    // ── The main command line placed by a script ──────────────────────────
+    // Bridge.lua's setMainCommandLineGeometry / getMainCommandLineGeometry /
+    // resetMainCommandLineGeometry check and shape the arguments; these hand
+    // them to ScriptingAPI. Set answers true or the refusal's message.
+    lua.global.set('__setMainCommandLineGeometry', (
+        window: unknown, x: unknown, y: unknown, w: unknown, h: unknown, maxHeight?: unknown,
+    ) => api.setMainCommandLineGeometry(
+        String(window), Number(x), Number(y), Number(w), Number(h),
+        typeof maxHeight === 'number' ? maxHeight : null,
+    ));
+    lua.global.set('__getMainCommandLineGeometry', () => {
+        const g = api.getMainCommandLineGeometry();
+        if (!g) return null;
+        const [x, y, width, height, window, maxHeight] = g;
+        return maxHeight === null ? { x, y, width, height, window } : { x, y, width, height, window, maxHeight };
+    });
+    lua.global.set('__resetMainCommandLineGeometry', () => api.resetMainCommandLineGeometry());
+
     // ── Command bar ───────────────────────────────────────────────────────
     // Mudlet's cmdline APIs accept an optional first window-name arg for
     // sub-command-lines (overlay createCommandLine widgets or userwindow
@@ -170,6 +188,17 @@ export function installCommandLineBindings({ lua, api, emitEvent }: BindingConte
     lua.global.set('__hasCmdLine', (name?: unknown) =>
         typeof name === 'string' && name !== ''
         && (api.cmdLines.has(name) || api.windows.hasCommandLine(name)));
+
+    // Mudlet set/get/resetCmdLinePlaceholder — Bridge.lua resolves the name
+    // ("main" for none) and refuses one that is no command line first.
+    lua.global.set('__setCmdLinePlaceholder', (name: unknown, text: unknown) => {
+        api.setCmdLinePlaceholder(String(name ?? 'main'), String(text ?? ''));
+    });
+    lua.global.set('__getCmdLinePlaceholder', (name: unknown) =>
+        api.getCmdLinePlaceholder(String(name ?? 'main')));
+    lua.global.set('__resetCmdLinePlaceholder', (name: unknown) => {
+        api.resetCmdLinePlaceholder(String(name ?? 'main'));
+    });
 
     // Mudlet get/setSaveCommandHistory([cmdLineName][, save]) — the per-command
     // -line half of history saving. Bridge.lua owns the argument shapes and the

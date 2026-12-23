@@ -304,6 +304,7 @@ export function installUserWindowBindings({
         // answers with it before any script has styled anything, and a package
         // reading it back to extend it has something to extend.
         if (made) {
+            api.forgetCmdLinePlaceholder(name);
             api.noteCmdLineStyleSheet(name, api.bornCmdLineStyleSheet());
             // Its own history file, recorded straight away. Mudlet lets QSettings
             // flush profile.ini on the next pass of the event loop, so the
@@ -344,6 +345,7 @@ export function installUserWindowBindings({
         }
         if (ok) {
             api.forgetCmdLineCompletion(name);
+            api.forgetCmdLinePlaceholder(name);
             api.cmdLineMenu.drop(name);
             emitEvent('sysCommandLineDeleted', [name]);
         }

@@ -1293,6 +1293,28 @@ export function installMapBindings({
     // (or null on success) is shaped into (nil, errMsg) by Bridge.lua.
     lua.global.set('__deleteArea', (a: unknown) =>
         api.map.deleteArea(idOrName(a)));
+
+    // ── Nested areas (Bridge.lua checks the arguments and raises the events) ──
+    // setAreaParent answers a result code; Bridge.lua words the refusals as
+    // TLuaInterpreter::setAreaParent does and raises sysAreaParentChanged.
+    lua.global.set('__setAreaParent', (areaId: unknown, parentId: unknown) => {
+        const r = api.map.setAreaParent(int(areaId), parentId == null ? null : int(parentId));
+        return r.result === 'changed' ? { result: r.result, oldParent: r.oldParent ?? undefined } : { result: r.result };
+    });
+    lua.global.set('__getAreaParent', (areaId: unknown) => {
+        const id = int(areaId);
+        if (!api.map.hasAreaName(id)) return false;
+        return api.map.getAreaParent(id) ?? undefined;
+    });
+    lua.global.set('__areaExists', (areaId: unknown) => api.map.hasAreaName(int(areaId)));
+    lua.global.set('__getAreaChildren', (areaId: unknown, recursive: unknown) =>
+        api.map.getAreaChildren(areaId == null ? null : int(areaId), recursive === true));
+    lua.global.set('__takeAreaReparent', () => {
+        const r = api.map.takeAreaReparent();
+        if (!r) return undefined;
+        return { areaId: r.areaId, parentId: r.parentId ?? undefined, children: r.children, generation: r.generation };
+    });
+    lua.global.set('__mapGeneration', () => api.map.mapGeneration);
     lua.global.set('getAreaTable',   ()                        => api.map.getAreaTable());
     // Mudlet getAreaTableSwap() → { [areaID] = name }. JS hands back an
     // object whose numeric ids cross the bridge as stringified keys;

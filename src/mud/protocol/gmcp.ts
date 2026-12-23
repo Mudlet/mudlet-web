@@ -10,7 +10,7 @@ export interface GmcpEnvelope {
 }
 
 /** GMCP module carrying a server package-install request. Both of its wire
- *  formats route to `onClientGui` rather than riding the normal envelope. */
+ *  formats ride the normal envelope and are then handed to `onClientGui`. */
 const CLIENT_GUI_MODULE = "client.gui";
 
 export type TelnetOptionHandler = (data: string) => string;
@@ -212,20 +212,40 @@ const parseGmcpPayload = (
     const rawPayload = payload;
     payload = payload.replace(/[\n\r]/g, "").replace(/\x1B/g, "\\u001B");
 
+    // Client.GUI has a second, pre-JSON wire format — `<version>\n<url>` —
+    // so for this module a body that is not a JSON object isn't necessarily
+    // malformed. Mudlet (cTelnet::setGMCPVariables) treats "not a JSON object"
+    // as the signal to try that form, and only this module gets the fallback.
+    // A complete one (a version line and a URL line, each non-empty once
+    // trimmed) then goes on as if the game had sent `{"version": ..., "url":
+    // ...}`: desktop rebuilds the message as that JSON before setGMCPTable, so
+    // gmcp.Client.GUI reads the same whichever form arrived. Anything else is
+    // dropped whole — no table, no event, no install — as desktop returns
+    // before any of them; it is still handed to onRawClientGui, raw, for the
+    // install to refuse.
+    if (type.toLowerCase() === CLIENT_GUI_MODULE) {
+        let parsed: unknown;
+        try { parsed = JSON.parse(payload); } catch { parsed = undefined; }
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+            onMessage(type, parsed, payload);
+            return;
+        }
+        const lines = rawPayload.split("\n");
+        const version = lines[0]?.trim() ?? "";
+        const url = lines[1]?.trim() ?? "";
+        if (lines.length >= 2 && version && url) {
+            const value = { version, url };
+            onMessage(type, value, JSON.stringify(value));
+        } else {
+            onRawClientGui?.(rawPayload);
+        }
+        return;
+    }
+
     let gmcp: unknown;
     try {
         gmcp = JSON.parse(payload);
     } catch (error) {
-        // Client.GUI has a second, pre-JSON wire format — `<version>\n<url>`
-        // — so a body that doesn't parse isn't necessarily malformed. Mudlet
-        // (cTelnet::setGMCPVariables) treats "not a JSON object" as the signal
-        // to try that form, and only this module gets the fallback. It goes out
-        // on its own channel, never as an envelope: Mudlet returns before
-        // setGMCPTable for this shape, keeping it out of the Lua `gmcp` table.
-        if (type.toLowerCase() === CLIENT_GUI_MODULE && onRawClientGui) {
-            onRawClientGui(rawPayload);
-            return;
-        }
         // A non-conformant server can send a GMCP body that isn't valid JSON.
         // Nothing we can do but drop it — log the module name, the decoded body
         // and the wire bytes (not just the error) so the offending message is
@@ -279,16 +299,15 @@ export interface GmcpStreamOptions {
      *  which Mudlet treats as an ordinary package rather than decoding and
      *  printing its base64 `text` (mudlet-web#362). */
     onEnvelope: (payload: GmcpEnvelope) => void;
-    /** Called for every `Client.GUI` request, in whichever wire format it
-     *  arrived: the parsed `{url, version}` object, or the legacy raw
-     *  `<version>\n<url>` string. Split out from `onEnvelope` so the install has
-     *  one entry point for both formats, and so the legacy one — which Mudlet
-     *  keeps out of the Lua `gmcp` table — has somewhere to go that isn't the
-     *  table-populating path. The JSON form still emits its envelope as well,
-     *  and does so first, so scripts observe it before the install runs. */
+    /** Called for every `Client.GUI` request, after its envelope, so scripts
+     *  observe it before the install runs. A complete legacy raw
+     *  `<version>\n<url>` body arrives as the `{version, url}` object desktop
+     *  rebuilds it into (and its envelope carries the same object); an
+     *  incomplete one arrives as the raw string, with no envelope, for the
+     *  install to refuse. */
     onClientGui?: (payload: unknown) => void;
     /** A message whose body is not JSON that JSON.parse reads (Client.GUI's
-     *  line-based form aside, which goes to `onClientGui`): the module and the
+     *  line-based form aside, see `onClientGui`): the module and the
      *  body, for a decoder of a script's own to try. */
     onUndecoded?: (payload: { path: string; text: string }) => void;
 }
