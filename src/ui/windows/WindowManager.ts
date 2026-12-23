@@ -2920,6 +2920,19 @@ export class WindowManager {
         return true;
     }
 
+    /** Mudlet setCmdLinePlaceholder(name, text) on a window's own command line:
+     *  the hint its input shows while empty ("" for none). False when the
+     *  window has no command line of its own. */
+    setCmdLinePlaceholder(id: string, text: string): boolean {
+        const win = this.windows.get(id);
+        if (!win || !this.cmdLineState.has(id)) return false;
+        const next = text || undefined;
+        if (win.cmdLinePlaceholder === next) return true;
+        win.cmdLinePlaceholder = next;
+        this.notify();
+        return true;
+    }
+
     /**
      * Mudlet setCommandForegroundColor / setCommandBackgroundColor for a named
      * window. Mudlet styles a per-window command line through QSS, so the colour
@@ -3026,6 +3039,9 @@ export class WindowManager {
         this.cmdLineState.delete(id);
         this.cmdLineValueProbes.delete(id);
         win.cmdLineEnabled = false;
+        // A new line made by enableCommandLine starts with no hint, as the
+        // placeholder store in ScriptingAPI forgets it too.
+        win.cmdLinePlaceholder = undefined;
         win.cmdLineValue = '';
         win.cmdLineValueSeq = (win.cmdLineValueSeq ?? 0) + 1;
         this.notify();
@@ -3797,11 +3813,11 @@ export class WindowManager {
 
     private notify(): void {
         const arr = [...this.windows.values()]
-            .map(({ id, title, kind, visible, x, y, width, height, zIndex, docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex, fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut, cmdLineEnabled, cmdLineStyleSheet, cmdLineValue, cmdLineValueSeq }) => ({
+            .map(({ id, title, kind, visible, x, y, width, height, zIndex, docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex, fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut, cmdLineEnabled, cmdLineStyleSheet, cmdLinePlaceholder, cmdLineValue, cmdLineValueSeq }) => ({
                 id, title, kind, visible, x, y, width, height, zIndex,
                 docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex,
                 fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut,
-                cmdLineEnabled, cmdLineStyleSheet, cmdLineValue, cmdLineValueSeq,
+                cmdLineEnabled, cmdLineStyleSheet, cmdLinePlaceholder, cmdLineValue, cmdLineValueSeq,
                 isActiveTab: dockGroup ? this.activeTabGroups.get(dockGroup) === id : undefined,
                 frameTabs: this.frameTabs.get(id),
                 isMxpFrame: this.mxpFrameIds.has(id) || undefined,

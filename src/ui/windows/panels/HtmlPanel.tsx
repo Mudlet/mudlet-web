@@ -20,11 +20,12 @@ interface HtmlPanelProps {
     backgroundImage?: { url: string; mode: number };
     cmdLineEnabled?: boolean;
     cmdLineStyleSheet?: string;
+    cmdLinePlaceholder?: string;
     cmdLineValue?: string;
     cmdLineValueSeq?: number;
 }
 
-export function HtmlPanel({ id, manager, labels, cmdLines, scrollBoxes, backgroundColor, backgroundImage, cmdLineEnabled, cmdLineStyleSheet, cmdLineValue, cmdLineValueSeq }: HtmlPanelProps) {
+export function HtmlPanel({ id, manager, labels, cmdLines, scrollBoxes, backgroundColor, backgroundImage, cmdLineEnabled, cmdLineStyleSheet, cmdLinePlaceholder, cmdLineValue, cmdLineValueSeq }: HtmlPanelProps) {
     const viewportRef = useRef<HTMLDivElement>(null);
     const ref = useRef<HTMLDivElement>(null);
 
@@ -58,6 +59,7 @@ export function HtmlPanel({ id, manager, labels, cmdLines, scrollBoxes, backgrou
                         id={id}
                         manager={manager}
                         styleSheet={cmdLineStyleSheet}
+                        placeholder={cmdLinePlaceholder}
                         seedValue={cmdLineValue}
                         seedSeq={cmdLineValueSeq}
                     />

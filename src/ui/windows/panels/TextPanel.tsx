@@ -36,11 +36,12 @@ interface TextPanelProps {
     backgroundImage?: { url: string; mode: number };
     cmdLineEnabled?: boolean;
     cmdLineStyleSheet?: string;
+    cmdLinePlaceholder?: string;
     cmdLineValue?: string;
     cmdLineValueSeq?: number;
 }
 
-export function TextPanel({ id, title, manager, labels, cmdLines, scrollBoxes, mouseEvents, fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, cmdLineEnabled, cmdLineStyleSheet, cmdLineValue, cmdLineValueSeq }: TextPanelProps) {
+export function TextPanel({ id, title, manager, labels, cmdLines, scrollBoxes, mouseEvents, fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, cmdLineEnabled, cmdLineStyleSheet, cmdLinePlaceholder, cmdLineValue, cmdLineValueSeq }: TextPanelProps) {
     const viewportRef = useRef<HTMLDivElement>(null);
     const { outputRef, sentinelRef, stickyAreaRef, isSplitView, scrollToBottom, controls } =
         useStickyOutput(null, {
@@ -117,6 +118,7 @@ export function TextPanel({ id, title, manager, labels, cmdLines, scrollBoxes, m
                         id={id}
                         manager={manager}
                         styleSheet={cmdLineStyleSheet}
+                        placeholder={cmdLinePlaceholder}
                         seedValue={cmdLineValue}
                         seedSeq={cmdLineValueSeq}
                     />
