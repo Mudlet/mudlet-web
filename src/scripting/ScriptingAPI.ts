@@ -36,7 +36,7 @@ import { SERVER_WRAP_WIDTH_MAX, SERVER_WRAP_WIDTH_MIN } from '../mud/text/server
 import { decodeTelnetByteTags } from '../mud/connection/telnetByteTags';
 import { openOsc8Menu } from '../ui/output/osc8Menu';
 import { namedColorToState, dechoToAnsiFast, cechoToAnsiFast, hechoToAnsiFast } from '../mud/text/colorParsers';
-import { colorCodes, applyAnsiPalette, DEFAULT_ANSI_PALETTE, setServerRedefineColorsAllowed } from '../mud/text/colors';
+import { colorCodes, applyAnsiPalette, DEFAULT_ANSI_PALETTE, setServerRedefineColorsAllowed, getAnsi16Palette, restoreAnsi16Palette } from '../mud/text/colors';
 import { effectiveAmbiguousWidthWide, setAmbiguousWidthWide } from '../mud/text/wcwidth';
 import { BAD_LINE_ERROR, Console, MIN_CONSOLE_BUFFER_SIZE, MAX_CONSOLE_BUFFER_SIZE, MAIN_CONSOLE_BUFFER_SIZE, WINDOW_WRAP_DEFAULT } from '../mud/text/Console';
 import { flashTitle } from '../utils/documentTitle';
@@ -84,18 +84,8 @@ import { QssWidgetTree } from './qssWidgetTree';
 // uncoloured text until the profile set its background to black by hand.
 const DEFAULT_FG_RGB: [number, number, number] = [0xc0, 0xc0, 0xc0];
 
-/** The palette OSCs (`ESC]P<i><rrggbb>`, `ESC]R`) in a fed line that is being
- *  held unterminated, obeyed now and taken out of it. TBuffer decodes the
- *  sequences of a feed as it arrives and only holds back the line's commit, so
- *  `feedTriggers("\27]P1…\27\\")` redefines the colour before it returns —
- *  where waiting for the line's '\n' would leave the palette one feed behind. */
-function obeyHeldPaletteOscs(text: string): string {
-    if (!text.includes('\x1b]')) return text;
-    return text.replace(/\x1b\]([PR][^\x07\x1b]*)(?:\x1b\\|\x07)/g, (_all, payload: string) => {
-        applyOscPalette(payload);
-        return '';
-    });
-}
+/** A palette OSC (`ESC]P<i><rrggbb>`, `ESC]R`), as it stands in raw text. */
+const PALETTE_OSC_RE = /\x1b\]([PR][^\x07\x1b]*)(?:\x1b\\|\x07)/g;
 
 /** Mudlet's error for a feedTriggers() chain that hit the nesting cap. Raised,
  *  not returned, by the Lua wrapper in Bridge.lua, which matches on its start. */
@@ -1035,6 +1025,9 @@ class ScriptingWindowsAPI {
     }
     deleteCommandLine(id: string): boolean {
         return this.session.windows.deleteCommandLine(id);
+    }
+    setCmdLinePlaceholder(id: string, text: string): boolean {
+        return this.session.windows.setCmdLinePlaceholder(id, text);
     }
 }
 
@@ -5280,13 +5273,50 @@ export class ScriptingAPI {
     /** Raw tail of the last {@link feedTriggers} call that had no trailing
      *  newline, held until later data completes it — see feedTriggersText. */
     private heldFeedText = '';
+    /** How many of the palette OSCs in {@link heldFeedText} were obeyed already. */
+    private heldPaletteOscsObeyed = 0;
+    /** The sixteen ANSI colours as they were before the first of those was
+     *  obeyed; null while none has been. */
+    private heldPalettePrior: string[] | null = null;
+
+    /**
+     * Obey the palette OSCs (`ESC]P<i><rrggbb>`, `ESC]R`) in the held fed text
+     * that have not been yet. TBuffer decodes the sequences of a feed as it
+     * arrives and only holds back the line's commit, so
+     * `feedTriggers("\27]P1…\27\\")` redefines the colour before it returns —
+     * where waiting for the line's '\n' would leave the palette one feed behind.
+     *
+     * They stay in the text, though, because they also take effect AT THEIR
+     * PLACE: what was fed before one on the line was decoded under the old
+     * palette. The palette in force before the first one is kept, and put back
+     * as the held text is handed over to be parsed (takeHeldFeedText), so the
+     * parse meets each redefinition where it stands and ends where it is now.
+     */
+    private obeyHeldPaletteOscs(): void {
+        const text = this.heldFeedText;
+        if (!text.includes('\x1b]')) return;
+        let seen = 0;
+        for (const m of text.matchAll(PALETTE_OSC_RE)) {
+            if (seen++ < this.heldPaletteOscsObeyed) continue;
+            this.heldPalettePrior ??= getAnsi16Palette();
+            applyOscPalette(m[1]);
+        }
+        this.heldPaletteOscsObeyed = seen;
+    }
 
     /** Hand over the held unterminated fed text, for the next batch to lead
      *  with. The server's next lines complete it as well as a later feed does:
-     *  Mudlet runs both through the one TBuffer. */
+     *  Mudlet runs both through the one TBuffer. The palette goes back to what
+     *  it was before the held text's own redefinitions, which the parse of it
+     *  then obeys again in order. */
     takeHeldFeedText(): string {
         const held = this.heldFeedText;
         this.heldFeedText = '';
+        this.heldPaletteOscsObeyed = 0;
+        if (this.heldPalettePrior) {
+            restoreAnsi16Palette(this.heldPalettePrior);
+            this.heldPalettePrior = null;
+        }
         return held;
     }
 
@@ -5396,15 +5426,22 @@ export class ScriptingAPI {
         // sequence has read so far is dropped here, rather than held for the next
         // feed (or the text after a nested one) to complete. The held text before
         // this feed ended clean, so only its last line can hold one.
-        let joined = this.takeHeldFeedText() + text;
+        let joined = this.heldFeedText + text;
         const open = unfinishedEscapeStart(joined, joined.lastIndexOf('\n') + 1);
         if (open >= 0) joined = joined.slice(0, open);
         const cut = joined.lastIndexOf('\n');
         if (cut < 0) {
-            this.heldFeedText = obeyHeldPaletteOscs(joined);
+            // Still unterminated: held on, with the redefinitions already obeyed
+            // in it counted, so only this feed's own are obeyed now.
+            this.heldFeedText = joined;
+            this.obeyHeldPaletteOscs();
             return true;
         }
-        const remainder = obeyHeldPaletteOscs(joined.slice(cut + 1));
+        // The held line is complete and parsed below, so it is handed over —
+        // which rewinds the palette its redefinitions moved, for the parse to
+        // meet them in order.
+        this.takeHeldFeedText();
+        const remainder = joined.slice(cut + 1);
 
         // Drop any stray partial left by direct echo() calls so trigger echo
         // accumulates fresh during batch processing — but keep history, so
@@ -5433,7 +5470,10 @@ export class ScriptingAPI {
 
         // Appended rather than assigned: a trigger in the batch may have fed an
         // unterminated line of its own, which this one's tail follows in mMudLine.
+        // Its redefinitions are obeyed only now, after the lines above it were
+        // drawn under the palette they arrived in.
         this.heldFeedText += remainder;
+        this.obeyHeldPaletteOscs();
         const partial = this.mainConsole.currentPartial;
         if (partial.length > 0) this.session.events.emit('message', partial, 'script-partial');
         // Mudlet answers true once the text has been handed to the display.
@@ -7565,6 +7605,9 @@ export class ScriptingAPI {
             this.session.events.emit('script.cmdlineplaceholder', text);
         } else if (this.cmdLines.has(name)) {
             this.cmdLines.setPlaceholder(name, text ?? '');
+        } else if (this.windows.hasCommandLine(name)) {
+            // A miniconsole's or user window's own line (enableCommandLine).
+            this.windows.setCmdLinePlaceholder(name, text ?? '');
         }
     }
 
