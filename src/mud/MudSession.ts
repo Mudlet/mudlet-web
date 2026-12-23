@@ -1,4 +1,5 @@
 import { EventBus } from '../core/EventBus';
+import { CustomEscapeParser } from './text/customEscape';
 import { WindowManager } from '../ui/windows/WindowManager';
 import { LabelManager } from '../ui/labels/LabelManager';
 import { CommandLineManager } from '../ui/cmdline/CommandLineManager';
@@ -147,6 +148,11 @@ export class MudSession {
     private _scriptLog: ScriptLogEntry[] = [];
 
     private readonly options: MudSessionOptions;
+
+    /** setCustomEscapeDelimiters(): the profile's in-band escape parser. Held
+     *  here rather than on the client so delimiters, like desktop's Host's,
+     *  outlive a reconnect. */
+    readonly customEscape = new CustomEscapeParser();
 
     // ── Connection notices ───────────────────────────────────────────────────
     // cTelnet narrates the whole life of a socket into the console — the dial
@@ -375,7 +381,7 @@ export class MudSession {
         // width. A synchronous measure here closes that race (Mudlet gets the
         // size synchronously from Qt; this is the web equivalent).
         this.windows.remeasureMainGrid();
-        const client = new MudClient({ url, ...this.options }, this.events as EventBus<MudClientEvents>);
+        const client = new MudClient({ url, ...this.options, customEscape: this.customEscape }, this.events as EventBus<MudClientEvents>);
         this.client = client;
         // Seed the fresh client with the last known window size so NAWS reports
         // the right grid as soon as the server negotiates it.
@@ -871,7 +877,7 @@ export class MudSession {
      *  right when nothing is listening for them. */
     private ensureParsingClient(): MudClient {
         if (!this.client) {
-            this.client = new MudClient({ url: '', ...this.options }, this.events as EventBus<MudClientEvents>);
+            this.client = new MudClient({ url: '', ...this.options, customEscape: this.customEscape }, this.events as EventBus<MudClientEvents>);
             // Same hand-off setClient() makes, and for the same reason: the
             // encoding belongs to the profile, but the decoder that has to obey
             // it belongs to the client. setServerEncoding() can only reach a

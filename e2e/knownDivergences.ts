@@ -260,6 +260,19 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
                 + 'builds goes on counting where the old one stopped and a reply still in flight from before the '
                 + 'reset never shares an id with a request made after it.',
         },
+        ...[
+            'keeps the saved variables through resetProfile(), with the values they had',
+            'keeps saved lists and nested tables through resetProfile()',
+            'keeps a left-out member and a saved table holding a function out through resetProfile()',
+        ].map(it => ({
+            name: `Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / ${it}`,
+            reason:
+                TORN_DOWN_REASON
+                + ' What this one adds holds within one profile here: resetProfile() takes the saved variables '
+                + 'out of _G as the reset begins and restores them into the fresh runtime with the values they had '
+                + '(ScriptingEngine.performReset; tests/scripting/savedVariableDrift360.test.ts), rather than the '
+                + 'values the last debounced profile-data flush happened to capture.',
+        })),
     ],
     Networking: [
         {
@@ -402,9 +415,10 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
         // seconds - for the download to fail, so its notice cannot land in a later
         // test. The first two steps pass: the offer reaches the downloader - the
         // raw telnet form, a JSON one numbering its version, and only an offer
-        // carrying both a version and a URL - the "Downloading and installing
-        // package" notice is on the main console where getLines() reads it, and a
-        // raw telnet offer is kept out of the gmcp table. The wait cannot: the download is a fetch, and a fetch settles
+        // carrying both a version and a URL, with {"upgrade": false} too when
+        // nothing is installed - the "Downloading and installing package" notice
+        // is on the main console where getLines() reads it, and a raw telnet
+        // offer fills gmcp.Client.GUI as the JSON it stands for. The wait cannot: the download is a fetch, and a fetch settles
         // through the browser's event loop, which the synchronous busted run is
         // sitting on top of. That is the same wall as Networking's HTTP specs
         // (UNSUPPORTED_AREAS below), and the answer is the same: a synchronous XHR
@@ -415,7 +429,7 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
             + 'event loop that a synchronous busted run is sitting on top of - pumpEvents drives the '
             + 'queues mudlet owns, not the network. Everything before the ending is matched here: the '
             + 'offer reaches the downloader (an incomplete one does not), its notice is on the main console, '
-            + 'and a raw telnet offer leaves the gmcp table alone. The failure notice Mudlet posts ("Package download failed from ...") '
+            + 'and a raw telnet offer fills gmcp.Client.GUI as JSON would. The failure notice Mudlet posts ("Package download failed from ...") '
             + 'is implemented and is asserted instead by tests/scripting/clientGuiNotices.test.ts.';
         // These serve the package themselves, from a file:// url inside the
         // profile, and need the install to have finished when the offer
@@ -442,10 +456,17 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
             'Tests the Client.GUI package offer / announces a Client.GUI package only once it is installed when a save was running',
             'Tests the Client.GUI package offer / records the Client.GUI package that installed, not an offer made while it installed',
             'Tests the Client.GUI package offer / records no version for a Client.GUI download that installed nothing',
+            // {"upgrade": false} and true: matched, and asserted instead by
+            // tests/scripting/clientGuiUpgrade438.test.ts
+            'Tests the Client.GUI package offer / leaves an installed Client.GUI package alone when it is offered at another version with upgrade set to false',
+            'Tests the Client.GUI package offer / leaves a Client.GUI package that reinstalled itself alone when it is offered with upgrade set to false',
+            'Tests the Client.GUI package offer / leaves an installed Client.GUI package alone when it is offered with upgrade set to the string false',
+            'Tests the Client.GUI package offer / upgrades an installed Client.GUI package when it is offered at another version with upgrade set to true',
         ].map(name => ({ name, reason: servedReason }));
         return [...served, ...[
             'Tests the Client.GUI package offer / acts on a Client.GUI offer sent as raw telnet rather than JSON (#7704)',
-            'Tests the Client.GUI package offer / keeps a raw telnet Client.GUI out of the gmcp table (#7034)',
+            'Tests the Client.GUI package offer / gives a raw telnet Client.GUI offer to gmcp.Client.GUI as JSON would',
+            'Tests the Client.GUI package offer / downloads a Client.GUI package that is not installed when it is offered with upgrade set to false',
             'Tests the Client.GUI package offer / acts on a JSON Client.GUI offer whose version is a number',
             'Tests the Client.GUI package offer / ignores a Client.GUI offer that is missing its version or its URL',
         ].map(name => ({ name, reason }))];

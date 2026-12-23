@@ -323,6 +323,16 @@ export class FormatState {
      *  for a 256-colour or 24-bit one. It decides one thing here: whether SGR 1
      *  makes the characters written bold (see {@link toCellSnapshot}). */
     private ansiColored = false;
+    /** Which of the sixteen ANSI colours the two foreground variants and the
+     *  background were taken from, if that is how they were chosen. A server's
+     *  `ESC]P`/`ESC]R` changes what those colours are, and desktop draws the
+     *  rest of the text in the colour as redefined — so a run already under way
+     *  is re-read from the palette (see {@link refreshPaletteColors}). The
+     *  background is remembered with the very object it was set to, so any other
+     *  write to the public field leaves it alone. */
+    private fgNormalIndex?: number;
+    private fgLightIndex?: number;
+    private bgIndexed?: { color: FormatColor; index: number };
 
     /** The foreground in force, both variants already resolved. */
     get foreground(): FormatColor | undefined {
@@ -339,6 +349,8 @@ export class FormatState {
         this.fgNormal = cloneColor(color);
         this.fgLight = cloneColor(color);
         this.fgIsDefault = color === undefined;
+        this.fgNormalIndex = undefined;
+        this.fgLightIndex = undefined;
     }
 
     constructor(initial?: FormatStateSnapshot) {
@@ -524,6 +536,8 @@ export class FormatState {
                     // merely covered over.
                     this.fgNormal = undefined;
                     this.fgLight = undefined;
+                    this.fgNormalIndex = undefined;
+                    this.fgLightIndex = undefined;
                     this.fgIsDefault = true;
                     this.ansiColored = false;
                     this.resolveForeground();
@@ -582,8 +596,9 @@ export class FormatState {
                             // A colour chosen out of the 256-colour cube names
                             // itself exactly; there is no brighter twin to pick,
                             // so bold leaves it alone. Same for 24-bit below.
-                            if (isForeground) this.setForeground(color, color);
-                            else this.background = color;
+                            const ansi = index! < 16 ? index : undefined;
+                            if (isForeground) this.setForeground(color, color, ansi, ansi);
+                            else this.setBackground(color, ansi);
                         }
                         i += 2;
                     } else if (mode === 2) {
@@ -631,17 +646,18 @@ export class FormatState {
                         this.setForeground(
                             {space: "hex", color: colorCodes.ansi.dark[code - 30]},
                             {space: "hex", color: colorCodes.ansi.bright[code - 30]},
+                            code - 30, code - 30 + 8,
                         );
                         this.ansiColored = true;
                     } else if (code >= 90 && code <= 97) {
                         // Already bright — bold has nothing brighter to reach for.
                         const bright: HexColor = {space: "hex", color: colorCodes.ansi.bright[code - 90]};
-                        this.setForeground(bright, bright);
+                        this.setForeground(bright, bright, code - 90 + 8, code - 90 + 8);
                         this.ansiColored = true;
                     } else if (code >= 40 && code <= 47) {
-                        this.background = {space: "hex", color: colorCodes.ansi.dark[code - 40]};
+                        this.setBackground({space: "hex", color: colorCodes.ansi.dark[code - 40]}, code - 40);
                     } else if (code >= 100 && code <= 107) {
-                        this.background = {space: "hex", color: colorCodes.ansi.bright[code - 100]};
+                        this.setBackground({space: "hex", color: colorCodes.ansi.bright[code - 100]}, code - 100 + 8);
                     }
                     break;
             }
@@ -717,9 +733,9 @@ export class FormatState {
      */
     private applyExtendedColorGroup(group: number[]): void {
         const isForeground = group[0] === 38;
-        const put = (color: FormatColor) => {
-            if (isForeground) this.setForeground(color, color);
-            else this.background = color;
+        const put = (color: FormatColor, ansi?: number) => {
+            if (isForeground) this.setForeground(color, color, ansi, ansi);
+            else this.setBackground(color, ansi);
         };
         if (group[1] === 5) {
             // A left-off index is a zero, one past the palette changes nothing.
@@ -727,7 +743,7 @@ export class FormatState {
             const color = xtermColor(index);
             if (!color) return;
             if (index < 16) this.ansiColored = true;
-            put(color);
+            put(color, index < 16 ? index : undefined);
         } else if (group[1] === 2) {
             put({space: "rgb", r: group[3] ?? 0, g: group[4] ?? 0, b: group[5] ?? 0});
         }
@@ -736,11 +752,39 @@ export class FormatState {
     /** Record a foreground and the colour bold should show instead of it, then
      *  resolve which of the two is in force. Pass the same colour twice when it
      *  has no brighter twin. */
-    private setForeground(normal: FormatColor, light: FormatColor): void {
+    private setForeground(normal: FormatColor, light: FormatColor, normalIndex?: number, lightIndex?: number): void {
         this.fgNormal = cloneColor(normal);
         this.fgLight = cloneColor(light);
+        this.fgNormalIndex = normalIndex;
+        this.fgLightIndex = lightIndex;
         this.fgIsDefault = false;
         this.resolveForeground();
+    }
+
+    /** Set the background, noting which ANSI colour it is when it is one. */
+    private setBackground(color: FormatColor, index?: number): void {
+        this.background = color;
+        this.bgIndexed = index === undefined ? undefined : { color, index };
+    }
+
+    /** Re-read the colours in force that were taken from the sixteen ANSI ones,
+     *  after a server's `ESC]P`/`ESC]R` has changed the palette: the rest of the
+     *  text is drawn in the colour as it now is (TBuffer::decodeOSC). Colours
+     *  named outright — 256-colour cube, 24-bit, a script's — are left as they
+     *  are, as is a default one. */
+    refreshPaletteColors(): void {
+        const ansi = (index: number): FormatColor =>
+            ({space: "hex", color: index < 8 ? colorCodes.ansi.dark[index] : colorCodes.ansi.bright[index - 8]});
+        if (!this.fgIsDefault) {
+            if (this.fgNormalIndex !== undefined) this.fgNormal = ansi(this.fgNormalIndex);
+            if (this.fgLightIndex !== undefined) this.fgLight = ansi(this.fgLightIndex);
+            this.resolveForeground();
+        }
+        if (this.bgIndexed && this.background === this.bgIndexed.color) {
+            const color = ansi(this.bgIndexed.index);
+            this.background = color;
+            this.bgIndexed = { color, index: this.bgIndexed.index };
+        }
     }
 
     /** Pick the variant the current bold state calls for. Mudlet writes each
@@ -929,9 +973,12 @@ function parseAnsiSegments(
                     }
                 } else {
                     // `ESC]P`/`ESC]R`: server-driven colour palette
-                    // redefinition. No text or state change — it retargets the
-                    // colour tables for the SGR runs that follow.
+                    // redefinition. It retargets the colour tables for the SGR
+                    // runs that follow, and the ANSI colour already in force:
+                    // the text after it is drawn in that colour as redefined.
+                    flush();
                     applyOscPalette(esc.oscPayload);
+                    state.refreshPaletteColors();
                 }
             }
             // Every other recognized sequence (non-OSC-8 OSC commands, cursor

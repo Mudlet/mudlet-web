@@ -158,10 +158,11 @@ returns `false`).
 | Config key | `getConfig` returns |
 |---|---|
 | `logDirectory` | `/profiles/<connectionId>/log` (Mudlet Web logs to IndexedDB, not a real folder) |
-| `mobileLayout` | `true` while the phone layout is on screen, else `false` — see [A package's interface on a phone](MUDLET_API.md#a-packages-interface-on-a-phone) |
+| `mobileLayout` | `true` while the phone layout is on screen, else `false`; left out of `getConfig()`'s table, as Mudlet's `Other.lua` does — see [A package's interface on a phone](MUDLET_API.md#a-packages-interface-on-a-phone) |
 
-`specialForceMXPProcessorOn` is not read-only: Mudlet drives it from both
-`dlgProfilePreferences` and `setConfig`, so it belongs in group 2.
+`logDirectory` and `mobileLayout` are the only read-only keys. (`specialForceMXPProcessorOn` used to
+be listed here, but it has always been writable in `setConfig` — Mudlet drives it
+from both `dlgProfilePreferences` and `setConfig` — so it belongs in group 2.)
 
 > **`specialForceMXPProcessorOn` is applied at connect**, in `ScriptingEngine`'s
 > `client.connect` handler — deliberately, and in that order: `mxp.reset()` runs

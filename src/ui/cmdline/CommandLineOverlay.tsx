@@ -119,6 +119,7 @@ function CommandLine({ c, manager, zIndex }: { c: CmdLineState; manager: Command
                 rows={1}
                 value={value}
                 disabled={!c.enabled}
+                placeholder={c.placeholder}
                 onChange={onChange}
                 onKeyDown={onKeyDown}
                 spellCheck={false}

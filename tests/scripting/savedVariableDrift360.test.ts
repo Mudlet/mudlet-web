@@ -9,7 +9,9 @@
 //  2. saveProfile() wrote the values captured at the last debounced profile
 //     flush, not the live _G, and left profile.json behind too — so a crash
 //     after the save reopened with the older values.
-//  (3. boolean keys — the Lua side — are in variableBridge.test.ts and the
+//  3. resetProfile() restored the values captured at the last debounced
+//     flush, not the ones in _G as the reset began — desktop keeps those.
+//  (4. boolean keys — the Lua side — are in variableBridge.test.ts and the
 //      XML side in mudletVariables.test.ts.)
 //
 // Harness as packageModuleDrift328.test.ts: an in-memory VFS and a mocked
@@ -24,7 +26,8 @@ vi.mock('../../src/scripting/lua/LuaRuntime', () => ({
     LuaRuntime: {
         create: () => Promise.resolve({
             load: () => {}, emitEvent: () => {}, processInput: () => false,
-            runWithMatches: () => {}, destroy: () => {}, run: () => {},
+            // a closed Lua state takes its globals with it
+            runWithMatches: () => {}, destroy: () => { fakeG.clear(); }, run: () => {},
             evalTriggerPattern: () => false, startSpeedWalk: () => {},
             restoreVariables: (vars: MudletVariable[]) => { for (const v of vars) fakeG.set(v.name, v); },
             captureVariables: (names: string[]) => names.flatMap(n => (fakeG.has(n) ? [fakeG.get(n)!] : [])),
@@ -214,6 +217,17 @@ describe('saved variables match desktop (mudlet-web#360)', () => {
         it('into profile.json, so a reopen after a crash sees them', () => {
             expect(engine.saveProfileXml().ok).toBe(true);
             expect(profileJsonVars().values).toEqual([num('svNum', '43')]);
+        });
+    });
+
+    describe('3. resetProfile keeps the values the variables had', () => {
+        it('restores the live value, not the last flushed one', async () => {
+            useAppStore.getState().hydrateConnectionData(CONN, {
+                variables: { saveList: ['svNum'], values: [num('svNum', '42')] },
+            });
+            fakeG.set('svNum', num('svNum', '43'));
+            await (engine as unknown as { performReset(): Promise<void> }).performReset();
+            expect(fakeG.get('svNum')?.value).toBe('43');
         });
     });
 });

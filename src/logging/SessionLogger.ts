@@ -143,7 +143,8 @@ export class SessionLogger {
             this.capture(text, type, timestamp, joinedTo, isPrompt);
         });
         const offGagged = this.session.events.on('line.gagged', () => this.logTextAppendedBehindPendingLine());
-        this.unsubscribe = () => { offMessage(); offGagged(); };
+        const offNested = this.session.events.on('line.nested', outer => this.logNestingLine(outer));
+        this.unsubscribe = () => { offMessage(); offGagged(); offNested(); };
         this.flushTimer = setInterval(() => { void this.flush(); }, FLUSH_INTERVAL_MS);
     }
 
@@ -340,6 +341,23 @@ export class SessionLogger {
         // leaving it for the next line that is not gagged.
         if (this.appendedSinceFlush) this.flushLogFile();
     }
+    /** Lines {@link logNestingLine} wrote out before they were shown, so the
+     *  `message` that shows them later does not log them a second time. */
+    private loggedEarly = new WeakSet<AnsiAwareBuffer>();
+
+    /** A trigger on `outer` fed a line of its own. TBuffer logs a line as the
+     *  next one is appended to the buffer, and the fed line is appended below
+     *  it while its trigger is still running — so desktop's log has the outer
+     *  line first, then what it fed, though here the fed line is shown first
+     *  (the outer one waits for its pass to end). Write it out now; a second
+     *  feed from the same pass finds it already written. */
+    private logNestingLine(outer: AnsiAwareBuffer): void {
+        if (!this.logFilePath || this.loggedEarly.has(outer)) return;
+        this.commitPendingLine();
+        this.loggedEarly.add(outer);
+        if (!outer.deleted) this.fileBuffer.push(this.logText(outer));
+    }
+
     private capture(
         text?: string | AnsiAwareBuffer, type?: string, timestamp?: number,
         joinedTo?: AnsiAwareBuffer[], isPrompt?: boolean,
@@ -360,7 +378,7 @@ export class SessionLogger {
             plain: buffer.text,
         });
         this.totalCount++;
-        if (this.logFilePath && entryType !== 'appendLog') {
+        if (this.logFilePath && entryType !== 'appendLog' && !this.loggedEarly.has(buffer)) {
             const held = joinedTo?.length ? this.pendingLog.findIndex(p => p.line === joinedTo[0]) : -1;
             if (held >= 0) {
                 // A command written onto the held-back prompt line: log() called

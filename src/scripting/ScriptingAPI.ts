@@ -1,4 +1,5 @@
 import type { MudSession, ScriptLogSource, ShowSentTextMode, BlankLinesBehaviour } from '../mud/MudSession';
+import type { CustomEscapeListener, CustomVisualCodes } from '../mud/text/customEscape';
 import type { TelnetNegotiatorFlags } from '../mud/connection/TelnetNegotiator';
 import { splitSentCommands } from '../mud/commandSplit';
 import { mxpGameLinkAddress, mxpOpenableAddress, parseGameLinkAddress } from '../mud/protocol/mxp';
@@ -24,9 +25,9 @@ import type { ScrollBoxManager } from '../ui/scrollbox/ScrollBoxManager';
 import { TextEditManager } from '../ui/textedit/TextEditManager';
 import { userWindowQssToScopedCss, cssEscape, rewriteQtSelectors, patchStyleSheetBackgroundColor, extractQtProperty, extractQtText } from '../ui/labels/qtCss';
 import type { LogFormat } from '../logging/SessionLogger';
-import { AnsiAwareBuffer, type FormatColor, type FormatStateSnapshot, type FormatHyperlink, type RgbColor } from '../mud/text/FormatState';
+import { AnsiAwareBuffer, applyOscPalette, type FormatColor, type FormatStateSnapshot, type FormatHyperlink, type RgbColor } from '../mud/text/FormatState';
 import { classifyHyperlinkUri, unfinishedEscapeStart } from '../mud/text/ansiEscapes';
-import { extractQuery, type LinkStateStyle, type UnderlineStyle } from '../mud/text/hyperlinkConfig';
+import { extractQuery, setOsc8HyperlinksEnabled, type LinkStateStyle, type UnderlineStyle } from '../mud/text/hyperlinkConfig';
 import { OscLinkManager } from '../mud/text/oscLinkManager';
 import { pumpDelayedReveals } from '../mud/text/hyperlinkVisibility';
 import { historyStorageKey, loadHistory } from '../ui/commandHistory';
@@ -35,7 +36,7 @@ import { SERVER_WRAP_WIDTH_MAX, SERVER_WRAP_WIDTH_MIN } from '../mud/text/server
 import { decodeTelnetByteTags } from '../mud/connection/telnetByteTags';
 import { openOsc8Menu } from '../ui/output/osc8Menu';
 import { namedColorToState, dechoToAnsiFast, cechoToAnsiFast, hechoToAnsiFast } from '../mud/text/colorParsers';
-import { colorCodes, applyAnsiPalette, DEFAULT_ANSI_PALETTE } from '../mud/text/colors';
+import { colorCodes, applyAnsiPalette, DEFAULT_ANSI_PALETTE, setServerRedefineColorsAllowed } from '../mud/text/colors';
 import { effectiveAmbiguousWidthWide, setAmbiguousWidthWide } from '../mud/text/wcwidth';
 import { BAD_LINE_ERROR, Console, MIN_CONSOLE_BUFFER_SIZE, MAX_CONSOLE_BUFFER_SIZE, MAIN_CONSOLE_BUFFER_SIZE, WINDOW_WRAP_DEFAULT } from '../mud/text/Console';
 import { flashTitle } from '../utils/documentTitle';
@@ -84,6 +85,20 @@ import { QssWidgetTree } from './qssWidgetTree';
 // the app chrome's colour, so a colour trigger for background 0 never matched
 // uncoloured text until the profile set its background to black by hand.
 const DEFAULT_FG_RGB: [number, number, number] = [0xc0, 0xc0, 0xc0];
+
+/** The palette OSCs (`ESC]P<i><rrggbb>`, `ESC]R`) in a fed line that is being
+ *  held unterminated, obeyed now and taken out of it. TBuffer decodes the
+ *  sequences of a feed as it arrives and only holds back the line's commit, so
+ *  `feedTriggers("\27]P1…\27\\")` redefines the colour before it returns —
+ *  where waiting for the line's '\n' would leave the palette one feed behind. */
+function obeyHeldPaletteOscs(text: string): string {
+    if (!text.includes('\x1b]')) return text;
+    return text.replace(/\x1b\]([PR][^\x07\x1b]*)(?:\x1b\\|\x07)/g, (_all, payload: string) => {
+        applyOscPalette(payload);
+        return '';
+    });
+}
+
 /** Mudlet's error for a feedTriggers() chain that hit the nesting cap. Raised,
  *  not returned, by the Lua wrapper in Bridge.lua, which matches on its start. */
 const FEED_RUNAWAY_ERROR = 'feedTriggers stopped to prevent a crash: a trigger (or another trigger it feeds) is stuck '
@@ -1475,6 +1490,7 @@ export class ScriptingAPI {
         session.labels.setLinkActivator((href) => { this.activateLabelLink(href); });
         this.cmdLines = session.cmdLines;
         this.scrollBoxes = session.scrollBoxes;
+        this.configureMainCommandLine();
         this.aliases = aliasEngine;
         this.triggers = triggerEngine;
         this.timers = timerEngine;
@@ -2078,6 +2094,10 @@ export class ScriptingAPI {
         // is told directly as well; the effect's later re-apply is a no-op.
         const flag = ScriptingAPI.LIVE_PROTOCOL_FLAG[key];
         if (flag) this.session.setProtocolOptions({ [flag]: value });
+        // MCCP is the client's own handler rather than a negotiator flag, but
+        // the gap is the same: `specialForceCompressionOff` has to be in force
+        // for the next offer the server makes, not the next render.
+        else if (key === 'mccp') this.session.setProtocolOptions({ mccpEnabled: value });
     }
 
     private getMapperField<K extends keyof MapperSettings>(key: K): MapperSettings[K] {
@@ -2488,7 +2508,13 @@ export class ScriptingAPI {
         const patch = (fields: Partial<ProfileSettings>) => store.patchConnectionProfile(this.connectionId, fields);
         const bool = PROFILE_BOOL_CONFIG[key];
         if (bool) {
-            patch({ [bool.field]: configBool(value) });
+            const on = configBool(value);
+            patch({ [bool.field]: on });
+            // The parser gates are module flags ProfileSession sets from the store
+            // in an effect, a render later. A script that switches one and then
+            // feeds text in the same run must find it switched already.
+            if (key === 'serverMayRedefineColors') setServerRedefineColorsAllowed(on);
+            else if (key === 'enableOSC8Hyperlinks') setOsc8HyperlinksEnabled(on);
             return true;
         }
         if ((CONNECTION_BOOL_CONFIG as readonly string[]).includes(key)) {
@@ -4813,6 +4839,12 @@ export class ScriptingAPI {
         // trigger sees — while the display still shows the recoloured version.
         // Pushed, not assigned: a trigger may call feedTriggers itself, and the
         // outer line's snapshot has to survive the nested pass.
+        // A line fed from inside a trigger: the line that trigger is running on
+        // is logged now, above the fed one, as desktop's log does.
+        if (this.triggerLineDepth > 0) {
+            const outer = this.lineColorLive[this.lineColorLive.length - 1];
+            if (outer) this.session.events.emit('line.nested', outer);
+        }
         this.triggerLinePrompts.push(isPrompt);
         this.lineColorSnapshots.push(this.colorKeySegments(buffer, 0));
         this.lineColorLive.push(buffer);
@@ -5408,10 +5440,10 @@ export class ScriptingAPI {
         if (open >= 0) joined = joined.slice(0, open);
         const cut = joined.lastIndexOf('\n');
         if (cut < 0) {
-            this.heldFeedText = joined;
+            this.heldFeedText = obeyHeldPaletteOscs(joined);
             return true;
         }
-        const remainder = joined.slice(cut + 1);
+        const remainder = obeyHeldPaletteOscs(joined.slice(cut + 1));
 
         // Drop any stray partial left by direct echo() calls so trigger echo
         // accumulates fresh during batch processing — but keep history, so
@@ -7535,6 +7567,59 @@ export class ScriptingAPI {
 
     private readonly cmdLineCss = new Map<string, string>();
 
+    // ── Custom in-band escapes (Mudlet setCustomEscapeDelimiters) ─────────────
+    // The parser lives on the session, so the delimiters survive a reconnect;
+    // these only carry the call across. Arguments are byte strings.
+    setCustomEscapeDelimiters(open: string, close: string, argSep: string, visual: CustomVisualCodes): void {
+        this.session.customEscape.set(open, close, argSep, visual);
+    }
+
+    clearCustomEscapeDelimiters(): void {
+        this.session.customEscape.clear();
+    }
+
+    setCustomEscapeListener(listener: CustomEscapeListener | null): void {
+        this.session.customEscape.listener = listener;
+    }
+
+    // ── Command-line placeholder (Mudlet set/get/resetCmdLinePlaceholder) ─────
+    // The dimmed hint a command line shows while it is empty. Held per command
+    // line name ("main" for the bar) and, like desktop, never saved with the
+    // profile. A line with no entry has none: "" — which is also what the main
+    // bar starts with, so a reset there is a reset to "". The main bar's hint
+    // goes out as `script.cmdlineplaceholder` (null for "back to the bar's own
+    // prompt"); an overlay line carries it in its CommandLineManager state.
+    private readonly cmdLinePlaceholders = new Map<string, string>();
+
+    getCmdLinePlaceholder(name: string): string {
+        return this.cmdLinePlaceholders.get(name || 'main') ?? '';
+    }
+
+    setCmdLinePlaceholder(name: string, text: string): void {
+        const key = name || 'main';
+        this.cmdLinePlaceholders.set(key, text);
+        this.showCmdLinePlaceholder(key, text);
+    }
+
+    resetCmdLinePlaceholder(name: string): void {
+        const key = name || 'main';
+        this.cmdLinePlaceholders.delete(key);
+        this.showCmdLinePlaceholder(key, null);
+    }
+
+    /** A command line made, or deleted, under a name starts again with no hint. */
+    forgetCmdLinePlaceholder(name: string): void {
+        if (name && name !== 'main') this.cmdLinePlaceholders.delete(name);
+    }
+
+    private showCmdLinePlaceholder(name: string, text: string | null): void {
+        if (name === 'main') {
+            this.session.events.emit('script.cmdlineplaceholder', text);
+        } else if (this.cmdLines.has(name)) {
+            this.cmdLines.setPlaceholder(name, text ?? '');
+        }
+    }
+
     /**
      * Mudlet `setProfileStyleSheet(stylesheet)`. Installs (or replaces) a
      * profile-wide CSS block. In Mudlet this themes the whole profile's
@@ -8071,6 +8156,47 @@ export class ScriptingAPI {
 
     private lastPingMs: number | null = null;
 
+    // ── The main command line placed by a script ──────────────────────────────
+    // Mudlet setMainCommandLineGeometry / getMainCommandLineGeometry /
+    // resetMainCommandLineGeometry. The placement itself — moving the command
+    // bar, sizing it to its rows, the events — is MainCommandLinePlacement's;
+    // this tells it which windows can hold the line and how to reach scripts.
+
+    private configureMainCommandLine(): void {
+        const windows = this.session.windows;
+        windows.mainCommandLine.configure({
+            windowState: (name) => {
+                const box = this.scrollBoxes.get(name);
+                if (box) return box.visible ? 'shown' : 'hidden';
+                if (windows.has(name) && !windows.isMiniConsole(name)) {
+                    return windows.isVisible(name) ? 'shown' : 'hidden';
+                }
+                return null;
+            },
+            targetElement: (name) => name === 'main'
+                ? windows.getMainOverlayHost()
+                : windows.getOverlayHost(name),
+            raiseEvent: (event, args) => this.host.raiseEvent(event, args),
+            mainResized: () => windows.primeMainResize(),
+        });
+        this.scrollBoxes.onHiddenOrDestroyed = (name) => windows.mainCommandLine.containerGone(name);
+    }
+
+    /** true, or the reason the line was left where it was. */
+    setMainCommandLineGeometry(window: string, x: number, y: number, width: number, height: number,
+        maxHeight: number | null): true | string {
+        return this.session.windows.mainCommandLine.place({ window, x, y, width, height, maxHeight });
+    }
+
+    getMainCommandLineGeometry(): [number, number, number, number, string, number | null] | null {
+        const g = this.session.windows.mainCommandLine.get();
+        return g ? [g.x, g.y, g.width, g.height, g.window, g.maxHeight] : null;
+    }
+
+    resetMainCommandLineGeometry(): boolean {
+        return this.session.windows.mainCommandLine.reset();
+    }
+
     getMainWindowSize(): [number, number] {
         // Reports the full viewport (the coordinate space labels live in), not
         // the console area. Borders carve insets out of this rectangle without
@@ -8083,6 +8209,20 @@ export class ScriptingAPI {
             if (rect.width > 0 || rect.height > 0) return [rect.width, rect.height];
         }
         return [window.innerWidth, window.innerHeight];
+    }
+
+    /** What the pointer can do and the screen's pixel density, for Mudlet's
+     *  `getMainWindowInfo()` (Bridge.lua adds the size and its classes). The
+     *  media queries answer for the primary pointer, as Qt's do on desktop. */
+    getMainWindowEnv(): { pointer: 'fine' | 'coarse'; hover: boolean; devicePixelRatio: number } {
+        const mq = (q: string) =>
+            typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(q).matches;
+        const dpr = typeof window !== 'undefined' ? Number(window.devicePixelRatio) : 1;
+        return {
+            pointer: mq('(pointer: coarse)') ? 'coarse' : 'fine',
+            hover: mq('(hover: hover)'),
+            devicePixelRatio: Number.isFinite(dpr) && dpr > 0 ? dpr : 1,
+        };
     }
 
     /** Mudlet `setMainWindowSize(width, height)`. Sizes the main viewport —
@@ -9375,6 +9515,9 @@ export class ScriptingAPI {
     destroy(): void {
         this.destroyed = true;
         this.session.windows.onConsoleGeometryChanged = undefined;
+        this.session.windows.mainCommandLine.dispose();
+        this.session.windows.mainCommandLine.configure(null);
+        this.scrollBoxes.onHiddenOrDestroyed = null;
         for (const unsub of this.apiUnsubs) unsub();
         this.apiUnsubs.length = 0;
         // Script-installed CSS is profile-local (see styleTag): a closed
