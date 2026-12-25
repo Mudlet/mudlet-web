@@ -17,6 +17,7 @@ import { LabelOverlay } from '../labels/LabelOverlay';
 import { CommandLineOverlay } from '../cmdline/CommandLineOverlay';
 import { ScrollBoxOverlay } from '../scrollbox/ScrollBoxOverlay';
 import { backgroundImageStyle } from './backgroundImageStyle';
+import { usePackageUi } from '../PackageUiContext';
 import { trimSelectionForDoubleClick } from './wordSelection';
 import { MAIN_OUTPUT_ID } from '../landmarks';
 
@@ -42,7 +43,10 @@ export function OutputArea({ session, stickyLines = DEFAULT_STICKY_LINES, comman
     const outputBackground = outputBackgroundColor
         ? `rgba(${outputBackgroundColor.r}, ${outputBackgroundColor.g}, ${outputBackgroundColor.b}, ${outputBackgroundColor.a / 255})`
         : outputBackgroundString;
-    const outputBackgroundExtra = backgroundImageStyle(outputBackgroundImage) ?? undefined;
+    const packageUi = usePackageUi();
+    const outputBackgroundExtra = packageUi?.hiddenLook('backgroundImage')
+        ? undefined
+        : backgroundImageStyle(outputBackgroundImage) ?? undefined;
     const outputForeground = useProfileField('outputForeground');
     const showTimestamps = useProfileField('showTimestamps');
     const doubleClickIgnore = useProfileField('doubleClickIgnore') ?? '';
@@ -50,7 +54,8 @@ export function OutputArea({ session, stickyLines = DEFAULT_STICKY_LINES, comman
     const wrapAt = useProfileField('outputWrapAt');
     const wrapIndent = useProfileField('outputWrapIndent');
     const wrapHangingIndent = useProfileField('outputWrapHangingIndent');
-    const borders = useProfileField('outputBorders');
+    const storedBorders = useProfileField('outputBorders');
+    const borders = packageUi ? packageUi.drawnBorders(storedBorders) : storedBorders;
     const borderColor = useProfileField('outputBorderColor');
     const patchConnectionProfile = useAppStore(s => s.patchConnectionProfile);
     // Mudlet's f3SearchEnabled — the accessibility mode for buffer search. See

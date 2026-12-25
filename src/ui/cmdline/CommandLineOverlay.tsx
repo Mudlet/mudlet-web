@@ -4,6 +4,7 @@ import type { CommandLineManager, CmdLineState } from './CommandLineManager';
 import { cmdLineQssToScopedCss, cssEscape } from '../labels/qtCss';
 import { useCmdLineSelection } from './useCmdLineSelection';
 import { useSubCommandLineKeys } from './useSubCommandLineKeys';
+import { usePackageUi } from '../PackageUiContext';
 import './CommandLineOverlay.css';
 
 interface CommandLineOverlayProps {
@@ -21,10 +22,12 @@ export function CommandLineOverlay({ manager, parent }: CommandLineOverlayProps)
     // per-widget, matching Mudlet's single Qt widget stack.
     const [, setLayerTick] = useState(0);
     useEffect(() => manager.overlayZ.subscribe(parent, () => setLayerTick(t => t + 1)), [manager, parent]);
-    if (cmdLines.length === 0) return null;
+    const packageUi = usePackageUi();
+    const drawn = packageUi ? cmdLines.filter(c => !packageUi.hidden({ kind: 'commandLine', name: c.name })) : cmdLines;
+    if (drawn.length === 0) return null;
     return (
         <div className="cmdline-overlay">
-            {cmdLines.map(c => (
+            {drawn.map(c => (
                 <CommandLine key={c.name} c={c} manager={manager} zIndex={manager.overlayZ.getZ(parent, 'cmdlines', c.name)} />
             ))}
         </div>

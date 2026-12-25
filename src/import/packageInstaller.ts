@@ -656,7 +656,7 @@ function readConfigLua(
 
 /**
  * The pattern pass over a config.lua's text: every `key = <string literal>`
- * assignment, mapped onto the manifest's own fields and kept verbatim (keys
+ * (or boolean) assignment, mapped onto the manifest's own fields and kept verbatim (keys
  * lower-cased) as `declaredInfo`, which is what getPackageInfo answers with.
  * Not a Lua eval — see {@link readConfigLua} for when one is used instead.
  *
@@ -670,7 +670,7 @@ export function parseConfigLuaText(text: string): Partial<PackageManifest> {
     const keyRe = /^[ \t]*(\w+)[ \t]*=[ \t]*/gm;
     let m: RegExpExecArray | null;
     while ((m = keyRe.exec(text)) !== null) {
-        const parsed = parseLuaString(text, keyRe.lastIndex);
+        const parsed = parseLuaString(text, keyRe.lastIndex) ?? parseLuaBoolean(text, keyRe.lastIndex);
         if (!parsed) continue;
         keyRe.lastIndex = parsed.end;
 
@@ -687,6 +687,12 @@ export function parseConfigLuaText(text: string): Partial<PackageManifest> {
     }
     if (Object.keys(declared).length) out.declaredInfo = declared;
     return out;
+}
+
+// Desktop keeps a boolean as "true" or "false", so mobile = true declares as mobile = [[true]] does
+function parseLuaBoolean(text: string, start: number): { value: string; end: number } | null {
+    const m = /^(true|false)(?![\w])/.exec(text.slice(start, start + 6));
+    return m ? { value: m[1], end: start + m[1].length } : null;
 }
 
 const LUA_KEYWORDS = new Set([

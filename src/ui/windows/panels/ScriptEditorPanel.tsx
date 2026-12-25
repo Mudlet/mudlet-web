@@ -19,6 +19,7 @@ import { LuaEditor } from './LuaEditor';
 import { installModuleFromVfsPath, installPackageFromBytes, preparePackageInstallFromFile, uninstallPackageFiles } from '../../../import/packageInstaller';
 import { PackageRepositoryModal } from './PackageRepositoryModal';
 import { PackageExportModal, type ExportCategory } from './PackageExportModal';
+import { PackageInterfaceSwitch } from './PackageInterfaceSwitch';
 import type { PackageRepoEntry } from '../../../import/packageRepository';
 import { DEFAULT_PROXY_URL } from '../../../storage';
 import { renderMarkdown } from '../../markdown';
@@ -2418,6 +2419,7 @@ export const ScriptEditorPanel = forwardRef<ScriptEditorPanelHandle, ScriptEdito
                                             )}
                                         </div>
                                         {pkg.description && <PackageDescription text={pkg.description} />}
+                                        <PackageInterfaceSwitch connectionId={connectionId} packageUi={session.packageUi} pkg={pkg.name} />
                                         <div className="script-editor__pkg-footer">
                                             {pkg.sourceFile ?? `${pkg.name}.mpackage`}
                                             {created && <> · created {created}</>}

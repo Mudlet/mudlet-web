@@ -10,6 +10,7 @@ import type {
 } from '../../../storage/schema';
 import { persistableNodes } from '../../../storage/schema';
 import type { SerializeInput } from '../../../import/mudletXmlExport';
+import { declaresMobile } from '../../PackageUi';
 import {
     buildPackageZip,
     countSelected,
@@ -140,6 +141,7 @@ export function PackageExportModal({ connectionId, vfs, preselect, onClose, onEx
     const [description, setDescription] = useState('');
     const [helpUrl, setHelpUrl] = useState('');
     const [dependencies, setDependencies] = useState('');
+    const [mobile, setMobile] = useState(false);
     const [iconName, setIconName] = useState('');
     const [iconBytes, setIconBytes] = useState<Uint8Array | null>(null);
     const [extraFiles, setExtraFiles] = useState<Array<{ name: string; bytes: Uint8Array }>>([]);
@@ -172,6 +174,7 @@ export function PackageExportModal({ connectionId, vfs, preselect, onClose, onEx
         setVersion(prev => prev || matchedPackage.version || '');
         setDescription(prev => prev || matchedPackage.description || '');
         setIconName(prev => prev || matchedPackage.icon || '');
+        setMobile(prev => prev || declaresMobile(matchedPackage.declaredInfo?.mobile));
     }, [matchedPackage]);
 
     // Files already sitting in <profile>/<name>/ — the resources of a package
@@ -263,6 +266,7 @@ export function PackageExportModal({ connectionId, vfs, preselect, onClose, onEx
                     version: version.trim(),
                     helpURL: helpUrl.trim(),
                     dependencies: dependencies.split(',').map(d => d.trim()).filter(Boolean),
+                    mobile,
                     icon: iconName.trim(),
                     created: new Date().toISOString(),
                 },
@@ -280,7 +284,7 @@ export function PackageExportModal({ connectionId, vfs, preselect, onClose, onEx
             setBusy(false);
         }
     }, [cleanName, vfs, packageDir, includedFiles, extraFiles, author, title, description, version,
-        helpUrl, dependencies, iconName, iconBytes, selectedInput, selectedCount, onExported]);
+        helpUrl, dependencies, mobile, iconName, iconBytes, selectedInput, selectedCount, onExported]);
 
     return (
         <ResizableModal
@@ -333,6 +337,13 @@ export function PackageExportModal({ connectionId, vfs, preselect, onClose, onEx
                             placeholder="comma-separated package names"
                         />
                     </FormField>
+                    <label
+                        className="pkg-export__file"
+                        title="Leave this off if its windows, labels or gauges need a large screen: on a phone they can then be left out unless the player asks for them. Its commands, buttons and maps are shown either way."
+                    >
+                        <input type="checkbox" checked={mobile} onChange={e => setMobile(e.target.checked)} />
+                        <span>Its interface fits a phone screen (Mudlet for Android, Mudlet Web)</span>
+                    </label>
 
                     <div className="pkg-export__files">
                         <div className="pkg-export__files-head">

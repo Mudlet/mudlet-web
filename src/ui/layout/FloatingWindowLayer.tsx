@@ -9,9 +9,11 @@ interface FloatingWindowLayerProps {
     manager: WindowManager;
     onDragStateChange: (ds: DragState | null) => void;
     onTitlebarContextMenu: (e: React.MouseEvent) => void;
+    /** Windows laid out but not drawn; see ScriptWindow's `concealed`. */
+    concealed?: (id: string) => boolean;
 }
 
-export function FloatingWindowLayer({ windows, manager, onDragStateChange, onTitlebarContextMenu }: FloatingWindowLayerProps) {
+export function FloatingWindowLayer({ windows, manager, onDragStateChange, onTitlebarContextMenu, concealed }: FloatingWindowLayerProps) {
     const floating = windows.filter(w => !w.docked);
 
     // `zIndexOverride` is set for nested windows: their stacking order must
@@ -29,6 +31,7 @@ export function FloatingWindowLayer({ windows, manager, onDragStateChange, onTit
             lockFloating={w.lockFloating}
             frameTabs={w.frameTabs}
             isMxpFrame={w.isMxpFrame}
+            concealed={concealed?.(w.id)}
             onFocus={()           => manager.bringToFront(w.id)}
             onMoved={(x, y)       => manager.setPosition(w.id, x, y)}
             onResized={(ww, h)    => manager.setSize(w.id, ww, h)}

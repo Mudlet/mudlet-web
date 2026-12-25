@@ -5,6 +5,7 @@ import type { LabelManager, LabelMouseEvent, LabelState, LabelWheelEvent } from 
 import type { MoviePlayer } from './gifMovie';
 import { cssTextToParts, qtDeclarationsToCss, qtAlignmentToFlex, cssEscape } from './qtCss';
 import { labelLinkHref } from './labelLinks';
+import { usePackageUi } from '../PackageUiContext';
 import './LabelOverlay.css';
 
 // Mudlet reports `event.button` as a Qt button *name string* (not an int) — see
@@ -136,10 +137,12 @@ export function LabelOverlay({ manager, parent }: LabelOverlayProps) {
     // this parent so those per-label ordinals stay current.
     const [, setLayerTick] = useState(0);
     useEffect(() => manager.overlayZ.subscribe(parent, () => setLayerTick(t => t + 1)), [manager, parent]);
-    if (labels.length === 0) return null;
+    const packageUi = usePackageUi();
+    const drawn = packageUi ? labels.filter(l => !packageUi.hidden({ kind: 'label', name: l.name })) : labels;
+    if (drawn.length === 0) return null;
     return (
         <div className="label-overlay">
-            {labels.map(l => (
+            {drawn.map(l => (
                 <Label
                     key={l.name}
                     l={l}
