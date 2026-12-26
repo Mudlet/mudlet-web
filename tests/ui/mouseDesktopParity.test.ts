@@ -2,7 +2,7 @@
 // press, between the window's press and release events; a label hands the
 // presses and releases it has no callback for to its window; addMouseEvent
 // entries carry the console's selection and appear in every console's menu.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createElement, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { AnsiAwareBuffer } from '../../src/mud/text/FormatState';
@@ -72,6 +72,24 @@ describe('links run on the press, as TTextEdit::mousePressEvent does', () => {
         link.dispatchEvent(mouse('mousedown', { detail: 2 }));
         link.dispatchEvent(mouse('mouseup', { detail: 2 }));
         expect(log.filter(l => l === 'link')).toHaveLength(1);
+    });
+
+    it('leaves a Control-click to the link menu on a Mac, and runs the link elsewhere', () => {
+        const platform = vi.spyOn(navigator, 'platform', 'get');
+        try {
+            for (const [name, expected] of [['MacIntel', []], ['Win32', ['link']]] as const) {
+                platform.mockReturnValue(name);
+                document.body.replaceChildren();
+                const { log, link } = mainWithLink();
+                const press = mouse('mousedown', { detail: 1, ctrlKey: true });
+                link.dispatchEvent(press);
+                // Or the browser focuses the link, and the next Enter runs it.
+                expect(press.defaultPrevented, name).toBe(true);
+                expect(log.filter(l => l === 'link'), name).toEqual(expected);
+            }
+        } finally {
+            platform.mockRestore();
+        }
     });
 
     it('runs on keyboard activation (a click with no press)', () => {

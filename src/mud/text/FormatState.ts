@@ -21,6 +21,7 @@ import { detachRow, detachRows } from "../../ui/output/outputRows";
 import { appendCells, cellsToHtml, columnAfter } from "./cellRender";
 import { getControlCharacterMode } from "./controlCharacterMode";
 import { getExpectColorSpaceId } from "./colorSpaceId";
+import { isMacPlatform } from "../keybindings/qtKeys";
 
 /** Obey a Linux-console palette OSC (`ESC]P…` / `ESC]R`, see
  *  {@link parseOscPalette}) against the global colour tables. Palette changes
@@ -1875,6 +1876,9 @@ export class AnsiAwareBuffer {
                         element.addEventListener('mousedown', (e) => {
                             if (e.button !== 0) return;
                             e.preventDefault();
+                            // A Mac's Control-click is a right-click: the
+                            // browser sends this press, then contextmenu.
+                            if (e.ctrlKey && isMacPlatform()) return;
                             if (e.detail >= 2 && e.detail % 2 === 0) return;
                             link.onClick!(e);
                         });
