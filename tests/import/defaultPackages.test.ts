@@ -6,6 +6,7 @@ import {
     stockDefaults,
     resolveDefaultPackages,
     connectionHost,
+    gameHost,
     ensureDefaultPackages,
     IRE_MAPPER_GAMES,
     ownUiArrives,
@@ -194,6 +195,23 @@ describe('default packages', () => {
         expect(connectionHost({ mode: 'websocket', url: 'not a url' })).toBeUndefined();
         expect(connectionHost({ mode: 'websocket' })).toBeUndefined();
         expect(connectionHost(undefined)).toBeUndefined();
+    });
+
+    it('drops www. from a websocket URL, but not from a telnet host', () => {
+        // A game's websocket address is on its web server; desktop has no such
+        // profile, and matches a telnet host exactly.
+        expect(connectionHost({ mode: 'websocket', url: 'wss://www.stickmud.com/ws' })).toBe('stickmud.com');
+        expect(connectionHost({ mode: 'mud', host: 'www.stickmud.com' })).toBe('www.stickmud.com');
+    });
+
+    it('goes by a catalogue game\'s name before the address, as Mudlet does', () => {
+        // HostManager::defaultPackages: TGameDetails::findGame(profileName) first.
+        expect(gameHost({ name: 'StickMUD', mode: 'mud', host: 'localhost' })).toBe('stickmud.com');
+        expect(gameHost({ name: 'StickMUD', mode: 'websocket', url: 'wss://relay.example/ws' })).toBe('stickmud.com');
+        // Exact and case-sensitive, like findGame.
+        expect(gameHost({ name: 'stickmud', mode: 'mud', host: 'elephant.org' })).toBe('elephant.org');
+        expect(gameHost({ name: 'Mine', mode: 'mud', host: ' StickMud.COM ' })).toBe('stickmud.com');
+        expect(gameHost(undefined)).toBeUndefined();
     });
 
     describe('brand override', () => {
@@ -461,6 +479,34 @@ describe('default packages', () => {
         });
     });
 
+    describe('ensureDefaultPackages picks one mapper', () => {
+        const fetched = async (conn: Record<string, unknown>, present: string[] = []) => {
+            const urls: string[] = [];
+            vi.stubGlobal('fetch', vi.fn(async (url: string) => { urls.push(url); throw new Error('offline'); }));
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                const id = useAppStore.getState().addConnection(conn as never);
+                useAppStore.setState(s => ({
+                    connectionPackages: { ...s.connectionPackages, [id]: present.map(name => ({ name, installedAt: '' })) },
+                }));
+                await ensureDefaultPackages(id, stubVfs());
+                return urls.filter(u => /mapper/.test(u)).map(u => /mudlet-mapper/.test(u) ? 'mudlet-mapper' : 'generic_mapper');
+            } finally {
+                vi.unstubAllGlobals();
+                vi.restoreAllMocks();
+            }
+        };
+
+        it('gives StickMUD the IRE mapper over its websocket address and by its name', async () => {
+            expect(await fetched({ name: 'Mine', mode: 'websocket', url: 'wss://www.stickmud.com/ws' })).toEqual(['mudlet-mapper']);
+            expect(await fetched({ name: 'StickMUD', mode: 'mud', host: 'www.stickmud.com', port: 7670 })).toEqual(['mudlet-mapper']);
+        });
+
+        it('adds no second mapper to a profile that already has the generic one', async () => {
+            expect(await fetched({ name: 'Mine', mode: 'websocket', url: 'wss://www.stickmud.com/ws' }, ['generic_mapper'])).toEqual([]);
+        });
+    });
+
     describe('setupIreDriverBugfix', () => {
         // Host::setupIreDriverBugfix: a new profile for an IRE game starts with
         // "fix unnecessary linebreaks" on, or every reply after a GA prompt
@@ -492,6 +538,12 @@ describe('default packages', () => {
             const ws = add({ mode: 'websocket', host: undefined, port: undefined, url: 'wss://aetolia.com/socket' });
             setupIreDriverBugfix(ws);
             expect(fixFor(ws)).toBe(true);
+        });
+
+        it('goes by a catalogue game\'s name before the address, as Mudlet does', () => {
+            const id = add({ name: 'Achaea', host: 'localhost' });
+            setupIreDriverBugfix(id);
+            expect(fixFor(id)).toBe(true);
         });
 
         it('leaves every other game alone', () => {
