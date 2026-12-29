@@ -109,4 +109,29 @@ describe('the first map a game offers over Client.Map', () => {
         offer();
         expect(download).toHaveBeenCalledTimes(1);
     });
+
+    it('leaves a room made during the download, which the Download button still replaces', async () => {
+        const realDownload = ScriptingEngine.prototype.downloadMap.bind(engine);
+        (engine as unknown as { downloadMap: unknown }).downloadMap = realDownload;
+        const load = vi.spyOn(session.windows, 'loadMapXml').mockReturnValue(true);
+        let arrive!: (response: Response) => void;
+        const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { arrive = resolve; }));
+        const idle = () => !(engine as unknown as { mapDownloadRunning: boolean }).mapDownloadRunning;
+        try {
+            offer();
+            await vi.waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+            session.windows.mapStore.addRoom(1);
+            arrive(new Response('<map/>'));
+            await vi.waitFor(() => expect(idle()).toBe(true));
+            expect(load).not.toHaveBeenCalled();
+
+            const pressed = realDownload();
+            await vi.waitFor(() => expect(fetched).toHaveBeenCalledTimes(2));
+            arrive(new Response('<map/>'));
+            expect(await pressed).toBe(true);
+            expect(load).toHaveBeenCalledTimes(1);
+        } finally {
+            fetched.mockRestore();
+        }
+    });
 });

@@ -3528,8 +3528,9 @@ export class ScriptingEngine implements EngineHost {
      * into the map store, and raise `sysMapDownloadEvent` once it has parsed
      * successfully. Like Mudlet, `.xml` locations go through the XML map
      * importer and everything else through the binary `.dat` reader.
+     * `onlyIfEmpty` leaves a map that gained rooms during the download alone.
      */
-    async downloadMap(remoteUrl?: string): Promise<boolean> {
+    async downloadMap(remoteUrl?: string, onlyIfEmpty = false): Promise<boolean> {
         if (this.mapDownloadRunning) {
             this.session.events.emit('message',
                 mudletWarn('a map download is already in progress — wait for it to complete before retrying'),
@@ -3554,6 +3555,11 @@ export class ScriptingEngine implements EngineHost {
             } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
                 this.api.printError(`[downloadMap] download failed: ${msg}`);
+                return false;
+            }
+            if (onlyIfEmpty && !this.session.windows.mapStore.isEmpty()) {
+                this.session.events.emit('message',
+                    mudletInfo('... map downloaded but not used, as your map has rooms now.'), 'info', Date.now());
                 return false;
             }
             this.session.events.emit('message',
@@ -3596,7 +3602,7 @@ export class ScriptingEngine implements EngineHost {
         // overwrite the only copy.
         if (windows.lastMapLoadError) return;
         state.patchConnectionProfile(this.connectionId, { offeredMapDecided: true });
-        if (windows.mapStore.isEmpty()) void this.downloadMap();
+        if (windows.mapStore.isEmpty()) void this.downloadMap(undefined, true);
     }
 
     /** The script whose body is running right now (Host's mRunningScript): its
