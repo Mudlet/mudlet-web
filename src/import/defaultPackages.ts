@@ -447,6 +447,9 @@ export async function ensureDefaultPackages(connectionId: string, vfs: ProfileVF
         if (current && (!def.version || current.version === def.version)) continue;
         if (def.replacedBy && installedPackages.some(p => p.name === def.replacedBy)) continue;
         if (!current && def.removable !== false && removedByUser.has(def.name)) continue;
+        // A player who uninstalled the generic mapper may use one of their own.
+        // Not for every `replacedBy`: a loader's names the game's interface.
+        if (!current && def.removable !== false && def.name === MUDLET_MAPPER.name && removedByUser.has(GENERIC_MAPPER.name)) continue;
         try {
             const res = await fetch(def.url);
             if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${def.url}`);

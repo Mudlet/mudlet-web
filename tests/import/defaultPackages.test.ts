@@ -480,7 +480,7 @@ describe('default packages', () => {
     });
 
     describe('ensureDefaultPackages picks one mapper', () => {
-        const fetched = async (conn: Record<string, unknown>, present: string[] = []) => {
+        const fetched = async (conn: Record<string, unknown>, present: string[] = [], uninstalled: string[] = []) => {
             const urls: string[] = [];
             vi.stubGlobal('fetch', vi.fn(async (url: string) => { urls.push(url); throw new Error('offline'); }));
             vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -489,6 +489,7 @@ describe('default packages', () => {
                 useAppStore.setState(s => ({
                     connectionPackages: { ...s.connectionPackages, [id]: present.map(name => ({ name, installedAt: '' })) },
                 }));
+                useAppStore.getState().patchConnectionProfile(id, { uninstalledPackages: uninstalled });
                 await ensureDefaultPackages(id, stubVfs());
                 return urls.filter(u => /mapper/.test(u)).map(u => /mudlet-mapper/.test(u) ? 'mudlet-mapper' : 'generic_mapper');
             } finally {
@@ -504,6 +505,26 @@ describe('default packages', () => {
 
         it('adds no second mapper to a profile that already has the generic one', async () => {
             expect(await fetched({ name: 'Mine', mode: 'websocket', url: 'wss://www.stickmud.com/ws' }, ['generic_mapper'])).toEqual([]);
+        });
+
+        it('adds no mapper beside the player\'s own once they uninstalled the generic one', async () => {
+            const conn = { name: 'Mine', mode: 'websocket', url: 'wss://www.stickmud.com/ws' };
+            expect(await fetched(conn, ['my-mapper'], ['generic_mapper'])).toEqual([]);
+        });
+
+        it('still adds a game\'s loader after the interface it fetches was uninstalled', async () => {
+            const loaders: string[] = [];
+            vi.stubGlobal('fetch', vi.fn(async (url: string) => { loaders.push(url); throw new Error('offline'); }));
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                const id = useAppStore.getState().addConnection({ name: 'Mine', mode: 'mud', host: 'icesus.org', port: 23 });
+                useAppStore.getState().patchConnectionProfile(id, { uninstalledPackages: ['Icesus'] });
+                await ensureDefaultPackages(id, stubVfs());
+                expect(loaders.filter(u => /icesus-loader/.test(u))).toHaveLength(1);
+            } finally {
+                vi.unstubAllGlobals();
+                vi.restoreAllMocks();
+            }
         });
     });
 
