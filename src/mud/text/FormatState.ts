@@ -18,6 +18,7 @@ import {
 } from "./hyperlinkConfig";
 import { applyVisibility, revealSpoiler, spoilerHidden } from "./hyperlinkVisibility";
 import { detachRow, detachRows } from "../../ui/output/outputRows";
+import { openMenuOnLongPress } from "../../ui/output/linkLongPress";
 import { appendCells, cellsToHtml, columnAfter } from "./cellRender";
 import { getControlCharacterMode } from "./controlCharacterMode";
 import { getExpectColorSpaceId } from "./colorSpaceId";
@@ -1903,6 +1904,7 @@ export class AnsiAwareBuffer {
                     e.stopPropagation();
                     link.onContextMenu?.(e);
                 });
+                if (link.onContextMenu) openMenuOnLongPress(element);
                 if (link.onMouseEnter) {
                     element.addEventListener('mouseenter', (e) => { link.onMouseEnter!(e); });
                 }

@@ -35,6 +35,7 @@ import { OSC8_DOCS_DEBOUNCE_MS, OSC8_DOCS_PHRASE, osc8DocumentationExamples } fr
 import { SERVER_WRAP_WIDTH_MAX, SERVER_WRAP_WIDTH_MIN } from '../mud/text/serverWrap';
 import { decodeTelnetByteTags } from '../mud/connection/telnetByteTags';
 import { openOsc8Menu } from '../ui/output/osc8Menu';
+import { keepMenuInWindow } from '../ui/output/popupMenuPosition';
 import { namedColorToState, dechoToAnsiFast, cechoToAnsiFast, hechoToAnsiFast } from '../mud/text/colorParsers';
 import { colorCodes, applyAnsiPalette, DEFAULT_ANSI_PALETTE, setServerRedefineColorsAllowed, getAnsi16Palette, restoreAnsi16Palette } from '../mud/text/colors';
 import { effectiveAmbiguousWidthWide, setAmbiguousWidthWide } from '../mud/text/wcwidth';
@@ -3944,6 +3945,7 @@ export class ScriptingAPI {
             });
 
             document.body.appendChild(menu);
+            keepMenuInWindow(menu);
 
             const dismiss = (e: MouseEvent) => {
                 if (!menu.contains(e.target as Node)) {
