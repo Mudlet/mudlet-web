@@ -90,6 +90,16 @@ describe('the first map a game offers over Client.Map', () => {
         expect(decided()).toBeUndefined();
     });
 
+    it('stays undecided for an offer that is not at a web address, so a later one still downloads', () => {
+        offer({ url: 'file:///home/me/map.xml' });
+        expect(download).not.toHaveBeenCalled();
+        expect(decided()).toBeUndefined();
+        expect(session.windows.mmpMapLocation).toBe('');
+        offer();
+        expect(download).toHaveBeenCalledTimes(1);
+        expect(decided()).toBe(true);
+    });
+
     it('leaves a stored map that could not be read, which looks empty', () => {
         vi.spyOn(session.windows, 'lastMapLoadError', 'get').mockReturnValue('unreadable');
         offer();

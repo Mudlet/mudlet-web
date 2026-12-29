@@ -29,6 +29,13 @@ describe('parseClientMapPayload', () => {
     expect(parseClientMapPayload({ url: 'not a url' })).toBeNull();
   });
 
+  it('accepts only web addresses, like TMap::mmpMapUrl', () => {
+    expect(parseClientMapPayload({ url: 'HTTP://example.com/map.xml' })).toBe('HTTP://example.com/map.xml');
+    for (const url of ['file:///home/me/map.xml', 'ftp://example.com/map.xml', 'data:text/xml,<map/>', 'blob:https://example.com/1']) {
+      expect(parseClientMapPayload({ url })).toBeNull();
+    }
+  });
+
   it('rejects null/undefined/primitives', () => {
     expect(parseClientMapPayload(null)).toBeNull();
     expect(parseClientMapPayload(undefined)).toBeNull();
