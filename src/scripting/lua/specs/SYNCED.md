@@ -6,7 +6,7 @@ every failing spec is a genuine Mudlet Web↔Mudlet parity gap, and re-syncing i
 clean copy + diff.
 
 - Upstream: https://github.com/Mudlet/Mudlet/tree/development/src/mudlet-lua/tests
-- Synced from commit: `ab1a597be48a74c381c8718b354cd0be5d26b251` (2026-12-28)
+- Synced from commit: `1fc7c10bca7c9e6252b646cc38d8de13bba46f22` (2026-12-29)
 
 ## Files
 
