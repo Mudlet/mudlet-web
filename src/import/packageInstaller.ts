@@ -96,9 +96,9 @@ const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04]; // "PK\x03\x04" — local file heade
 
 /** Mudlet accepts both, and treats the name — not the content — as the claim
  *  about what the file is. */
-const archiveExtension = /\.(mpackage|zip)$/i;
+export const archiveExtension = /\.(mpackage|zip)$/i;
 
-function looksLikeZip(buf: Uint8Array): boolean {
+export function looksLikeZip(buf: Uint8Array): boolean {
     if (buf.length < 4) return false;
     return ZIP_MAGIC.every((b, i) => buf[i] === b);
 }
@@ -142,7 +142,7 @@ function sanitizePackageName(name: string): string {
 }
 
 /** Sanitize a package file's name for use as a directory name. */
-function packageNameFromFile(filename: string): string {
+export function packageNameFromFile(filename: string): string {
     return sanitizePackageName(filename) || 'package';
 }
 
@@ -503,6 +503,10 @@ export function preparePackageInstall(
                     continue;
                 }
                 const dest = `${pkgDir}/${path}`;
+                // The archive being installed from may sit in the very folder
+                // it unpacks into - a module's reload does - and an entry of
+                // the same name must not write over the file being read.
+                if (dest === sourcePath) continue;
                 const parent = dest.substring(0, dest.lastIndexOf('/'));
                 if (parent && !vfs.exists(parent)) vfs.mkdir(parent);
                 if (isTextEntry(path)) vfs.writeFile(dest, strFromU8(bytes));
@@ -790,9 +794,16 @@ export function reloadModuleFromVfs(
         const prepared = preparePackageInstall(filename, buf, vfs, {
             kind: 'module', sourcePath: source, readConfig,
         });
-        // The rename lands on the folder the module already has, which is
-        // why a sync's uninstall leaves that folder alone: this is the write
-        // it was left standing for.
+        // The archive may be named otherwise than the module - a versioned
+        // `ui-1.2.mpackage` kept in `ui/`, which is how desktop's export lays it
+        // out - and the install names it from config.lua, as desktop does. What
+        // it unpacks is written into the module's folder over what is there,
+        // never staged and renamed over it, so the archive and the files the
+        // module wrote for itself stay. Only an archive kept in the folder of
+        // its own file name is moved, and then that folder is the one moved,
+        // archive and all, to wherever its config.lua names it. That is also
+        // why a sync's uninstall leaves the module's folder alone: this is the
+        // write it was left standing for.
         prepared.commit();
         if (out) out.manifest = prepared.manifest;
         return prepared.data;

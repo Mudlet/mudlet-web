@@ -3,8 +3,23 @@
 Mudlet Web reads desktop Mudlet's own profile format, so a profile you've built up
 over years — triggers, aliases, scripts, keybindings, buttons, saved variables,
 installed packages, your map, your colours and fonts — comes across as a unit.
-There are three ways to do it, and the right one depends on your browser and on
+There are a few ways to do it, and the right one depends on your browser and on
 whether you plan to keep using desktop Mudlet.
+
+## The quick way — export from desktop Mudlet
+
+If your desktop Mudlet has it, this is one click and works in every browser:
+
+1. Open the profile in desktop Mudlet.
+2. Choose **Toolbox → Export to Mudlet Web** and save the `.zip` it offers.
+3. In Mudlet Web, click **Import .zip…** under your profile list and pick that file.
+
+The export saves the profile first, so nothing you changed since the last save
+is left behind, and it takes the map as it is in memory. It also brings your
+**modules** along — they live outside the profile folder on desktop, which is
+why the routes below have to ask you for them.
+
+The rest of this page is for doing it by hand.
 
 ## Step 1 — find your profile folder
 
@@ -89,14 +104,18 @@ Two things to know:
   GA/EOR off", Unix line endings for commands, how many commands of history to
   keep, the compact input line, F3 search, the caret-switching shortcut, and
   control-character display.
-- The connection: the secure (TLS) connection setting, and the saved character
-  name, which is sent on its own after connecting as desktop does.
+- Connection settings: the game's address and port, secure connection (TLS) and
+  its certificate exceptions, your character name (sent on its own after
+  connecting, as desktop does), the profile description, and the *auto-open*
+  and *auto-reconnect* checkboxes.
 - Your command-line history, so the Up arrow recalls what you typed on desktop.
+- Modules, which stay modules — with their priority and sync setting. A module
+  installed from an `.mpackage` keeps its images and other files.
 - Every other file in the profile folder, into the profile's own filesystem — so
   `io.open`, `lfs`, images, sounds and fonts keep working at the same paths.
-  `current/` and `map/` are the two exceptions, handled as above, along with
-  the small files desktop keeps connection details in (`login`, `password`,
-  `ssl_tsl`, `encoding`), which are read into the profile's settings instead.
+  `current/` and `map/` are handled as above. The small files desktop keeps
+  `login`, `ssl_tsl` and `encoding` in are read into the profile's settings
+  instead, and saved passwords are left out (see below).
 
 ## What doesn't
 
@@ -105,12 +124,14 @@ Two things to know:
   to copy — enter it again on first connect. A password desktop kept in the
   profile folder instead *is* imported, into Mudlet Web's encrypted saved
   logins (you're asked to set them up or unlock them if need be), never as a
-  plain file.
-- **Modules' files elsewhere on your disk.** Mudlet syncs modules to XML files
-  outside the profile; a browser can't keep that link alive. Mudlet Web keeps
-  each module a module, with its own copy of the file inside the profile. If it
-  can't find a module's file in the folder you imported, it asks whether to
-  upload it or drop it.
+  plain file. The profile's other sign-in files — the IRC password, and the
+  password store with its key — are left behind, rather than copied anywhere a
+  script could read them.
+- **The link between a module and its file.** Mudlet syncs a module to a file
+  elsewhere on your disk; a browser can't keep that link alive, so the module's
+  file is copied into the new profile and syncs there instead. If a module's file
+  isn't in what you imported — a folder you picked or zipped yourself rarely has
+  it — Mudlet Web asks you to upload its `.xml` or `.mpackage`, or to drop it.
 - **Older saves.** Only the newest save in `current/` is read, and the rest are
   dropped rather than copied across. Desktop keeps them so you can roll back to
   one; Mudlet Web has no way to load an older save, and a profile's filesystem
@@ -126,12 +147,38 @@ Two things to know:
 ## Going back to desktop Mudlet
 
 **Export profiles…** on the start screen downloads a `.zip` holding one Mudlet
-profile folder per selected profile — the same layout you imported. To use it in
-desktop Mudlet, unzip a profile folder into `~/.config/mudlet/profiles/` (see the
-table above) and start Mudlet; the profile shows up in its list.
+profile folder per selected profile — the same layout you imported. In desktop
+Mudlet, open the **Connect** window, click **Import** and pick the file, or drop
+it on that window. Each profile is added to **My games** with its connection
+details filled in; one whose name is already taken gets a number, so nothing you
+have is overwritten. Click **Connect** to play.
+
+What comes across:
+
+- **Everything in the profile** — scripts, aliases, triggers, timers, keys,
+  buttons, saved variables, settings, packages, the map and your files.
+- **Modules** load as modules again, from the copy inside the profile folder. One
+  set to sync keeps syncing, to that copy.
+- **The connection**: server address and port, secure connection, character
+  name, description, and both connect options. Passwords are not exported:
+  enter yours again in desktop Mudlet.
+- **Session logs** land in the profile's `log` folder.
+
+Desktop Mudlet can't connect through a WebSocket address (`ws://` or `wss://`),
+so a profile that used one is imported without a server address and the import
+says so: enter the game's telnet address and port before connecting.
+
+Unzipping a profile folder into `~/.config/mudlet/profiles/` (see the table
+above) works too. Modules need a desktop Mudlet that has the **Import** button
+to find their files that way; older versions list them but can't load them.
 
 The same zip imports straight back into Mudlet Web, on this address or another
 one — which is also how you move a profile between browsers or machines.
+
+Mudlet for Android opens it too, with **Import** on its profile list. It takes
+one profile per zip, so select a single profile when you export for it. A zip
+from its **Export to a file** imports here the same way, and a server address,
+character or option you changed on the phone comes across with it.
 
 ## If something goes wrong
 

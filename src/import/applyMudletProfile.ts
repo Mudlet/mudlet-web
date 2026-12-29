@@ -4,9 +4,10 @@ import { ProfileVFS } from '../scripting/vfs/ProfileVFS';
 import { saveProfileData } from '../storage/profileVfsData';
 import { saveMap } from '../storage/mapStorage';
 import { saveFolderHandle } from '../scripting/vfs/folderHandleStore';
-import { parseMudletProfile } from './mudletHost';
+import { parseMudletProfile, type MudletProfileIdentity } from './mudletHost';
 import { buildMudletProfileBundle, CONSUMED_PROFILE_FILES, DESKTOP_HISTORY_FILE, readDesktopProfileFiles, type MudletProfileBundle } from './mudletProfileImport';
-import { CONNECTION_SIDECAR_PATH, LEGACY_CONNECTION_SIDECAR_PATH, RETAINED_HOST_PATH, type ConnectionSidecar } from './mudletProfileExport';
+import { CONNECTION_SIDECAR_PATH, LEGACY_CONNECTION_SIDECAR_PATH, RETAINED_HOST_PATH, SIDECAR_FLAGS, SIDECAR_TEXTS, type ConnectionSidecar } from './mudletProfileExport';
+import { decodeProfileData } from './qtProfileData';
 import type { MudConnection } from '../storage/schema';
 import { describeThrown } from '../utils/describeThrown';
 import { DEFAULT_HISTORY_SAVE_SIZE, historyStorageKey, saveHistory } from '../ui/commandHistory';
@@ -34,13 +35,13 @@ export function bundleToConnectionData(bundle: MudletProfileBundle, installedAt:
         // Register the profile's installed packages so package managers (mpkg)
         // and getPackageInfo see them as installed. Stamp the install time here
         // (the bundle leaves it empty to stay pure/deterministic).
-        // A folded-in module's XML path is relative to the profile root until
+        // A folded-in module's paths are relative to the profile root until
         // here, where the new profile's VFS location is known.
         packages: bundle.packages.map(p => {
-            const out = p.installedAt ? p : { ...p, installedAt };
-            return profilePath && out.xmlVfsPath && !out.xmlVfsPath.startsWith('/')
-                ? { ...out, xmlVfsPath: `${profilePath}/${out.xmlVfsPath}` }
-                : out;
+            const out = p.installedAt ? { ...p } : { ...p, installedAt };
+            if (profilePath && out.xmlVfsPath && !out.xmlVfsPath.startsWith('/')) out.xmlVfsPath = `${profilePath}/${out.xmlVfsPath}`;
+            if (profilePath && out.sourcePath && !out.sourcePath.startsWith('/')) out.sourcePath = `${profilePath}/${out.sourcePath}`;
+            return out;
         }),
         profile: bundle.profile.settings,
         // Every saved variable in the imported <VariablePackage> seeds the
@@ -53,21 +54,70 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
+/** A profile data item's text, trimmed; undefined when the file is absent. */
+function profileDataFile(bundle: MudletProfileBundle, item: string): string | undefined {
+    const raw = bundle.files[item];
+    return raw ? decodeProfileData(raw).trim() : undefined;
+}
+
+/** Desktop stores its connection checkboxes as `Qt::CheckState` numbers. */
+const QT_CHECKED = '2';
+
+/** The certificate exceptions desktop keeps as `<Host>` attributes, set ones only. */
+function certificateExceptions(identity: MudletProfileIdentity): Partial<MudConnection> {
+    const out: Partial<MudConnection> = {};
+    if (identity.sslIgnoreExpired) out.sslIgnoreExpired = true;
+    if (identity.sslIgnoreSelfSigned) out.sslIgnoreSelfSigned = true;
+    if (identity.sslIgnoreAll) out.sslIgnoreAll = true;
+    return out;
+}
+
+/** Which desktop file, or `<Host>` attribute, holds each setting a sidecar may
+ *  also carry. */
+const SIDECAR_FLAG_SOURCE: Record<typeof SIDECAR_FLAGS[number], string> = {
+    autoReconnect: 'autologin',
+    reconnectOnDrop: 'autoreconnect',
+    tls: 'ssl_tsl',
+    sslIgnoreExpired: 'sslIgnoreExpired',
+    sslIgnoreSelfSigned: 'sslIgnoreSelfSigned',
+    sslIgnoreAll: 'sslIgnoreAll',
+};
+const SIDECAR_TEXT_SOURCE: Record<typeof SIDECAR_TEXTS[number], string> = {
+    charLoginAccount: 'login',
+    description: 'description',
+};
+
 /**
  * The connection record for an imported bundle.
  *
- * A Mudlet `<Host>` only models a telnet host/port, so that's the default. A
- * profile exported from Mudlet Web also carries `.mudlet/connection.json`, which
- * restores what Mudlet can't express — websocket mode and its ws(s):// URL, the
- * per-profile proxy override, auto-reconnect. Unknown/aliased sidecar values are
- * ignored field by field, so a hand-edited file can't produce a broken profile.
+ * Desktop's Connect dialog keeps each field in a file of its own beside
+ * `current/` (see qtProfileData.ts), and dials what they hold: the
+ * address (`url`, `port`), the character name (`login`), the profile's
+ * `description`, TLS (`ssl_tsl`) and the two checkboxes — `autologin` (open
+ * connected) and `autoreconnect` (redial a dropped connection). The save's
+ * `<Host>` fills in where a file is missing. The password is not among them:
+ * it goes to the credential vault, if anywhere. Mudlet for Android edits the
+ * same files.
+ *
+ * A profile exported from Mudlet Web also carries `.mudlet/connection.json`,
+ * for what desktop's folder can't express — websocket mode and its ws(s):// URL,
+ * the per-profile proxy override. The profile may have been changed on desktop
+ * or Android since, so the sidecar only fills what the files and the save leave
+ * unsaid: websocket mode holds while the `url` file is empty. An earlier
+ * export's sidecar holds the rest too, and outranks any file not changed since
+ * it was written. Unknown/aliased sidecar values are ignored field by field,
+ * so a hand-edited file can't produce a broken profile.
  */
 export function bundleToConnectionRecord(bundle: MudletProfileBundle): Omit<MudConnection, 'id'> {
+    const identity = bundle.profile.connection;
+    const file = (item: string) => profileDataFile(bundle, item);
+    const url = file('url');
+    const port = Number(file('port') || NaN);
     const base: Omit<MudConnection, 'id'> = {
         name: bundle.name,
         mode: 'mud',
-        host: bundle.host ?? '',
-        port: bundle.port ?? 23,
+        host: url || bundle.host || '',
+        port: Number.isInteger(port) && port > 0 && port < 65536 ? port : bundle.port ?? 23,
         // The imported profile's package set is authoritative — see
         // ensureDefaultPackages: no stock defaults are added to a Mudlet-imported
         // profile that doesn't already carry them.
@@ -75,15 +125,17 @@ export function bundleToConnectionRecord(bundle: MudletProfileBundle): Omit<MudC
     };
     // TLS goes through the proxy in `mud` mode, which is what desktop's
     // "secure connection" amounts to here (see MudConnection.tls).
-    if (bundle.tls !== undefined) base.tls = bundle.tls;
-    const id = bundle.profile.connection;
-    if (id.sslIgnoreExpired) base.sslIgnoreExpired = true;
-    if (id.sslIgnoreSelfSigned) base.sslIgnoreSelfSigned = true;
-    if (id.sslIgnoreAll) base.sslIgnoreAll = true;
+    if (bundle.tls) base.tls = true;
+    Object.assign(base, certificateExceptions(identity));
     // Desktop sends this name two seconds after connecting; TextAutoLogin does
     // the same with it, and the GMCP Char.Login path offers it as the account.
     if (bundle.login) base.charLoginAccount = bundle.login;
-    const raw = bundle.files[CONNECTION_SIDECAR_PATH] ?? bundle.files[LEGACY_CONNECTION_SIDECAR_PATH];
+    const description = file('description');
+    if (description) base.description = description;
+    if (file('autologin') === QT_CHECKED) base.autoReconnect = true;
+    if (file('autoreconnect') === QT_CHECKED) base.reconnectOnDrop = true;
+    const sidecarPath = bundle.files[CONNECTION_SIDECAR_PATH] ? CONNECTION_SIDECAR_PATH : LEGACY_CONNECTION_SIDECAR_PATH;
+    const raw = bundle.files[sidecarPath];
     if (!raw) return base;
     let side: ConnectionSidecar;
     try {
@@ -91,14 +143,42 @@ export function bundleToConnectionRecord(bundle: MudletProfileBundle): Omit<MudC
     } catch {
         return base;
     }
+    if (!side || typeof side !== 'object') return base;
+    // An earlier export wrote this sidecar from the live settings, but copied
+    // the connection files out of the VFS as a desktop import had left them, so
+    // a file outranks it only once desktop or Android has changed it since
+    const legacy = (['host', 'port', ...SIDECAR_FLAGS, ...SIDECAR_TEXTS] as string[]).some(key => key in side);
+    const sidecarTime = bundle.fileMtimes?.[sidecarPath];
+    const fresh = (item: string) => {
+        if (!legacy) return true;
+        const time = bundle.fileMtimes?.[item];
+        return time !== undefined && sidecarTime !== undefined && time > sidecarTime;
+    };
+    const current = (item: string) => (fresh(item) ? file(item) : undefined);
+    const said = (source: string) => {
+        // `ssl_tsl` and `login` are read into the bundle, not kept as files
+        // (CONSUMED_PROFILE_FILES), but their times are kept
+        if (source === 'ssl_tsl') return identity.tls !== undefined || (bundle.tls !== undefined && fresh('ssl_tsl'));
+        if (source === 'login') return legacy ? fresh('login') : bundle.login !== undefined;
+        if (source in identity) return identity[source as keyof MudletProfileIdentity] !== undefined;
+        return current(source) !== undefined;
+    };
     const out = { ...base };
-    if (side.mode === 'mud' || side.mode === 'websocket') out.mode = side.mode;
+    if (side.mode === 'websocket' && !current('url')) out.mode = 'websocket';
     if (typeof side.url === 'string') out.url = side.url;
-    if (typeof side.host === 'string') out.host = side.host;
-    if (typeof side.port === 'number' && Number.isFinite(side.port)) out.port = side.port;
+    if (typeof side.host === 'string' && current('url') === undefined) out.host = side.host;
+    if (typeof side.port === 'number' && Number.isFinite(side.port) && current('port') === undefined) out.port = side.port;
     if (typeof side.proxyUrl === 'string') out.proxyUrl = side.proxyUrl;
-    if (typeof side.autoReconnect === 'boolean') out.autoReconnect = side.autoReconnect;
-    if (typeof side.reconnectOnDrop === 'boolean') out.reconnectOnDrop = side.reconnectOnDrop;
+    for (const flag of SIDECAR_FLAGS) {
+        if (said(SIDECAR_FLAG_SOURCE[flag])) continue;
+        if (side[flag] === true) out[flag] = true;
+        else if (side[flag] === false) delete out[flag];
+    }
+    for (const text of SIDECAR_TEXTS) {
+        if (typeof side[text] !== 'string' || said(SIDECAR_TEXT_SOURCE[text])) continue;
+        if (side[text]) out[text] = side[text];
+        else delete out[text];
+    }
     // A websocket profile's address lives in `url`; <Host><url> held it only so
     // the XML stayed valid, and as `host` it would read as a telnet hostname.
     if (out.mode === 'websocket') {
@@ -295,6 +375,7 @@ export async function linkMudletFolder(dir: FileSystemDirectoryHandle): Promise<
         host: profile.connection.host ?? '',
         port: profile.connection.port ?? 23,
         ...(desktop.tls !== undefined ? { tls: desktop.tls } : {}),
+        ...certificateExceptions(profile.connection),
         ...(desktop.login ? { charLoginAccount: desktop.login } : {}),
         mudletLinked: true,
     });
