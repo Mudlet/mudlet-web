@@ -108,15 +108,19 @@ export function isClientGuiRedelivery(
 
 /**
  * Decode a `Client.Map` GMCP payload (the MMP map-location announcement).
- * Mudlet (Host::setMmpMapLocation) only accepts a JSON object with a valid
- * `url`; anything else is silently ignored. Returns null on that same basis.
+ * Mudlet (Host::setMmpMapLocation) only accepts a JSON object whose `url` is an
+ * http or https address (TMap::mmpMapUrl). Returns null for anything else.
  */
 export function parseClientMapPayload(value: unknown): string | null {
     if (!value || typeof value !== 'object') return null;
     const url = (value as { url?: unknown }).url;
     if (typeof url !== 'string' || url.length === 0) return null;
-    try { new URL(url); } catch { return null; }
-    return url;
+    try {
+        const { protocol } = new URL(url);
+        return protocol === 'http:' || protocol === 'https:' ? url : null;
+    } catch {
+        return null;
+    }
 }
 
 /**

@@ -1048,7 +1048,7 @@ Reconciled against the authoritative [Mudlet Event Engine](https://wiki.mudlet.o
 | `sysMapAreaChanged` | ✅ | Whenever the displayed area changes — args: newAreaID, prevAreaID (-1 on initial transition) |
 | `sysMapDeleted` | ✅ | After `deleteMap()` has emptied the map |
 | `sysMapLoaded` | ✅ | After a binary, XML or JSON map has loaded (script `loadMap`/`loadJsonMap`, the mapper's load dialog, a map download); not for a load that fails |
-| `sysMapDownloadEvent` | ✅ | GMCP `Client.Map` records the game's MMP map URL; the map panel then offers "Download map from game" (hamburger menu + empty-state overlay). Fires after the downloaded map parses and loads. Both binary `.dat` and IRE-style `.xml` maps are supported |
+| `sysMapDownloadEvent` | ✅ | GMCP `Client.Map` records the game's MMP map URL; the map panel then offers "Download map from game" (hamburger menu + empty-state overlay). The first one a profile is offered downloads by itself if its map has no rooms, as on desktop. Fires after the downloaded map parses and loads. Both binary `.dat` and IRE-style `.xml` maps are supported |
 | `sysMapWindowMousePressEvent` | ✅ | args: button (1=left, 2=right, 3=middle), x, y |
 | `sysMapperButtonAction` | ✅ | (Mudlet 5.1) The player pressed the client's map button (toolbar, Toolbox menu or shortcut) while a script had `setConfig("mapperButton", "scripted")` — the client leaves the map alone so a UI package can show its own. `"disabled"` greys the button and swallows the press; `"default"` (each session's start) toggles the map as usual |
 
