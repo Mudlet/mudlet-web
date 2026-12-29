@@ -732,7 +732,7 @@ through byte-identical — app stylesheets are also Mudlet Web's brand-styling h
 | `ansi2string(text)` | ✅ | Pure Lua via GUIUtils.lua |
 | `appendBuffer([window])` | ✅ | Appends the clipboard (from `copy()`) as a new line to the named console |
 | `bg([window,] colorname)` | ✅ | Set background color by name |
-| `calcFontSize(size[, family]) \| calcFontSize(windowName)` | ✅ | Canvas-2D monospace cell measurement, falls back to App.css `--font-mono`. Rounded to whole pixels like `QFontMetrics`, so `N * width` lands on a real widget size |
+| `calcFontSize(size[, family]) \| calcFontSize(windowName)` | ✅ | Canvas-2D monospace cell measurement, falls back to App.css `--font-mono`. Rounded to whole pixels like `QFontMetrics`, so `N * width` lands on a real widget size. The height is the row a miniconsole is drawn in, in a stylesheet's font family when one gives it (`TTextEdit { font-family: … }`), which outranks `setFont` as in Qt |
 | `cecho([window,] text)` | ✅ | `<colorname>text` syntax |
 | `cechoLink([window,] text, cmd, hint)` | ✅ | Pure Lua via GUIUtils.lua |
 | `cecho2ansi(text)` | ✅ | Pure Lua via GUIUtils.lua |
@@ -825,7 +825,7 @@ through byte-identical — app stylesheets are also Mudlet Web's brand-styling h
 | `getMainWindowSize()` | ✅ | Returns `window.innerWidth, window.innerHeight` |
 | `getMainWindowInfo()` | ✅ | The main window's logical size, width/height class (compact/medium/expanded), orientation, pointer (`fine`/`coarse`), hover, devicePixelRatio and pixelScale (always 1 — CSS pixels are already logical). A new table each call |
 | `setAdaptiveLayout(owner, adaptive)` | ✅ | Recorded per owner; changes nothing, as a tab's main window always has the tab's shape. Empty owner → `nil, msg` |
-| `getRowCount([window])` | ✅ | JS-exposed |
+| `getRowCount([window])` | ✅ | JS-exposed. A miniconsole's rows are counted in its drawn row height (the `calcFontSize` height) |
 | `getScroll([window])` | ✅ | Returns the scroll position (top-most visible line) |
 | `getScrollBarVisible([name])` | ✅ | (Mudlet 5.0) Whether the window's vertical scroll bar is shown (`enableScrollBar`/`disableScrollBar`) |
 | `getSelection([window])` | ✅ | Bridge.lua wraps `__getSelection` |

@@ -376,6 +376,9 @@ export class WindowManager {
      *  ResizeObserver tick a script blocking the event loop never lets come.
      *  Unset, the sub-console's grid is measured off its panel as main's is. */
     onConsoleGeometryChanged?: (id: string, withChildren?: boolean) => void;
+    /** The font family the style sheets give a console's text, or null. A
+     *  miniconsole is drawn in it over its own font (see {@link notify}). */
+    sheetFontFamily?: (id: string) => string | null;
     /** Set by MapPanel — mirrors Mudlet's signal_mmpMapLocationChanged, which
      *  drives the mapper's "download map" affordance appearing/disappearing. */
     onMmpMapLocationChanged?: (url: string) => void;
@@ -2193,6 +2196,9 @@ export class WindowManager {
         // here — open() ran before this call could see isMiniConsole()==true,
         // so the initial overlayParentId() resolution missed it.
         this.touchOverlayWindows(win);
+        // The layout draws a miniconsole's rows differently (isMiniConsole in
+        // the window list), so it has to hear about the change.
+        this.notify();
     }
 
     isMiniConsole(id: string): boolean {
@@ -2361,12 +2367,13 @@ export class WindowManager {
         return win?.fontFamily ?? null;
     }
 
-    /** Pin a console's rendered row height, in px. Consoles normally lay rows
-     *  out at the stylesheet's `line-height`, which is roomier than the type
-     *  itself; an MXP frame instead has to match Mudlet's row metric
-     *  (`TTextEdit::mFontHeight` = ascent + descent), because its whole geometry
-     *  contract is "this many rows fit in this box". Undefined restores the
-     *  stylesheet default. */
+    /** Pin a console's rendered row height, in px. The main console and user
+     *  windows lay rows out at the stylesheet's `line-height`, which is roomier
+     *  than the type itself; an MXP frame instead has to match Mudlet's row
+     *  metric (`TTextEdit::mFontHeight` = ascent + descent), because its whole
+     *  geometry contract is "this many rows fit in this box". (A miniconsole's
+     *  row follows its font at render instead — see windowRowHeight.)
+     *  Undefined restores the stylesheet default. */
     setLineHeight(id: string, px: number | undefined): boolean {
         const win = this.windows.get(id);
         if (!win) return false;
@@ -3811,16 +3818,31 @@ export class WindowManager {
         return 20 + (this.windows.size % 8) * 30;
     }
 
+    /** A style sheet changed, or moved over other windows: the layout has to
+     *  hear which font its miniconsoles are drawn in now. */
+    refreshSheetFonts(): void {
+        if (this.miniConsoles.size > 0) this.notify();
+    }
+
+    /** The family a miniconsole is drawn in: a style sheet's outranks setFont's,
+     *  as in Qt. The layout draws this family inline and sizes the rows from it,
+     *  so the two cannot part ways. Other windows keep their own. */
+    private drawnFontFamily(id: string, own: string | undefined): string | undefined {
+        if (!this.miniConsoles.has(id) || this.mxpFrameIds.has(id)) return own;
+        return this.sheetFontFamily?.(id) ?? own;
+    }
+
     private notify(): void {
         const arr = [...this.windows.values()]
             .map(({ id, title, kind, visible, x, y, width, height, zIndex, docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex, fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut, cmdLineEnabled, cmdLineStyleSheet, cmdLinePlaceholder, cmdLineValue, cmdLineValueSeq }) => ({
                 id, title, kind, visible, x, y, width, height, zIndex,
                 docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex,
-                fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut,
+                fontSize, fontFamily: this.drawnFontFamily(id, fontFamily), lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut,
                 cmdLineEnabled, cmdLineStyleSheet, cmdLinePlaceholder, cmdLineValue, cmdLineValueSeq,
                 isActiveTab: dockGroup ? this.activeTabGroups.get(dockGroup) === id : undefined,
                 frameTabs: this.frameTabs.get(id),
                 isMxpFrame: this.mxpFrameIds.has(id) || undefined,
+                isMiniConsole: this.miniConsoles.has(id) || undefined,
             }))
             .sort((a, b) => a.zIndex - b.zIndex);
         this.onWindowsChange?.(arr, { ...this.dockExtents });
