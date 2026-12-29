@@ -3543,8 +3543,9 @@ export class ScriptingEngine implements EngineHost {
      * into the map store, and raise `sysMapDownloadEvent` once it has parsed
      * successfully. Like Mudlet, `.xml` locations go through the XML map
      * importer and everything else through the binary `.dat` reader.
+     * `onlyIfEmpty` leaves a map that gained rooms during the download alone.
      */
-    async downloadMap(remoteUrl?: string): Promise<boolean> {
+    async downloadMap(remoteUrl?: string, onlyIfEmpty = false): Promise<boolean> {
         if (this.mapDownloadRunning) {
             this.session.events.emit('message',
                 mudletWarn('a map download is already in progress — wait for it to complete before retrying'),
@@ -3571,6 +3572,11 @@ export class ScriptingEngine implements EngineHost {
                 this.api.printError(`[downloadMap] download failed: ${msg}`);
                 return false;
             }
+            if (onlyIfEmpty && !this.session.windows.mapStore.isEmpty()) {
+                this.session.events.emit('message',
+                    mudletInfo('... map downloaded but not used, as your map has rooms now.'), 'info', Date.now());
+                return false;
+            }
             this.session.events.emit('message',
                 mudletInfo('... map downloaded and stored, now parsing it...'), 'info', Date.now());
             let ok: boolean;
@@ -3594,6 +3600,24 @@ export class ScriptingEngine implements EngineHost {
         } finally {
             this.mapDownloadRunning = false;
         }
+    }
+
+    /**
+     * Mudlet Host::downloadOfferedMapOnce: the first map the game offers downloads
+     * by itself, if the profile's map has no rooms. Decided once per profile,
+     * whichever way it goes; the map panel's Download button stays for later.
+     */
+    private downloadOfferedMapOnce(): void {
+        const { windows } = this.session;
+        const state = useAppStore.getState();
+        if (!windows.mmpMapLocation || state.connectionProfile[this.connectionId]?.offeredMapDecided) return;
+        // Left undecided, for a later offer.
+        if (this.mapDownloadRunning || windows.getMapLoadProgress()) return;
+        // A stored map that could not be read looks empty, and a download would
+        // overwrite the only copy.
+        if (windows.lastMapLoadError) return;
+        state.patchConnectionProfile(this.connectionId, { offeredMapDecided: true });
+        if (windows.mapStore.isEmpty()) void this.downloadMap(undefined, true);
     }
 
     /** The script whose body is running right now (Host's mRunningScript): its
@@ -7133,12 +7157,12 @@ export class ScriptingEngine implements EngineHost {
                 // it was and the message unannounced.
                 if (this.runtimes.lua?.setGmcpValue(path, value, text) !== false) this.emitGmcpEvents(path);
                 // Built-in Client.Map handler — Mudlet Host::setMmpMapLocation.
-                // Records the game's published map URL; the actual download is
-                // user-triggered from the map panel (Mudlet parity: dlgMapper's
-                // Download button only enables once this location is known).
+                // Records the game's published map URL, which the map panel's
+                // Download button needs, and downloads a new profile's first one.
                 if (path.toLowerCase() === 'client.map') {
                     const url = parseClientMapPayload(value);
                     if (url) this.session.windows.setMmpMapLocation(url);
+                    this.downloadOfferedMapOnce();
                 }
                 // Built-in Client.Media handler — Mudlet's GMCP media protocol
                 // (TMedia MediaProtocolGMCP). `Client.Media.Play/Load/Stop/

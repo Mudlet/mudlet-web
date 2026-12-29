@@ -1086,6 +1086,7 @@ export class Console {
         this.history.splice(idx, 1, ...lines);
         if (this.cursorIdx > idx) this.cursorIdx += lines.length - 1;
         this.evict();
+        for (const line of lines) WRAPPED_FROM.set(line, buffer);
         return lines;
     }
 
@@ -1209,6 +1210,21 @@ function wrapBuffer(buf: AnsiAwareBuffer, width: number, indent: number, hanging
             : i === 0 ? buf.wrapIndent : 0;
     });
     return lines;
+}
+
+/** The lines {@link Console.wrapAppendedLine} cut a line into, each mapped to
+ *  the line it was cut from. */
+const WRAPPED_FROM = new WeakMap<AnsiAwareBuffer, AnsiAwareBuffer>();
+
+/**
+ * The line `piece` was cut from when {@link Console.wrapAppendedLine} wrapped
+ * it, or `piece` itself when it is a line that needed no wrapping. Wrapping
+ * makes new buffers, so this is how something that held on to the line as it
+ * arrived (the session log, which writes a line a trigger fed another below
+ * early) recognises the lines it is then shown as.
+ */
+export function wrappedSourceOf(piece: AnsiAwareBuffer): AnsiAwareBuffer {
+    return WRAPPED_FROM.get(piece) ?? piece;
 }
 
 /** How many spaces `text` starts with (TBuffer::wrapIndentWidth). */

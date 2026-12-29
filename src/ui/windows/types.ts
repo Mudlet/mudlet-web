@@ -177,6 +177,9 @@ export interface ScriptWindowRenderData {
     /** Mudlet setCmdLineStyleSheet(name, qss) — Qt QSS for the per-window input.
      *  Translated through cmdLineQssToScopedCss at render time. */
     cmdLineStyleSheet?: string;
+    /** Mudlet setCmdLinePlaceholder(name, text) — the dimmed hint the
+     *  per-window input shows while empty. Absent (or "") for none. */
+    cmdLinePlaceholder?: string;
     /** Mudlet clearCmdLine / printCmdLine seed value. Drives the input's value
      *  one-shot on change so React stays in sync with script writes. */
     cmdLineValue?: string;
@@ -189,4 +192,7 @@ export interface ScriptWindowRenderData {
     frameTabs?: { pages: MxpTabPage[]; active: string };
     /** True for a console backing an MXP `<FRAME>` — draws the frame border. */
     isMxpFrame?: boolean;
+    /** True for a miniconsole (createMiniConsole) — its rows are drawn in
+     *  consoleRowHeight, the height calcFontSize reports. */
+    isMiniConsole?: boolean;
 }

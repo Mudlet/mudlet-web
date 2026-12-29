@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { CLIENT_NAME, CLIENT_VERSION, TERMINAL_TYPE, GIT_COMMIT } from '../../../src/version';
-import { buildNewEnvironVars } from '../../../src/mud/protocol/mnes';
+import { buildNewEnvironVars, newEnvironClientVersion } from '../../../src/mud/protocol/mnes';
 import pkg from '../../../package.json';
 
 // The client's wire identity used to be spelled three ways across four
@@ -34,7 +34,7 @@ describe('client identity', () => {
             false,
         );
         expect(vars).toContainEqual({ name: 'CLIENT_NAME', value: CLIENT_NAME });
-        expect(vars).toContainEqual({ name: 'CLIENT_VERSION', value: CLIENT_VERSION });
+        expect(vars).toContainEqual({ name: 'CLIENT_VERSION', value: newEnvironClientVersion(CLIENT_VERSION) });
         expect(vars).toContainEqual({ name: 'TERMINAL_TYPE', value: TERMINAL_TYPE });
     });
 });

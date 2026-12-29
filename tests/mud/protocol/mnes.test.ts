@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { newEnvironIsReply, mnesIsReplies, encodeMnesIs, buildNewEnvironVars, type MnesVar } from '../../../src/mud/protocol/mnes';
+import { newEnvironIsReply, mnesIsReplies, encodeMnesIs, buildNewEnvironVars, newEnvironClientVersion, type MnesVar } from '../../../src/mud/protocol/mnes';
 import {
   GMCP_IAC,
   GMCP_SB,
@@ -139,6 +139,26 @@ describe('encodeMnesIs', () => {
   it('still emits a VALUE marker for a defined-but-empty variable', () => {
     const frame = encodeMnesIs([{ name: 'CHARSET', value: '' }]);
     expect(frame).toBe(IS(VAR + 'CHARSET' + VALUE));
+  });
+});
+
+// The expected values are what Mudlet's cTelnet::getNewEnvironClientVersion
+// makes of the same version.
+describe('newEnvironClientVersion', () => {
+  it.each([
+    ['1.0.1', '1/0/1'],
+    ['5.1.2-dev', '5/1/2-DEV'],
+    ['4.17.2-testing-pr7058-a6a8b509', '4/17/2-TESTING-PR7058-A6A8B509'],
+    ['1.0.1-beta.2+build 7', '1/0/1-BETA/2-BUILD-7'],
+    ['1.0.1--rc_1', '1/0/1-RC-1'],
+    ['1.0.1-', '1/0/1'],
+  ])('reports %s as %s', (version, reported) => {
+    expect(newEnvironClientVersion(version)).toBe(reported);
+  });
+
+  it('keeps to 40 characters and still ends in a letter or digit', () => {
+    expect(newEnvironClientVersion('1.0.1-' + 'a'.repeat(50))).toBe('1/0/1-' + 'A'.repeat(34));
+    expect(newEnvironClientVersion('1.0.1-' + 'a'.repeat(33) + '.b')).toBe('1/0/1-' + 'A'.repeat(33));
   });
 });
 

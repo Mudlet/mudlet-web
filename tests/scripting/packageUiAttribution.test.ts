@@ -110,6 +110,33 @@ describe('a package\'s style sheet', () => {
         t.session.packageUi.setMobileLayout(false);
         expect(sheet.media).toBe('');
     });
+
+    it.each(['setAppStyleSheet', 'setProfileStyleSheet'])(
+        '%s: gives a miniconsole that stays its font only while it is drawn', set => {
+            let drawn: string | undefined;
+            const wm = t.session.windows;
+            const before = wm.onWindowsChange;
+            wm.onWindowsChange = arr => { drawn = arr.find(w => w.id === 'myChat')?.fontFamily; };
+            try {
+                runAs('Script: MyHud', 'createMiniConsole("myChat", 0, 0, 200, 100)');
+                wm.setFont('myChat', 'Own Mono');
+                runAs('Script: TinyHud', `${set}([[TTextEdit { font-family: "Hud Mono"; }]])`);
+                expect(drawn).toBe('Hud Mono');
+
+                t.session.packageUi.setMobileLayout(true);
+                expect(drawn).toBe('Own Mono');
+                expect(t.run('return getFont("myChat")')).toBe('Hud Mono');
+                runAs('Script: TinyHud', `${set}([[TTextEdit { font-family: "Hud Sans"; }]])`);
+                expect(drawn).toBe('Own Mono');
+
+                t.session.packageUi.setMobileLayout(false);
+                expect(drawn).toBe('Hud Sans');
+            } finally {
+                runAs('Script: TinyHud', `${set}("")`);
+                t.run('deleteMiniConsole("myChat")');
+                wm.onWindowsChange = before;
+            }
+        });
 });
 
 describe('what scripts are told', () => {

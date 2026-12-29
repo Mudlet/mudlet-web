@@ -1,5 +1,6 @@
 import type { MudSession } from '../mud/MudSession';
 import { AnsiAwareBuffer } from '../mud/text/FormatState';
+import { wrappedSourceOf } from '../mud/text/Console';
 import { appendEntries, createSession, updateSession, type LogEntry } from '../storage/logStorage';
 
 /**
@@ -98,6 +99,13 @@ const FLUSH_AT = 500;
  */
 const SKIP_TYPES = new Set(['script-partial']);
 
+/** A line given its place in the file log before it was shown — see
+ *  SessionLogger's logNestingLine. `text` is what goes there, once known. */
+interface EarlyLogLine {
+    line: AnsiAwareBuffer;
+    text: string | null;
+}
+
 /**
  * Records one gameplay session to IndexedDB. Subscribes to the session's
  * `message` event — the single choke point every line of output passes
@@ -119,7 +127,7 @@ export class SessionLogger {
     /** Lines written to the text log but not yet flushed to the VFS. Kept
      *  separate from `buffer` (the IndexedDB batch) because the two flush on
      *  different triggers and the text log has to survive an IDB failure. */
-    private fileBuffer: string[] = [];
+    private fileBuffer: (string | EarlyLogLine)[] = [];
     private seq = 0;
     private totalCount = 0;
     private flushTimer: ReturnType<typeof setInterval> | null = null;
@@ -210,6 +218,9 @@ export class SessionLogger {
         this.flushLogFile();
         this.logFilePath = null;
         this.logHtml = false;
+        // A line logged early has been written; when it is shown, a log
+        // started meanwhile is not to swallow it.
+        this.loggedEarly = new WeakMap();
     }
 
     /** Whether the open file log is HTML rather than plain text. */
@@ -275,10 +286,19 @@ export class SessionLogger {
     /** Append the buffered lines to the log file. ZenFS has no
      *  append mode we can rely on across both backends, so this re-writes the
      *  file with the new tail — hence the buffering. */
-    private flushLogFile(): void {
+    private flushLogFile(settled = true): void {
         if (!this.vfs || !this.logFilePath || this.fileBuffer.length === 0) return;
-        const tail = this.fileBuffer.join('');
-        this.fileBuffer = [];
+        // A line logged early is written once its pass has ended and it has
+        // its final text (see logNestingLine). Mid-pass, everything from it on
+        // waits; between passes (the timer, a stop), it goes as it stands.
+        let upTo = this.fileBuffer.length;
+        if (!settled) {
+            const open = this.fileBuffer.findIndex(c => typeof c !== 'string' && c.text === null);
+            if (open === 0) return;
+            if (open > 0) upTo = open;
+        }
+        const tail = this.fileBuffer.slice(0, upTo).map(c => (typeof c === 'string' ? c : this.earlyLineText(c))).join('');
+        this.fileBuffer = this.fileBuffer.slice(upTo);
         this.appendedSinceFlush = false;
         try {
             const existing = this.vfs.exists(this.logFilePath) ? this.vfs.readFile(this.logFilePath) : '';
@@ -339,23 +359,42 @@ export class SessionLogger {
         }
         // Desktop schedules a flush for it (scheduleLogFlush), rather than
         // leaving it for the next line that is not gagged.
-        if (this.appendedSinceFlush) this.flushLogFile();
+        if (this.appendedSinceFlush) this.flushLogFile(false);
     }
-    /** Lines {@link logNestingLine} wrote out before they were shown, so the
-     *  `message` that shows them later does not log them a second time. */
-    private loggedEarly = new WeakSet<AnsiAwareBuffer>();
+    /** Lines {@link logNestingLine} placed in the log before they were shown,
+     *  by the line as it arrived, so the `message`s that show them later fill
+     *  that place rather than log them a second time. */
+    private loggedEarly = new WeakMap<AnsiAwareBuffer, EarlyLogLine>();
 
     /** A trigger on `outer` fed a line of its own. TBuffer logs a line as the
      *  next one is appended to the buffer, and the fed line is appended below
      *  it while its trigger is still running — so desktop's log has the outer
      *  line first, then what it fed, though here the fed line is shown first
-     *  (the outer one waits for its pass to end). Write it out now; a second
-     *  feed from the same pass finds it already written. */
+     *  (the outer one waits for its pass to end). Its place in the log is taken
+     *  now, above the fed line; a second feed from the same pass finds it taken.
+     *  What goes there is written when the line is shown: by then its triggers
+     *  are done with it and it has been wrapped, and desktop logs the lines a
+     *  wrap makes (TBuffer::wrapLine), not the line as it arrived. */
     private logNestingLine(outer: AnsiAwareBuffer): void {
         if (!this.logFilePath || this.loggedEarly.has(outer)) return;
         this.commitPendingLine();
-        this.loggedEarly.add(outer);
-        if (!outer.deleted) this.fileBuffer.push(this.logText(outer));
+        const early: EarlyLogLine = { line: outer, text: null };
+        this.loggedEarly.set(outer, early);
+        this.fileBuffer.push(early);
+    }
+
+    /** A line logged early that is being shown, as itself or as one of the
+     *  lines its wrap made: written into its place. Pieces come in order. */
+    private fillEarlyLine(early: EarlyLogLine, shown: AnsiAwareBuffer): void {
+        early.text = (early.text ?? '') + (shown.deleted ? '' : this.logText(shown));
+    }
+
+    /** What an early line's place holds: what it was shown as, or — written
+     *  before it was (a stop mid-pass, or it was never shown) — the line as it
+     *  stands, unless a trigger deleted it. */
+    private earlyLineText(early: EarlyLogLine): string {
+        if (early.text !== null) return early.text;
+        return early.line.deleted ? '' : this.logText(early.line);
     }
 
     private capture(
@@ -378,7 +417,10 @@ export class SessionLogger {
             plain: buffer.text,
         });
         this.totalCount++;
-        if (this.logFilePath && entryType !== 'appendLog' && !this.loggedEarly.has(buffer)) {
+        const early = this.logFilePath && entryType !== 'appendLog' ? this.loggedEarly.get(wrappedSourceOf(buffer)) : undefined;
+        if (early) {
+            this.fillEarlyLine(early, buffer);
+        } else if (this.logFilePath && entryType !== 'appendLog') {
             const held = joinedTo?.length ? this.pendingLog.findIndex(p => p.line === joinedTo[0]) : -1;
             if (held >= 0) {
                 // A command written onto the held-back prompt line: log() called
@@ -391,7 +433,8 @@ export class SessionLogger {
                 this.pendingLog = [{ line: buffer, text: this.logText(buffer), isPrompt }];
             }
         }
-        if (this.buffer.length >= FLUSH_AT) void this.flush();
+        // Mid-pass, possibly: a line logged early may not have its text yet.
+        if (this.buffer.length >= FLUSH_AT) void this.flush(false);
     }
 
     /**
@@ -412,9 +455,10 @@ export class SessionLogger {
         }
     }
 
-    /** Persist any buffered lines and bump the session's end time/count. */
-    flush(): Promise<void> {
-        this.flushLogFile();
+    /** Persist any buffered lines and bump the session's end time/count.
+     *  `settled` is false for a flush that may run inside a trigger pass. */
+    flush(settled = true): Promise<void> {
+        this.flushLogFile(settled);
         this.flushing = this.flushing.then(() => this.doFlush());
         return this.flushing;
     }

@@ -97,10 +97,16 @@ export class QssWidgetTree {
         return node(WIDGET, 'MainFrame', h);
     }
 
-    /** The TTextEdit a console draws its text in. */
-    textNode(name: string): QssNode | null {
+    /** The TTextEdit a console draws its text in; `withProfileSheet` false leaves
+     *  the profile's sheet out of the cascade. */
+    textNode(name: string, withProfileSheet = true): QssNode | null {
         const console = this.consoleNode(name);
         if (!console) return null;
+        if (!withProfileSheet) {
+            let root = console;
+            while (root.parent) root = root.parent;
+            root.sheet = undefined;
+        }
         const display = node(WIDGET, 'MainDisplay', this.mainFrame(console));
         const splitter = node(['TSplitter', 'QSplitter', ...FRAME], '', display);
         return node(['TTextEdit', ...WIDGET], '', splitter);

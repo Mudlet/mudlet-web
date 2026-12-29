@@ -739,7 +739,7 @@ through byte-identical — app stylesheets are also Mudlet Web's brand-styling h
 | `ansi2string(text)` | ✅ | Pure Lua via GUIUtils.lua |
 | `appendBuffer([window])` | ✅ | Appends the clipboard (from `copy()`) as a new line to the named console |
 | `bg([window,] colorname)` | ✅ | Set background color by name |
-| `calcFontSize(size[, family]) \| calcFontSize(windowName)` | ✅ | Canvas-2D monospace cell measurement, falls back to App.css `--font-mono`. Rounded to whole pixels like `QFontMetrics`, so `N * width` lands on a real widget size |
+| `calcFontSize(size[, family]) \| calcFontSize(windowName)` | ✅ | Canvas-2D monospace cell measurement, falls back to App.css `--font-mono`. Rounded to whole pixels like `QFontMetrics`, so `N * width` lands on a real widget size. The height is the row a miniconsole is drawn in, in a stylesheet's font family when one gives it (`TTextEdit { font-family: … }`), which outranks `setFont` as in Qt |
 | `cecho([window,] text)` | ✅ | `<colorname>text` syntax |
 | `cechoLink([window,] text, cmd, hint)` | ✅ | Pure Lua via GUIUtils.lua |
 | `cecho2ansi(text)` | ✅ | Pure Lua via GUIUtils.lua |
@@ -832,7 +832,7 @@ through byte-identical — app stylesheets are also Mudlet Web's brand-styling h
 | `getMainWindowSize()` | ✅ | Returns `window.innerWidth, window.innerHeight` |
 | `getMainWindowInfo()` | ✅ | The main window's logical size, width/height class (compact/medium/expanded), orientation, pointer (`fine`/`coarse`), hover, devicePixelRatio and pixelScale (always 1 — CSS pixels are already logical). A new table each call |
 | `setAdaptiveLayout(owner, adaptive)` | ✅ | Recorded per owner; changes nothing, as a tab's main window always has the tab's shape. Empty owner → `nil, msg` |
-| `getRowCount([window])` | ✅ | JS-exposed |
+| `getRowCount([window])` | ✅ | JS-exposed. A miniconsole's rows are counted in its drawn row height (the `calcFontSize` height) |
 | `getScroll([window])` | ✅ | Returns the scroll position (top-most visible line) |
 | `getScrollBarVisible([name])` | ✅ | (Mudlet 5.0) Whether the window's vertical scroll bar is shown (`enableScrollBar`/`disableScrollBar`) |
 | `getSelection([window])` | ✅ | Bridge.lua wraps `__getSelection` |
@@ -1055,7 +1055,7 @@ Reconciled against the authoritative [Mudlet Event Engine](https://wiki.mudlet.o
 | `sysMapAreaChanged` | ✅ | Whenever the displayed area changes — args: newAreaID, prevAreaID (-1 on initial transition) |
 | `sysMapDeleted` | ✅ | After `deleteMap()` has emptied the map |
 | `sysMapLoaded` | ✅ | After a binary, XML or JSON map has loaded (script `loadMap`/`loadJsonMap`, the mapper's load dialog, a map download); not for a load that fails |
-| `sysMapDownloadEvent` | ✅ | GMCP `Client.Map` records the game's MMP map URL; the map panel then offers "Download map from game" (hamburger menu + empty-state overlay). Fires after the downloaded map parses and loads. Both binary `.dat` and IRE-style `.xml` maps are supported |
+| `sysMapDownloadEvent` | ✅ | GMCP `Client.Map` records the game's MMP map URL; the map panel then offers "Download map from game" (hamburger menu + empty-state overlay). The first one a profile is offered downloads by itself if its map has no rooms, as on desktop. Fires after the downloaded map parses and loads. Both binary `.dat` and IRE-style `.xml` maps are supported |
 | `sysMapWindowMousePressEvent` | ✅ | args: button (1=left, 2=right, 3=middle), x, y |
 | `sysMapperButtonAction` | ✅ | (Mudlet 5.1) The player pressed the client's map button (toolbar, Toolbox menu or shortcut) while a script had `setConfig("mapperButton", "scripted")` — the client leaves the map alone so a UI package can show its own. `"disabled"` greys the button and swallows the press; `"default"` (each session's start) toggles the map as usual |
 

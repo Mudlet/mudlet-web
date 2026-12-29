@@ -1908,6 +1908,12 @@ export class MudClient {
                 ahead = stripped;
                 promptStartPosted = true;
             }
+            // Desktop then posts it through printOnDisplay, so translateToPlainText's
+            // custom escape pass sees it as it sees the rest of the read: a frame
+            // in it is taken out and reported, and one it leaves open (or a
+            // delimiter it cuts short) carries on into the text after the change.
+            if (this.customEscape?.active) ahead = this.customEscape.process(ahead);
+            if (ahead.length === 0) return;
             this.decodeAndAssemble(ahead, false, ts);
             this.flushMessageBuffer();
         };
@@ -1922,6 +1928,19 @@ export class MudClient {
         // GA — a run with no marker after it is never touched.
         // TBuffer::translateToPlainText takes a game's own in-band escapes out
         // before any ANSI is parsed, raising sysCustomEscapeReceived for each.
+        // Desktop marks a GA/EOR run with a trailing '\xff' byte, and
+        // processCustomEscapeStream pops that byte off before it parses, so the
+        // marker can never be swallowed into a frame's header or body or held
+        // back as the start of a split delimiter. Here the marker never enters
+        // the text at all — it is `hasPrompt` — so the same holds by
+        // construction: a frame left open at a prompt keeps reading into the
+        // next run, a delimiter cut short at it is carried, and the visible
+        // text before either is still posted as the prompt. (Desktop then never
+        // puts the popped byte back — `strippedPromptMarker` is set and not
+        // read — so with delimiters registered its GA prompts stop being
+        // prompts. That is a defect, not behaviour to match: no spec asks for
+        // it, and losing isPrompt() and prompt triggers would break the game
+        // the delimiters exist for.)
         if (this.customEscape?.active) sanitized = this.customEscape.process(sanitized);
         if (hasPrompt && !promptStartPosted) sanitized = this.assembler.stripPromptBlockNewline(sanitized);
         if (hasPrompt && debugGaEnabled()) {

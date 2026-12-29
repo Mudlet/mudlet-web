@@ -13,6 +13,7 @@ import { useProfileField } from '../../storage';
 import { resolveSearchEngine } from '../../storage/schema';
 import { isClearSplitClick, splitUpperPaneHeight } from './clearSplit';
 import { clickMadeSelection } from './selectionGesture';
+import { monoFontStack } from '../../utils/fontLoader';
 
 const MIN_STICKY_HEIGHT = 40;
 /** The drag handle's CSS height: it is drawn over the top of the lower pane,
@@ -242,7 +243,9 @@ export function StickyOutputPanel({
         document.addEventListener('mouseup', onUp);
     };
 
-    const containerClass = ['output-container', className].filter(Boolean).join(' ');
+    // A pinned row height (a miniconsole, an MXP frame) leaves no leading
+    // around the text, so the runs drop the padding that otherwise fills it.
+    const containerClass = ['output-container', lineHeight ? 'output-container--pinned-rows' : '', className].filter(Boolean).join(' ');
 
     // Mudlet wrap indents: continuation lines are indented by wrapHangingIndent
     // (CSS padding-left), and newline-started lines by wrapIndent — expressed
@@ -272,7 +275,7 @@ export function StickyOutputPanel({
         ...(backgroundExtra ?? {}),
         ...(foreground ? { color: foreground } : {}),
         ...(fontSize ? { fontSize: `${fontSize}pt` } : {}),
-        ...(fontFamily ? { fontFamily: `${fontFamily}, monospace` } : {}),
+        ...(fontFamily ? { fontFamily: monoFontStack(fontFamily) } : {}),
         ...(lineHeight ? { lineHeight: `${lineHeight}px` } : {}),
         ...wrapCols,
         ...indentStyle,
@@ -319,7 +322,8 @@ export function StickyOutputPanel({
                     ...(backgroundExtra ?? {}),
                     ...(foreground ? { color: foreground } : {}),
                     ...(fontSize ? { fontSize: `${fontSize}pt` } : {}),
-                    ...(fontFamily ? { fontFamily: `${fontFamily}, monospace` } : {}),
+                    ...(fontFamily ? { fontFamily: monoFontStack(fontFamily) } : {}),
+                    ...(lineHeight ? { lineHeight: `${lineHeight}px` } : {}),
                     ...wrapCols,
                     ...indentStyle,
                 }}

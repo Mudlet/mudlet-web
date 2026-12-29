@@ -6,6 +6,7 @@ import {
     stockDefaults,
     resolveDefaultPackages,
     connectionHost,
+    gameHost,
     ensureDefaultPackages,
     IRE_MAPPER_GAMES,
     ownUiArrives,
@@ -66,6 +67,7 @@ const ARCHIVE_PATHS: Record<string, string> = {
     'icesus-loader.mpackage': 'src/import/defaults/icesus-loader/icesus-loader.mpackage',
     'mg-loader.mpackage': 'src/import/defaults/mg-loader/mg-loader.mpackage',
     'MedBootstrap.mpackage': 'src/import/defaults/MedBootstrap/MedBootstrap.mpackage',
+    'RetroBootstrap.mpackage': 'src/import/defaults/RetroBootstrap/RetroBootstrap.mpackage',
 };
 
 /** What a profile on `host` ends up with. Defaults to a newly-created profile —
@@ -195,6 +197,23 @@ describe('default packages', () => {
         expect(connectionHost(undefined)).toBeUndefined();
     });
 
+    it('drops www. from a websocket URL, but not from a telnet host', () => {
+        // A game's websocket address is on its web server; desktop has no such
+        // profile, and matches a telnet host exactly.
+        expect(connectionHost({ mode: 'websocket', url: 'wss://www.stickmud.com/ws' })).toBe('stickmud.com');
+        expect(connectionHost({ mode: 'mud', host: 'www.stickmud.com' })).toBe('www.stickmud.com');
+    });
+
+    it('goes by a catalogue game\'s name before the address, as Mudlet does', () => {
+        // HostManager::defaultPackages: TGameDetails::findGame(profileName) first.
+        expect(gameHost({ name: 'StickMUD', mode: 'mud', host: 'localhost' })).toBe('stickmud.com');
+        expect(gameHost({ name: 'StickMUD', mode: 'websocket', url: 'wss://relay.example/ws' })).toBe('stickmud.com');
+        // Exact and case-sensitive, like findGame.
+        expect(gameHost({ name: 'stickmud', mode: 'mud', host: 'elephant.org' })).toBe('elephant.org');
+        expect(gameHost({ name: 'Mine', mode: 'mud', host: ' StickMud.COM ' })).toBe('stickmud.com');
+        expect(gameHost(undefined)).toBeUndefined();
+    });
+
     describe('brand override', () => {
         const brandPkg = { name: 'brand-mapper', filename: 'brand-mapper.mpackage', url: 'blob:brand' };
 
@@ -250,7 +269,7 @@ describe('default packages', () => {
         }
         expect(ALL_DEFAULTS.map(d => d.name))
             .toEqual(['run-lua-code', 'echo', 'enable-accessibility', 'deleteOldProfiles', 'mudlet-mapper', 'generic_mapper', 'mpkg', 'gui-drop', 'mudlet-base-ui',
-                'CF_Loader', 'icesus-loader', 'mg-loader', 'MedBootstrap']);
+                'CF_Loader', 'icesus-loader', 'mg-loader', 'MedBootstrap', 'RetroBootstrap']);
     });
 
     describe('game loaders', () => {
@@ -264,7 +283,11 @@ describe('default packages', () => {
             'mg.morgengrauen.info': 'mg-loader',
             'morgengrauen.info': 'mg-loader',
             'medievia.com': 'MedBootstrap',
+            'retromud.org': 'RetroBootstrap',
         };
+        // The loaders whose own packages bring the game's mapper, so the
+        // profile gets no generic_mapper (HostManager::defaultPackages).
+        const BRINGS_MAPPER = new Set(['retromud.org']);
         const loaderNames = new Set(Object.values(LOADERS));
 
         it('installs the game\'s loader on the game\'s hosts', () => {
@@ -282,7 +305,13 @@ describe('default packages', () => {
                 expect(gameLoader(host), `host ${host}`).toBeDefined();
                 expect(ownUiArrives(host, true), `host ${host}`).toBe(true);
             }
-            expect(Object.keys(LOADERS).sort()).toEqual([...LOADER_UI_HOSTS].sort());
+            // ...and no loader for a game the catalogue knows otherwise. The
+            // runtime and game-catalogue syncs land as separate PRs, so a loader
+            // may arrive before its game is listed; that one has nothing to check.
+            const catalogued = new Set(BUNDLED_GAMES.flatMap(g => [g.hostUrl, ...(g.alternateHostUrls ?? [])]));
+            for (const host of Object.keys(LOADERS).filter(h => catalogued.has(h))) {
+                expect(LOADER_UI_HOSTS, `host ${host}`).toContain(host);
+            }
         });
 
         it('installs no loader anywhere else', () => {
@@ -302,9 +331,16 @@ describe('default packages', () => {
             // setupPreInstallPackages adds generic_mapper whenever the IRE mapper
             // isn't picked. The Icesus and MorgenGrauen packages the loaders
             // fetch remove it themselves; nothing here second-guesses that.
-            for (const host of Object.keys(LOADERS)) {
+            for (const host of Object.keys(LOADERS).filter(h => !BRINGS_MAPPER.has(h))) {
                 expect(namesFor(host), `host ${host}`).toContain('generic_mapper');
             }
+        });
+
+        it('gives RetroMUD no generic_mapper, as its loader brings the game\'s own', () => {
+            const names = namesFor('retromud.org');
+            expect(names).toContain('RetroBootstrap');
+            expect(names).not.toContain('generic_mapper');
+            expect(names).not.toContain('mudlet-mapper');
         });
 
         it('installs the loader on established profiles too, like every default but the starter UI', () => {
@@ -443,6 +479,55 @@ describe('default packages', () => {
         });
     });
 
+    describe('ensureDefaultPackages picks one mapper', () => {
+        const fetched = async (conn: Record<string, unknown>, present: string[] = [], uninstalled: string[] = []) => {
+            const urls: string[] = [];
+            vi.stubGlobal('fetch', vi.fn(async (url: string) => { urls.push(url); throw new Error('offline'); }));
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                const id = useAppStore.getState().addConnection(conn as never);
+                useAppStore.setState(s => ({
+                    connectionPackages: { ...s.connectionPackages, [id]: present.map(name => ({ name, installedAt: '' })) },
+                }));
+                useAppStore.getState().patchConnectionProfile(id, { uninstalledPackages: uninstalled });
+                await ensureDefaultPackages(id, stubVfs());
+                return urls.filter(u => /mapper/.test(u)).map(u => /mudlet-mapper/.test(u) ? 'mudlet-mapper' : 'generic_mapper');
+            } finally {
+                vi.unstubAllGlobals();
+                vi.restoreAllMocks();
+            }
+        };
+
+        it('gives StickMUD the IRE mapper over its websocket address and by its name', async () => {
+            expect(await fetched({ name: 'Mine', mode: 'websocket', url: 'wss://www.stickmud.com/ws' })).toEqual(['mudlet-mapper']);
+            expect(await fetched({ name: 'StickMUD', mode: 'mud', host: 'www.stickmud.com', port: 7670 })).toEqual(['mudlet-mapper']);
+        });
+
+        it('adds no second mapper to a profile that already has the generic one', async () => {
+            expect(await fetched({ name: 'Mine', mode: 'websocket', url: 'wss://www.stickmud.com/ws' }, ['generic_mapper'])).toEqual([]);
+        });
+
+        it('adds no mapper beside the player\'s own once they uninstalled the generic one', async () => {
+            const conn = { name: 'Mine', mode: 'websocket', url: 'wss://www.stickmud.com/ws' };
+            expect(await fetched(conn, ['my-mapper'], ['generic_mapper'])).toEqual([]);
+        });
+
+        it('still adds a game\'s loader after the interface it fetches was uninstalled', async () => {
+            const loaders: string[] = [];
+            vi.stubGlobal('fetch', vi.fn(async (url: string) => { loaders.push(url); throw new Error('offline'); }));
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                const id = useAppStore.getState().addConnection({ name: 'Mine', mode: 'mud', host: 'icesus.org', port: 23 });
+                useAppStore.getState().patchConnectionProfile(id, { uninstalledPackages: ['Icesus'] });
+                await ensureDefaultPackages(id, stubVfs());
+                expect(loaders.filter(u => /icesus-loader/.test(u))).toHaveLength(1);
+            } finally {
+                vi.unstubAllGlobals();
+                vi.restoreAllMocks();
+            }
+        });
+    });
+
     describe('setupIreDriverBugfix', () => {
         // Host::setupIreDriverBugfix: a new profile for an IRE game starts with
         // "fix unnecessary linebreaks" on, or every reply after a GA prompt
@@ -474,6 +559,12 @@ describe('default packages', () => {
             const ws = add({ mode: 'websocket', host: undefined, port: undefined, url: 'wss://aetolia.com/socket' });
             setupIreDriverBugfix(ws);
             expect(fixFor(ws)).toBe(true);
+        });
+
+        it('goes by a catalogue game\'s name before the address, as Mudlet does', () => {
+            const id = add({ name: 'Achaea', host: 'localhost' });
+            setupIreDriverBugfix(id);
+            expect(fixFor(id)).toBe(true);
         });
 
         it('leaves every other game alone', () => {

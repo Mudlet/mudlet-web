@@ -424,6 +424,10 @@ export interface ProfileSettings {
      *  package is (re)installed. Recorded for every uninstall — non-default
      *  names are inert. */
     uninstalledPackages?: string[];
+    /** Set once the game's first `Client.Map` offer has been acted on: its map
+     *  downloaded by itself, or was left alone because the profile's map had
+     *  rooms (Mudlet's `offeredMapDecided` profile item). */
+    offeredMapDecided?: boolean;
     /** Catch-all bag for Mudlet `setConfig`/`getConfig` option keys that have no
      *  dedicated structured home above (accessibility, input-line, and other
      *  preferences Mudlet Web persists for round-trip fidelity but does not yet act
