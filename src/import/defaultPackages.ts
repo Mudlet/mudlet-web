@@ -2,7 +2,7 @@ import type { ProfileVFS } from '../scripting/vfs/ProfileVFS';
 import { useAppStore } from '../storage/appStore';
 import { getBrand } from '../branding';
 import { installPackageFromBytes } from './packageInstaller';
-import { gameOwnUi } from '../mud/games/bundledGames';
+import { findBundledGame, gameOwnUi } from '../mud/games/bundledGames';
 // `./defaults/` is a vendored mirror of Mudlet's `src/packages/` — every package
 // it preinstalls, one directory each, holding the `.mpackage` archive and the
 // sources it was built from (see scripts/sync-mudlet-lua.mjs). Vendoring is not
@@ -54,7 +54,8 @@ interface DefaultPackage {
     /** For a loader that fetches a game's interface and then uninstalls itself:
      *  that interface's package name. A profile that already has it is skipped,
      *  so backfilling the loader into an existing profile can't re-download and
-     *  reinstall an interface the player set up by hand. */
+     *  reinstall an interface the player set up by hand. Also keeps a second
+     *  mapper out of a profile that already has one. */
     replacedBy?: string;
 }
 
@@ -78,7 +79,7 @@ const DELETE_OLD_PROFILES: DefaultPackage = {
 };
 /** Mudlet's IRE/`mmp` mapper. Drives the map from `gmcp.Room.Info` with no setup. */
 const MUDLET_MAPPER: DefaultPackage = {
-    name: 'mudlet-mapper', filename: 'mudlet-mapper.xml', url: mudletMapperUrl,
+    name: 'mudlet-mapper', filename: 'mudlet-mapper.xml', url: mudletMapperUrl, replacedBy: 'generic_mapper',
 };
 /** Mudlet's fallback mapper: works anywhere, but needs `map basics` configuring.
  *  `version` is declared so bumping the vendored archive reinstalls it into
@@ -231,7 +232,7 @@ export function setupIreDriverBugfix(connectionId: string): void {
     const state = useAppStore.getState();
     const conn = state.connections.find(c => c.id === connectionId);
     if (!conn || conn.mudletImported || conn.mudletLinked) return;
-    const host = connectionHost(conn);
+    const host = gameHost(conn);
     if (!host || !IRE_DRIVER_BUGFIX_GAMES.includes(host)) return;
     const config = state.connectionProfile[connectionId]?.config;
     if (config?.fixUnnecessaryLinebreaks !== undefined) return;
@@ -367,7 +368,10 @@ export function resolveDefaultPackages(
     return brandPackages ?? stockDefaults(host, conn, serverGuiAccepted);
 }
 
-/** Hostname `stockDefaults` matches its game lists against, lowercased. */
+/** The host a connection dials, as the game lists spell it: lowercased, and for a
+ *  websocket URL without a leading `www.`, since that address is on the game's web
+ *  server (`wss://www.stickmud.com/ws`). A telnet host is matched as it is, as
+ *  desktop does. */
 export function connectionHost(conn: { mode?: string; host?: string; url?: string } | undefined): string | undefined {
     if (!conn) return undefined;
     // 'mud' mode stores host/port directly; 'websocket' mode only has a URL, so
@@ -375,10 +379,18 @@ export function connectionHost(conn: { mode?: string; host?: string; url?: strin
     if (conn.host) return conn.host.trim().toLowerCase() || undefined;
     if (!conn.url) return undefined;
     try {
-        return new URL(conn.url).hostname.toLowerCase() || undefined;
+        return new URL(conn.url).hostname.toLowerCase().replace(/^www\./, '') || undefined;
     } catch {
         return undefined;
     }
+}
+
+/** Hostname `stockDefaults` matches its game lists against. A profile named after a
+ *  catalogue game is that game whatever address it dials, as in desktop's
+ *  `HostManager::defaultPackages`; any other goes by its address. */
+export function gameHost(conn: { name?: string; mode?: string; host?: string; url?: string } | undefined): string | undefined {
+    const game = conn?.name ? findBundledGame(conn.name) : null;
+    return game ? game.hostUrl.toLowerCase() : connectionHost(conn);
 }
 
 /**
@@ -422,7 +434,7 @@ export async function ensureDefaultPackages(connectionId: string, vfs: ProfileVF
     const installedPackages = state.connectionPackages[connectionId] ?? [];
     const removedByUser = new Set(state.connectionProfile[connectionId]?.uninstalledPackages ?? []);
     // BrandPackage is shape-compatible with DefaultPackage, plus `removable`.
-    const host = connectionHost(conn);
+    const host = gameHost(conn);
     // Same undefined-means-true as the Client.GUI handler that reads it.
     const serverGuiAccepted = state.connectionProfile[connectionId]?.allowMudPackageInstall !== false;
     const defaults = resolveDefaultPackages(getBrand().packages, host, conn, serverGuiAccepted);
@@ -435,6 +447,9 @@ export async function ensureDefaultPackages(connectionId: string, vfs: ProfileVF
         if (current && (!def.version || current.version === def.version)) continue;
         if (def.replacedBy && installedPackages.some(p => p.name === def.replacedBy)) continue;
         if (!current && def.removable !== false && removedByUser.has(def.name)) continue;
+        // A player who uninstalled the generic mapper may use one of their own.
+        // Not for every `replacedBy`: a loader's names the game's interface.
+        if (!current && def.removable !== false && def.name === MUDLET_MAPPER.name && removedByUser.has(GENERIC_MAPPER.name)) continue;
         try {
             const res = await fetch(def.url);
             if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${def.url}`);
