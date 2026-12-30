@@ -531,6 +531,33 @@ describe('qtCss Qt image translation', () => {
         expect(rewriteQtSelectors('/* c */QDockWidget { background: url(/x/*/a*/.png); }')).toContain('url(/x/*/a*/.png)');
     });
 
+    it('does not turn a comment inside a selector into a descendant', () => {
+        const rule = (sel: string) => rewriteQtSelectors(`${sel} { color: red }`);
+        const hover = rule('QPushButton:hover');
+        expect(hover).toContain('.btn:hover');
+        expect(rule('QPushButton/* c */:hover')).toBe(hover);
+        expect(rule('QPushButton/* a *//* b */:/* c */hover')).toBe(hover);
+        expect(rule('QWidget/* c */#widget_panel')).toBe(rule('QWidget#widget_panel'));
+        expect(rule('QDockWidget/* c */::title')).toBe(rule('QDockWidget::title'));
+        // A label's own sheet reads it the same.
+        expect(cssTextToParts('QLabel/* c */:hover { color: red }').scoped).toEqual([{ pseudo: ':hover', declarations: ' color: red ' }]);
+    });
+
+    it('does not join the tokens either side of a comment', () => {
+        const val = (v: string) => qtDeclarationsToCss(`x: ${v}`).slice('x: '.length);
+        expect(qtDeclarationsToCss('border: 1px/**/solid/* a *//* b */red')).toBe('border: 1px solid red');
+        expect(qtDeclarationsToCss('padding: 1/**/2/**/-3/**/.5')).toBe('padding: 1px 2px -3px .5');
+        expect(val('50%/**/50%')).toBe('50% 50%');
+        expect(val('rgb(1,2,3)/**/solid')).toBe('rgb(1,2,3) solid');
+        expect(val('a/**/(b)')).toBe('a (b)');
+        expect(val('#/**/fff')).toBe('# fff');
+        expect(val('a //**/* b')).toBe('a / * b');
+        expect(rewriteQtSelectors('QLabel/**/QPushButton { color: red }'))
+            .toBe(rewriteQtSelectors('QLabel QPushButton { color: red }'));
+        // Only where they would join.
+        expect(val('a/**/, b')).toBe('a, b');
+    });
+
     it('gives the label an image layer only when its stylesheet has an image', () => {
         const markup = (qss: string) => {
             const m = new LabelManager();

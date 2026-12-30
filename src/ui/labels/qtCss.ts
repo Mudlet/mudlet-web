@@ -1575,7 +1575,19 @@ function stripRulesetBraces(css: string, widget: string): string {
     return inline.join(';');
 }
 
-/** Blank out a stylesheet's comments, each with one space. A `/*` inside a quoted
+/** Whether taking out a comment between these two pieces of a sheet would make
+ *  one token of two: words and numbers (`1px/**\/solid`), a name and a `(`, a
+ *  `#` or `@` and its name, or a `/` and a `*` that would open a new comment.
+ *  Not `QLabel/**\/:hover`, which a space would turn into a descendant. */
+function commentSeparates(before: string, after: string): boolean {
+    if (/[\w\-%)"'\u0080-\uffff]$/.test(before) && /^(?:[\w\-+\\\u0080-\uffff(]|\.\d)/.test(after)) return true;
+    return (/[#@]$/.test(before) && /^[\w\-\\\u0080-\uffff]/.test(after))
+        || (before.endsWith('.') && /^\d/.test(after))
+        || (before.endsWith('/') && after.startsWith('*'));
+}
+
+/** Take out a stylesheet's comments. A comment is not whitespace, so a space goes
+ *  in only where two tokens would join ({@link commentSeparates}). A `/*` inside a quoted
  *  string or an unquoted `url(…)` (a data: URL, say) is text, not a comment; one
  *  never closed runs to the end of the sheet. Linear: a quote or `url(` with no
  *  end is looked for once, not again from every later one. */
@@ -1596,10 +1608,15 @@ function stripComments(css: string): string {
     while (i < css.length) {
         const c = css[i];
         if (c === '/' && css[i + 1] === '*') {
-            out += css.slice(start, i) + ' ';
-            const close = css.indexOf('*/', i + 2);
-            if (close < 0) return out;
-            i = start = close + 2;
+            out += css.slice(start, i);
+            // Comments in a row separate what stands either side of them all.
+            while (css.startsWith('/*', i)) {
+                const close = css.indexOf('*/', i + 2);
+                if (close < 0) return out;
+                i = close + 2;
+            }
+            start = i;
+            if (commentSeparates(out.slice(-1), css.slice(i, i + 2))) out += ' ';
             continue;
         }
         if (c === '\\') { i += 2; continue; }
