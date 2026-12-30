@@ -48,7 +48,7 @@ If you have Mudlet scripts, triggers, aliases, or maps, Mudlet Web aims to run t
 
 ### 🎨 Polish
 - Multiple themes (dark, light, amber, sky), custom fonts, configurable colors and backgrounds.
-- Text-to-speech, sound, and video playback wired to Mudlet's media APIs.
+- Text-to-speech, sound, and video playback wired to Mudlet's media APIs, and speech recognition where the browser can do it on the device.
 
 ## 🚀 Getting Started
 

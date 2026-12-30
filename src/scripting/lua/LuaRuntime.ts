@@ -46,11 +46,12 @@ import {getAnsi16Palette, onAnsiPaletteChange} from '../../mud/text/colors';
 import {cechoFastPaletteLua} from '../../mud/text/colorParsers';
 import {HttpService} from '../http/HttpService';
 import {normalizeUserUrl, userUrlRefusal} from '../http/userUrl';
+import {SttManager} from '../../ui/stt/SttManager';
 import {TtsManager} from '../../ui/tts/TtsManager';
 import {GlobalEventChannel} from '../GlobalEventChannel';
 import {type MudletVariable, normalizeVariableTree} from '../../import/mudletVariables';
 import type {BindingContext} from './bindings/context';
-import {installSoundBindings, installVideoBindings, installTtsBindings} from './bindings/media';
+import {installSoundBindings, installSttBindings, installVideoBindings, installTtsBindings} from './bindings/media';
 import {installMapBindings} from './bindings/map';
 import {installWindowBindings} from './bindings/window';
 import {installCursorBindings} from './bindings/cursor';
@@ -857,6 +858,8 @@ export class LuaRuntime implements IScriptingRuntime {
     // Web Speech text-to-speech backend (Mudlet ttsSpeak/ttsQueue/...). Raises
     // tts* state + change events through emitEvent, same as HttpService.
     private tts!: TtsManager;
+    // On-device speech recognition backend (Mudlet stt.*), the same way.
+    private stt!: SttManager;
     // Cross-tab transport for raiseGlobalEvent — broadcasts to other profiles'
     // tabs; incoming events dispatch locally through emitEvent.
     private globalEvents!: GlobalEventChannel;
@@ -2602,6 +2605,8 @@ export class LuaRuntime implements IScriptingRuntime {
         });
         this.tts = new TtsManager((event, args) => this.emitEvent(event, args));
         installTtsBindings(bindings, this.tts);
+        this.stt = new SttManager((event, args) => this.emitEvent(event, args));
+        installSttBindings(bindings, this.stt);
 
         // -- Window geometry, borders, memory introspection --
         installWindowBindings(bindings);
@@ -2794,11 +2799,10 @@ end`,
 -- scripts have to see it unsupported here or they'll happily call into them.
 if mudlet and mudlet.supports then mudlet.supports.mmcp = false end
 
--- Speech to text needs a native recogniser library and a model directory on
--- disk (Bridge.lua says why neither survives the move to a browser). stt.* IS
--- bound, answering as the engine-absent state Mudlet itself reports before
--- anything is installed, so the same flag has to say so.
-if mudlet and mudlet.supports then mudlet.supports.stt = false end
+-- Speech to text needs a browser that can recognise speech on the device. In
+-- any other, stt.* IS bound, answering as the engine-absent state Mudlet itself
+-- reports before anything is installed, so the same flag has to say so.
+if mudlet and mudlet.supports then mudlet.supports.stt = __sttHasInterface() end
 
 -- Other.lua's dispatchEventToFunctions guards every handler with pcall, and Lua
 -- 5.1 cannot yield across pcall's C frame: an event handler that suspends on
@@ -5840,6 +5844,7 @@ end`);
         this.stopAnsiPaletteSync();
         this.globalEvents?.close();
         this.tts?.destroy();
+        this.stt?.destroy();
         // Close the luasql connections as desktop does when the profile closes:
         // what they never committed is rolled back, what they did is written
         // out. Then mark Luasql.lua's finalizers inert — lua_close runs every

@@ -152,7 +152,7 @@ Mudlet Web installs **Mudlet packages/modules** (`.mpackage`/`.zip`/XML). `src/i
 
 ### Media: Sound, TTS, Video
 
-`SoundManager` (MSP + Mudlet `playSoundFile`/`stopSounds`), `TtsManager` (Web Speech `ttsSpeak`/`ttsQueue`...), and `VideoManager` (`playVideoFile` and music utilities) implement Mudlet's media APIs against browser primitives; file paths resolve through the profile VFS.
+`SoundManager` (MSP + Mudlet `playSoundFile`/`stopSounds`), `TtsManager` (Web Speech `ttsSpeak`/`ttsQueue`...), `SttManager` (`stt.*`, only where the browser recognises speech on the device), and `VideoManager` (`playVideoFile` and music utilities) implement Mudlet's media APIs against browser primitives; file paths resolve through the profile VFS.
 
 ### JS API Parity with Mudlet
 

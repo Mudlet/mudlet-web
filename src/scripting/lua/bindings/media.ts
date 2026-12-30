@@ -1,3 +1,4 @@
+import type { SttManager } from '../../../ui/stt/SttManager';
 import type { TtsManager } from '../../../ui/tts/TtsManager';
 import { canonicalMediaDirection } from '../../../ui/sound/mediaDirection';
 import type { BindingContext } from './context';
@@ -299,4 +300,28 @@ export function installTtsBindings({ lua }: BindingContext, tts: TtsManager): vo
     lua.global.set('__ttsGetQueue', (index?: unknown) =>
         index === undefined ? tts.getQueue() : tts.getQueue(Number(index)));
     lua.global.set('__ttsGetCurrentLine', () => tts.getCurrentLine() ?? false);
+}
+
+/**
+ * Mudlet stt.* — recognition on the device through the Web Speech API. The stt
+ * table itself is Bridge.lua's, over these primitives. The words of the
+ * vocabulary come as JSON, because a Lua table crosses as a proxy.
+ */
+export function installSttBindings({ lua }: BindingContext, stt: SttManager): void {
+    lua.global.set('__sttHasInterface', () => stt.hasInterface());
+    lua.global.set('__sttAvailable', () => stt.supported());
+    lua.global.set('__sttCanBias', () => stt.canBias());
+    lua.global.set('__sttState', () => stt.getState());
+    lua.global.set('__sttLanguage', () => stt.getLanguage());
+    lua.global.set('__sttLevel', () => stt.level());
+    lua.global.set('__sttSilenceTimeout', () => stt.getSilenceTimeout());
+    lua.global.set('__sttAnnounce', (message: unknown) => { stt.announce(String(message)); });
+    lua.global.set('__sttInit', () => { stt.init(); });
+    // These answer why they refuse, or null, which is nil to Lua.
+    lua.global.set('__sttStart', () => stt.start());
+    lua.global.set('__sttStop', () => stt.stop());
+    lua.global.set('__sttCancel', () => stt.cancel());
+    lua.global.set('__sttClose', () => { stt.close(); });
+    lua.global.set('__sttSetSilenceTimeout', (msec: unknown) => { stt.setSilenceTimeout(Number(msec)); });
+    lua.global.set('__sttSetVocabulary', (words: unknown) => stt.setVocabulary(JSON.parse(String(words)) as string[]));
 }
