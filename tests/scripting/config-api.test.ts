@@ -368,6 +368,27 @@ describe('setConfig / getConfig', () => {
             .toBe('mapInfoColor requires a table {r, g, b} or {r, g, b, a}');
     });
 
+    it('changes the alpha of a map colour without its rgb, and the rgb without its alpha', () => {
+        const names = ['mapBackground', 'mapGrid', 'mapLowerLevel', 'mapUpperLevel', 'mapPlayerRoomOuter', 'mapPlayerRoomInner'];
+        for (const name of names) {
+            expect(h.run(`return setConfig("${name}Color", "#12ab34")`)).toBe(true);
+            // Every step survives being stored, also as the grid's css fraction
+            expect(h.run(`for a = 0, 255 do
+                setConfig("${name}Alpha", a)
+                if getConfig("${name}Alpha") ~= a then return a end
+            end return "all"`)).toBe('all');
+            h.run(`setConfig("${name}Alpha", 51)`);
+            expect(h.run(`return getConfig("${name}Color")`)).toBe('#12ab34');
+            h.run(`setConfig("${name}Color", "#56cd78")`);
+            expect(h.run(`return getConfig("${name}Alpha")`)).toBe(51);
+            expect(h.run(`return select(2, setConfig("${name}Alpha", 256))`))
+                .toBe('alpha value 256 needs to be between 0-255');
+        }
+        const profile = useAppStore.getState().connectionProfile[CONN];
+        expect(profile?.mapper?.backgroundColor).toBe('#56cd7833');
+        expect(profile?.mapper?.gridColor).toBe('rgba(86, 205, 120, 0.2)');
+    });
+
     it('names the mapInfoColor component that is missing or out of range, as Mudlet does', () => {
         const refusal = (value: string) => h.run(`return select(2, setConfig("mapInfoColor", ${value}))`);
         expect(refusal('{}')).toBe('mapInfoColor table must have red component at index 1');

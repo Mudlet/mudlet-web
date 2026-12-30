@@ -531,6 +531,10 @@ const CONFIG_PERSIST_ONLY: Record<string, {
     // TLuaInterpreter::setConfig: any finite number of at least 1 (Host::mRoomBorderSize, 10 by default)
     mapRoomBorderSize:              { type: 'num',  default: 10, range: [1, Number.MAX_VALUE] },
     mapLargeAreaExitArrows:         { type: 'bool', default: false },
+    // The rooms of the levels below and above (Host::mLowerLevelColor, Qt's
+    // darkGray, and mUpperLevelColor)
+    mapLowerLevelColor:             { type: 'str',  default: '#808080' },
+    mapUpperLevelColor:             { type: 'str',  default: '#ffffff' },
     mapShowSpecialExitMarkers:      { type: 'bool', default: true },
     ...Object.fromEntries(ANSI_CONFIG_NAMES.map((name, i) =>
         [mapAnsiConfigName(name), { type: 'str' as const, default: DEFAULT_ANSI_PALETTE[i] }])),
@@ -601,6 +605,13 @@ const PREFERENCE_RANGES: Record<string, readonly [number, number]> = {
     // the preferences' spin boxes, which TLuaInterpreter::setConfig checks against
     mapPlayerRoomOuterDiameter: [50, 200],
     mapPlayerRoomInnerDiameter: [0, 96],
+    // the opacity of the map colours, which the colour keys (#rrggbb) leave alone
+    mapBackgroundAlpha: [0, 255],
+    mapGridAlpha: [0, 255],
+    mapLowerLevelAlpha: [0, 255],
+    mapUpperLevelAlpha: [0, 255],
+    mapPlayerRoomOuterAlpha: [0, 255],
+    mapPlayerRoomInnerAlpha: [0, 255],
 };
 
 /** The setConfig keys that take a colour, as #rrggbb (Bridge.lua vets it). */
@@ -608,7 +619,7 @@ const COLOR_CONFIG_KEYS = new Set<string>([
     ...ANSI_CONFIG_NAMES, ...ANSI_CONFIG_NAMES.map(mapAnsiConfigName),
     'foregroundColor', 'backgroundColor', 'commandForegroundColor', 'commandBackgroundColor',
     'mapBackgroundColor', 'mapLinkColor', 'mapRoomBorderColor', 'mapGridColor',
-    'mapPlayerRoomOuterColor', 'mapPlayerRoomInnerColor',
+    'mapPlayerRoomOuterColor', 'mapPlayerRoomInnerColor', 'mapLowerLevelColor', 'mapUpperLevelColor',
 ]);
 
 /** `#rrggbb` for an rgb triple. */
@@ -2395,9 +2406,17 @@ export class ScriptingAPI {
             }
             case 'mapLinkColor': return hexOf(...this.getMapRoomExitsColor());
             case 'mapGridColor': {
-                const c = parseAnyColor(this.getMapperField('gridColor') ?? MAPPER_DEFAULTS.gridColor) ?? [200, 200, 200, 38];
-                return hexOf(c[0], c[1], c[2]);
+                const [r, g, b] = this.mapGridRgba();
+                return hexOf(r, g, b);
             }
+            case 'mapBackgroundAlpha': return this.getMapBackgroundColor()[3];
+            case 'mapGridAlpha': return this.mapGridRgba()[3];
+            // Kept beside the colours they belong to, which have no renderer
+            // setting yet either; opaque by default, as Host's are.
+            case 'mapLowerLevelAlpha':
+            case 'mapUpperLevelAlpha': return this.configBag()[key] ?? 255;
+            case 'mapPlayerRoomOuterAlpha': return marker.outerColor[3];
+            case 'mapPlayerRoomInnerAlpha': return marker.innerColor[3];
             case 'mapPlayerRoomOuterColor': return hexOf(marker.outerColor[0], marker.outerColor[1], marker.outerColor[2]);
             case 'mapPlayerRoomInnerColor': return hexOf(marker.innerColor[0], marker.innerColor[1], marker.innerColor[2]);
             case 'mapPlayerRoomStyle': return PLAYER_ROOM_STYLES[marker.style] ?? PLAYER_ROOM_STYLES[0];
@@ -2487,9 +2506,28 @@ export class ScriptingAPI {
                 return true;
             case 'mapGridColor': {
                 if (!color) return false;
-                const alpha = parseAnyColor(this.getMapperField('gridColor') ?? MAPPER_DEFAULTS.gridColor)?.[3] ?? 255;
-                this.setMapperField('gridColor', alpha === 255 ? hex
-                    : `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${+(alpha / 255).toFixed(3)})`);
+                this.setMapGridRgba([color[0], color[1], color[2], this.mapGridRgba()[3]]);
+                return true;
+            }
+            case 'mapBackgroundAlpha': {
+                const [r, g, b] = this.getMapBackgroundColor();
+                this.setMapBackgroundColor(r, g, b, Math.trunc(Number(value)));
+                return true;
+            }
+            case 'mapGridAlpha': {
+                const [r, g, b] = this.mapGridRgba();
+                this.setMapGridRgba([r, g, b, Math.trunc(Number(value))]);
+                return true;
+            }
+            case 'mapLowerLevelAlpha':
+            case 'mapUpperLevelAlpha':
+                this.patchConfigBag(key, Math.trunc(Number(value)));
+                return true;
+            case 'mapPlayerRoomOuterAlpha':
+            case 'mapPlayerRoomInnerAlpha': {
+                const which = key === 'mapPlayerRoomOuterAlpha' ? 'outerColor' : 'innerColor';
+                const [r, g, b] = marker[which];
+                this.jsonPlayerRoom = { ...marker, [which]: [r, g, b, Math.trunc(Number(value))] };
                 return true;
             }
             case 'mapPlayerRoomOuterColor':
@@ -7831,6 +7869,16 @@ export class ScriptingAPI {
      *  {@link setMapBackgroundColor} stored, alpha included. */
     getMapBackgroundColor(): [number, number, number, number] {
         return parseRgba(this.getMapperField('backgroundColor') ?? MAPPER_DEFAULTS.backgroundColor);
+    }
+
+    /** The map grid's colour, alpha included. */
+    private mapGridRgba(): Rgba {
+        return parseAnyColor(this.getMapperField('gridColor') ?? MAPPER_DEFAULTS.gridColor) ?? [200, 200, 200, 38];
+    }
+
+    private setMapGridRgba([r, g, b, a]: Rgba): void {
+        this.setMapperField('gridColor', a === 255 ? hexOf(r, g, b)
+            : `rgba(${r}, ${g}, ${b}, ${+(a / 255).toFixed(3)})`);
     }
 
     /** Mudlet `setMapRoomExitsColor(r, g, b)`. The exit pen carries no alpha
