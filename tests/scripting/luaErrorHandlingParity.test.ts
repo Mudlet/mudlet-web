@@ -244,6 +244,29 @@ describe('Lua error handling matches desktop (#330)', () => {
       expect(t.run(`return table.concat(GOT, '|')`)).toBe('true|false|false');
     });
 
+    // Trigger_spec: with no regex, a string naming an ANSI colour or "default"
+    // in argument 5 or 6 makes the pattern; otherwise the two only decide what
+    // kind of pattern argument 2 is.
+    it('tempComplexRegexTrigger makes a colour pattern from its colour arguments', () => {
+      t.run(`
+        GOT = {}
+        __mudlet_tempComplexTrigger = function(name, patterns)
+          GOT[#GOT + 1] = (patterns:gsub("\\2", ":"))
+          return 7
+        end
+        function pattern(regex, fg, bg)
+          tempComplexRegexTrigger("c", regex, "", 0, fg, bg, 0, 0, "", "", "", 0, 0)
+          return table.remove(GOT)
+        end`);
+      const pattern = (args: string) => t.run(`return pattern(${args})`);
+      expect(pattern(`"", "2", 0`)).toMatch(/:ANSI_COLORS_F\{002\}_B\{IGNORE\}$/);
+      expect(pattern(`"", 0, "default"`)).toMatch(/:ANSI_COLORS_F\{IGNORE\}_B\{DEFAULT\}$/);
+      expect(pattern(`"", "300", 0`)).not.toMatch(/ANSI_COLORS/);
+      expect(pattern(`"^x", "2", 0`)).toBe('regex:^x');
+      expect(pattern(`"ANSI_COLORS_F{002}_B{IGNORE}", "fg", "bg"`)).not.toMatch(/^regex:/);
+      expect(pattern(`"ANSI_COLORS_F{002}_B{IGNORE}", "fg", 0`)).toMatch(/^regex:/);
+    });
+
     it('a compiling body is still active, and fires', () => {
       const id = t.run(`return tempTrigger("X", "rec('fired')")`) as number;
       expect(t.api.triggers.tempIsActive(id)).toBe(true);

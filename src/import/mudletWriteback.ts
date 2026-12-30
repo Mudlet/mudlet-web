@@ -1,7 +1,7 @@
 import type { ProfileSettings } from '../storage/schema';
 import { serializeMudletXml, type SerializeInput } from './mudletXmlExport';
 import { serializeVariablePackage, type MudletVariablePackage } from './mudletVariables';
-import { applyInstalledPackages, applyProfileSettingsToHost, applyStopwatches } from './mudletHost';
+import { applyEditorTheme, applyInstalledPackages, applyProfileSettingsToHost, applyStopwatches } from './mudletHost';
 import type { SavedStopwatch } from '../scripting/StopwatchManager';
 
 // Link mode (phase 2): write the live Mudlet Web state back into a linked Mudlet
@@ -73,6 +73,7 @@ export function buildLinkedWriteback(
     if (host && settings) applyProfileSettingsToHost(host, settings);
     if (host && installedPackages) applyInstalledPackages(host, installedPackages);
     if (host && stopwatches) applyStopwatches(host, stopwatches);
+    if (host) applyEditorTheme(host);
 
     // Drop the packages we own; HostPackage and unknown siblings stay.
     for (const child of Array.from(root.children)) {

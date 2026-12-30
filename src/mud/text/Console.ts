@@ -680,6 +680,10 @@ export class Console {
         // (TBuffer::deleteLines) — the "gag the previous line" trigger.
         buf.markAsDeleted();
         this.history.splice(idx, 1);
+        // What a wrap split off the deleted line starts a line of its own now.
+        // Below a deleted continuation it still continues the line above.
+        const next = this.history[idx] ?? this.partial;
+        if (!buf.continuation && next.continuation) startOwnLine(next, buf.timestamp);
         // Keep the cursor at the same row index (Mudlet: deleteLine leaves the
         // cursor on the line that shifts up into the slot). When the deleted line
         // was the last one, idx now equals history.length — a "past-end" cursor
@@ -1232,6 +1236,19 @@ function leadingSpaces(text: string): number {
     let width = 0;
     while (width < text.length && text[width] === ' ') width++;
     return width;
+}
+
+/** Make a continuation a line of its own, stamped like the line it carried on
+ *  from. It sheds the hanging indent, which is padding rather than text
+ *  (TBuffer::dropHangingIndent). */
+function startOwnLine(buf: AnsiAwareBuffer, timestamp: number): void {
+    buf.continuation = false;
+    buf.wrapIndent = 0;
+    buf.timestamp = timestamp;
+    const padding = leadingSpaces(buf.text);
+    if (padding === 0) return;
+    buf.replace([0, padding], '');
+    buf.rerender();
 }
 
 /** The format of the character at `index` in `buf` ({} for the default). */

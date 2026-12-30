@@ -260,6 +260,14 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
                 + 'builds goes on counting where the old one stopped and a reply still in flight from before the '
                 + 'reset never shares an id with a request made after it.',
         },
+        {
+            name: 'Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / puts back the usual escape sequences on resetProfile()',
+            reason:
+                TORN_DOWN_REASON
+                + ' What this one adds holds within one profile here: a reset turns off the delimiters '
+                + 'setCustomEscapeDelimiters() set (ScriptingEngine.performReset; '
+                + 'tests/scripting/resetCustomEscape.test.ts).',
+        },
         ...[
             'keeps the saved variables through resetProfile(), with the values they had',
             'keeps saved lists and nested tables through resetProfile()',
@@ -462,6 +470,13 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
             'Tests the Client.GUI package offer / leaves a Client.GUI package that reinstalled itself alone when it is offered with upgrade set to false',
             'Tests the Client.GUI package offer / leaves an installed Client.GUI package alone when it is offered with upgrade set to the string false',
             'Tests the Client.GUI package offer / upgrades an installed Client.GUI package when it is offered at another version with upgrade set to true',
+            // Several offers at once, and offers beside a running save: queued
+            // as desktop queues them (ScriptingEngine.startNextGuiInstall), and
+            // asserted instead by tests/scripting/clientGuiQueue.test.ts
+            'Tests the Client.GUI package offer / installs every Client.GUI package a game offers at once, past one that fails',
+            'Tests the Client.GUI package offer / keeps an installed Client.GUI package until its upgrade\'s turn to download comes',
+            'Tests the Client.GUI package offer / starts no other Client.GUI download while a save holds back an install',
+            'Tests the Client.GUI package offer / upgrades a Client.GUI package once the save running when it was offered ends',
         ].map(name => ({ name, reason: servedReason }));
         return [...served, ...[
             'Tests the Client.GUI package offer / acts on a Client.GUI offer sent as raw telnet rather than JSON (#7704)',

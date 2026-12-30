@@ -8,8 +8,8 @@
 import type { PackageManifest } from '../storage/schema';
 import { githubRawUrl } from '../utils/githubRawUrl';
 
-export async function downloadFromUrl(url: string, proxyUrlRaw?: string): Promise<Uint8Array> {
-    const res = await fetchWithProxyFallback(url, proxyUrlRaw);
+export async function downloadFromUrl(url: string, proxyUrlRaw?: string, signal?: AbortSignal): Promise<Uint8Array> {
+    const res = await fetchWithProxyFallback(url, proxyUrlRaw, signal);
     if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
     return new Uint8Array(await res.arrayBuffer());
 }
@@ -20,7 +20,7 @@ export async function downloadFromUrl(url: string, proxyUrlRaw?: string): Promis
 // devtools noise down. Cleared on full reload (module state).
 const proxyOnlyHosts = new Set<string>();
 
-async function fetchWithProxyFallback(requested: string, proxyUrlRaw?: string): Promise<Response> {
+async function fetchWithProxyFallback(requested: string, proxyUrlRaw?: string, signal?: AbortSignal): Promise<Response> {
     // github.com's `/raw/` redirect fails the browser's CORS check, so follow it
     // to raw.githubusercontent.com ourselves — see githubRawUrl. Packages linked
     // from a game's Client.GUI payload use that form as readily as mpkg does.
@@ -29,14 +29,15 @@ async function fetchWithProxyFallback(requested: string, proxyUrlRaw?: string): 
     let host = '';
     try { host = new URL(target).host; } catch { /* malformed URL — fall through to direct fetch */ }
     if (proxy && host && proxyOnlyHosts.has(host)) {
-        return fetch(`${proxy}/?url=${encodeURIComponent(target)}`);
+        return fetch(`${proxy}/?url=${encodeURIComponent(target)}`, { signal });
     }
     try {
-        return await fetch(target);
+        return await fetch(target, { signal });
     } catch (err) {
-        if (!proxy) throw err;
+        // Called off, which says nothing about whether the host allows CORS.
+        if (!proxy || signal?.aborted) throw err;
         if (host) proxyOnlyHosts.add(host);
-        return fetch(`${proxy}/?url=${encodeURIComponent(target)}`);
+        return fetch(`${proxy}/?url=${encodeURIComponent(target)}`, { signal });
     }
 }
 

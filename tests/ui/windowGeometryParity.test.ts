@@ -182,6 +182,68 @@ describe('docked user windows — geometry is the docked layout straight away', 
         expect(container.querySelector('[data-docked="uw2"]')).not.toBeNull();
     });
 
+    // UI_spec "saveWindowLayout and loadWindowLayout"
+    describe('resize events', () => {
+        /** `uw1` and `uw2` stacked in one dock that is `dock.width` wide: the
+         *  visible ones share its height. */
+        function dockTwo() {
+            const wm = new WindowManager();
+            const dock = { width: 200 };
+            const heard: string[] = [];
+            for (const id of ['uw1', 'uw2']) {
+                wm.open(id, { kind: 'text', title: id, dockingArea: 'left' });
+                const el = document.createElement('div');
+                vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => {
+                    const shown = ['uw1', 'uw2'].filter(w => wm.isVisible(w));
+                    return shown.includes(id) ? rect(0, 0, dock.width, 600 / shown.length) : rect(0, 0, 0, 0);
+                });
+                wm.registerViewport(id, el);
+            }
+            const main = document.createElement('div');
+            const host = document.createElement('div');
+            host.appendChild(main);
+            for (const el of [main, host]) {
+                vi.spyOn(el, 'getBoundingClientRect').mockImplementation(() => rect(dock.width, 0, 1000 - dock.width, 600));
+            }
+            wm.registerMainViewportHost(host);
+            wm.registerMainViewport(main);
+            wm.onRaiseEvent = (event, args) => {
+                if (event === 'sysUserWindowResizeEvent') heard.push(`${args[2]}:${args[0]}x${args[1]}`);
+                if (event === 'sysWindowResizeEvent') heard.push('main');
+            };
+            wm.settleLayout();
+            for (const id of ['uw1', 'uw2']) wm.reportWindowSizeNow(id);
+            return { wm, dock, heard: () => heard.splice(0) };
+        }
+
+        it('setMainWindowSize reports every docked window before the main one', () => {
+            const { wm, dock, heard } = dockTwo();
+            heard();
+            dock.width = 150;
+            expect(wm.setMainWindowSize(900, 600)).toBe(true);
+            expect(heard()).toEqual(['uw1:150x300', 'uw2:150x300', 'main']);
+        });
+
+        it('showWindow has reported each window it resized by the time it returns', () => {
+            const { wm, heard } = dockTwo();
+            wm.hide('uw2');
+            wm.pumpCreatedSizes();
+            heard();
+            wm.show('uw2');
+            // uw2 comes back at the size it last reported, which is no news.
+            expect(heard()).toEqual(['uw1:200x300']);
+        });
+
+        it('hideWindow leaves its neighbours to report from the event loop', () => {
+            const { wm, heard } = dockTwo();
+            heard();
+            wm.hide('uw2');
+            expect(heard()).toEqual([]);
+            wm.pumpCreatedSizes();
+            expect(heard()).toEqual(['uw1:200x600']);
+        });
+    });
+
     it('reports a docked window\'s geometry from its dock, not its old floating rectangle', () => {
         const wm = new WindowManager();
         wm.open('uw3', { kind: 'text', title: 'uw3', x: 20, y: 20, width: 400, height: 300 });
