@@ -558,6 +558,22 @@ describe('qtCss Qt image translation', () => {
         expect(val('a/**/, b')).toBe('a, b');
     });
 
+    it('keeps a number apart from a # or ! after a comment, but not a name', () => {
+        expect(qtDeclarationsToCss('padding: 5/**/!important')).toBe('padding: 5px !important');
+        expect(qtDeclarationsToCss('border: solid 1/**/#fff')).toBe('border: solid 1px #fff');
+        expect(qtDeclarationsToCss('x: 1px/**/#fff')).toBe('x: 1px #fff');
+        const gradient = (gap: string) => qtDeclarationsToCss(
+            `background: QLinearGradient(x1:0, y1:0, x2:0, y2:1, stop:0${gap}#fff, stop:1${gap}#000)`);
+        expect(gradient('/**/')).toBe(gradient(' '));
+        expect(gradient('/**/')).toContain('#fff 0%, #000 100%');
+        // The QLabel part is there to have the sheet rewritten at all.
+        const first = (sel: string) => rewriteQtSelectors(`${sel}, QLabel { color: red }`).split(',')[0];
+        for (const sel of ['QWidget|#name2', '.h1|#name', '.h-1|#name', 'QFoo2|#name', '.a|:hover|:!pressed']) {
+            expect(first(sel.replaceAll('|', '/**/'))).toBe(first(sel.replaceAll('|', '')));
+        }
+        expect(cssTextToParts('QLabel:/**/!hover { color: red }').scoped[0].pseudo).toBe(':not(:hover)');
+    });
+
     it('gives the label an image layer only when its stylesheet has an image', () => {
         const markup = (qss: string) => {
             const m = new LabelManager();

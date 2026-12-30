@@ -1578,12 +1578,26 @@ function stripRulesetBraces(css: string, widget: string): string {
 /** Whether taking out a comment between these two pieces of a sheet would make
  *  one token of two: words and numbers (`1px/**\/solid`), a name and a `(`, a
  *  `#` or `@` and its name, or a `/` and a `*` that would open a new comment.
- *  Not `QLabel/**\/:hover`, which a space would turn into a descendant. */
-function commentSeparates(before: string, after: string): boolean {
+ *  Not `QLabel/**\/:hover`, which a space would turn into a descendant.
+ *
+ *  A number is also kept from a `#` or `!` (`1/**\/#fff`): CSS tells those apart,
+ *  but the value parsers here split on whitespace. No selector name starts with a
+ *  digit, so `.h1/**\/#name` stays joined.
+ *
+ *  `css[from..to)` is the text since the last comment, read in place: taking the
+ *  last character of the growing output instead flattens it at every comment. */
+function commentSeparates(css: string, from: number, to: number, after: string): boolean {
+    if (to <= from) return false;
+    const before = css[to - 1];
+    if (/^[#!]/.test(after)) {
+        let word = to;
+        while (word > from && /[\w\-+.%#\\\u0080-\uffff]/.test(css[word - 1])) word--;
+        return /^[+-]?\.?\d/.test(css.slice(word, Math.min(to, word + 3)));
+    }
     if (/[\w\-%)"'\u0080-\uffff]$/.test(before) && /^(?:[\w\-+\\\u0080-\uffff(]|\.\d)/.test(after)) return true;
     return (/[#@]$/.test(before) && /^[\w\-\\\u0080-\uffff]/.test(after))
-        || (before.endsWith('.') && /^\d/.test(after))
-        || (before.endsWith('/') && after.startsWith('*'));
+        || (before === '.' && /^\d/.test(after))
+        || (before === '/' && after.startsWith('*'));
 }
 
 /** Take out a stylesheet's comments. A comment is not whitespace, so a space goes
@@ -1608,7 +1622,9 @@ function stripComments(css: string): string {
     while (i < css.length) {
         const c = css[i];
         if (c === '/' && css[i + 1] === '*') {
-            out += css.slice(start, i);
+            const from = start;
+            const to = i;
+            out += css.slice(from, to);
             // Comments in a row separate what stands either side of them all.
             while (css.startsWith('/*', i)) {
                 const close = css.indexOf('*/', i + 2);
@@ -1616,7 +1632,7 @@ function stripComments(css: string): string {
                 i = close + 2;
             }
             start = i;
-            if (commentSeparates(out.slice(-1), css.slice(i, i + 2))) out += ' ';
+            if (commentSeparates(css, from, to, css.slice(i, i + 2))) out += ' ';
             continue;
         }
         if (c === '\\') { i += 2; continue; }

@@ -60,7 +60,7 @@ describe('ReDoS guards', () => {
     });
 
     it('strips label stylesheet comments linearly past unclosed strings and urls', () => {
-        for (const run of ['url(', '"\\"', '\'\\\'', '/*a*/']) {
+        for (const run of ['url(', '"\\"', '\'\\\'', '/*a*/', 'abcdefghijklmnop/**/', 'a/**/#']) {
             const payload = '/* c */ color: red;' + run.repeat(100_000);
             timed(`qtDeclarationsToCss ${run}`, () => qtDeclarationsToCss(payload));
         }
