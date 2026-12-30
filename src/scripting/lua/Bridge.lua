@@ -8207,6 +8207,15 @@ do
         end,
     }
 
+    for _, colour in ipairs({ "Background", "Grid", "LowerLevel", "UpperLevel", "PlayerRoomOuter", "PlayerRoomInner" }) do
+        outOfRange["map" .. colour .. "Alpha"] = function(n)
+            n = int(n)
+            if not (n >= 0 and n <= 255) then
+                return "alpha value " .. n .. " needs to be between 0-255"
+            end
+        end
+    end
+
     function setConfig(key, value)
         local keyErr = checkKey(key, "setConfig")
         if keyErr then return nil, keyErr end
