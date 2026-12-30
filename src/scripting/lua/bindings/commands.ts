@@ -76,7 +76,7 @@ export function installCommandBindings({ lua, api, registerRawGlobal }: BindingC
 
         return registry.add({
             name: String(name ?? ''),
-            icon: String(icon ?? ''),
+            icon: api.resolveImageUrl(String(icon ?? '')),
             tooltip: String(tooltip ?? ''),
             menuPath: path,
             shortcut: keys,
@@ -116,7 +116,7 @@ export function installCommandBindings({ lua, api, registerRawGlobal }: BindingC
     lua.global.set('__setCommandPinned', (id: unknown, pinned: unknown) =>
         registry.setPinned(asId(id), pinned === true));
     lua.global.set('__setCommandIcon', (id: unknown, icon: unknown) =>
-        registry.setIcon(asId(id), String(icon ?? '')));
+        registry.setIcon(asId(id), api.resolveImageUrl(String(icon ?? ''))));
     lua.global.set('__setCommandTooltip', (id: unknown, tooltip: unknown) =>
         registry.setTooltip(asId(id), String(tooltip ?? '')));
 

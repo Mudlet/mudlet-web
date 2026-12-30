@@ -9110,7 +9110,7 @@ export class ScriptingAPI {
     /** Runs `path` through the active VFS-aware CSS rewriter so package paths
      *  (e.g. `MyPackage/bg.png`) resolve to vfs:// URLs the renderer can load.
      *  Absolute http(s):/data:/blob: URIs pass through untouched. */
-    private resolveImageUrl(path: string): string {
+    resolveImageUrl(path: string): string {
         if (!path) return path;
         // Qt resource, not a VFS path — resolved directly so this works even
         // where no CSS rewriter is bound.
