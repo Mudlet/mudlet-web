@@ -36,17 +36,21 @@ const CONN = 'reset-custom-escape-conn';
 describe('resetProfile and setCustomEscapeDelimiters', () => {
     it('turns the delimiters off', async () => {
         useAppStore.setState(s => ({ connections: [...s.connections, { id: CONN, name: 'Reset', url: 'ws://localhost' }] }));
+        const session = new MudSession();
         const engine = new ScriptingEngine(
-            new MudSession(), new AliasEngine(), new TriggerEngine(), new TimerEngine(), new KeyEngine(), CONN,
+            session, new AliasEngine(), new TriggerEngine(), new TimerEngine(), new KeyEngine(), CONN,
         );
         const internals = engine as unknown as {
-            api: { clearCustomEscapeDelimiters: () => void };
+            api: { setCustomEscapeDelimiters: (open: string, close: string, sep: string, visual: object) => void };
             performReset: () => Promise<void>;
         };
-        const clear = vi.spyOn(internals.api, 'clearCustomEscapeDelimiters');
+        const line = 'before \x1b<10chan\x1b|hello\x1b>10 after';
         try {
+            internals.api.setCustomEscapeDelimiters('\x1b<', '\x1b>', '\x1b|', {});
+            expect(session.customEscape.process(line)).toBe('before  after');
             await internals.performReset();
-            expect(clear).toHaveBeenCalledTimes(1);
+            // The parser every run of game text goes through leaves it alone again.
+            expect(session.customEscape.process(line)).toBe(line);
         } finally {
             engine.destroy();
         }

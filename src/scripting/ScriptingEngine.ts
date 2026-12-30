@@ -3501,6 +3501,19 @@ export class ScriptingEngine implements EngineHost {
         return !(existing && offer.upgradeDeclined);
     }
 
+    /** Lets the downloaded package a profile save is holding back go ahead
+     *  (cTelnet::mGUIPackageAwaitsInstall). */
+    private heldGuiInstall: (() => void) | null = null;
+
+    /** Carry on with what a profile save held up: the package waiting to be
+     *  installed, or an upgrade waiting to start. */
+    private resumeGuiInstalls(): void {
+        const held = this.heldGuiInstall;
+        this.heldGuiInstall = null;
+        held?.();
+        this.startNextGuiInstall();
+    }
+
     /** Take up the next waiting `Client.GUI` offer, unless one is still on its
      *  way (cTelnet::startNextGUIPackageDownload). */
     private startNextGuiInstall(): void {
@@ -3572,6 +3585,15 @@ export class ScriptingEngine implements EngineHost {
         }
         if (this.guiInstall !== run || this.disposed) return;
         run.downloading = false;
+
+        // A package that arrives while the profile is being saved is installed
+        // once the save is over, and holds up the offers behind it until then
+        // (cTelnet::installDownloadedGUIPackage). Another save may have started
+        // by the time this runs again.
+        while (this.profileSaveInFlight) {
+            await new Promise<void>(resolve => { this.heldGuiInstall = resolve; });
+            if (this.disposed) return;
+        }
 
         try {
             const { manifest, data } = installPackageFromBytes(fileName, bytes, vfs);
@@ -3982,7 +4004,9 @@ export class ScriptingEngine implements EngineHost {
         this.runPostponedReloads();
         // On a later pass, as desktop's queued connection is: a script may be
         // waiting this save out, and an upgrade removes a package.
-        if (this.waitingGuiOffers.length > 0) this.timerEngine.addTemp(0, () => this.startNextGuiInstall());
+        if (this.heldGuiInstall || this.waitingGuiOffers.length > 0) {
+            this.timerEngine.addTemp(0, () => this.resumeGuiInstalls());
+        }
     }
 
     private saveAfterPackageChangePending = false;
@@ -5878,6 +5902,13 @@ export class ScriptingEngine implements EngineHost {
             this.api.printError(`[resetProfile] ${err instanceof Error ? err.message : String(err)}`);
         } finally {
             this.resetting = false;
+            // The timers went with the old runtime, and with them the end of a
+            // save that was running and of anything it held up.
+            if (!this.disposed) {
+                this.profileSaveInFlight = false;
+                this.profileSaveGeneration++;
+                this.profileSaveEnded();
+            }
         }
     }
 
@@ -5997,6 +6028,8 @@ export class ScriptingEngine implements EngineHost {
         // ── Phase 4: tear down ───────────────────────────────────────────────
         for (const t of this.moduleSyncTimers.values()) clearTimeout(t);
         this.moduleSyncTimers.clear();
+        // Lets go of the Client.GUI offers still waiting; none is installed now.
+        this.resumeGuiInstalls();
         // Cancel a still-pending deferred mapOpenEvent so it can't fire mid/post
         // teardown (the emit would no-op anyway, but don't leave a stray timer).
         this.mapOpen.dispose();

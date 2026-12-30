@@ -471,8 +471,9 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
             'Tests the Client.GUI package offer / leaves an installed Client.GUI package alone when it is offered with upgrade set to the string false',
             'Tests the Client.GUI package offer / upgrades an installed Client.GUI package when it is offered at another version with upgrade set to true',
             // Several offers at once, and offers beside a running save: queued
-            // as desktop queues them (ScriptingEngine.startNextGuiInstall), and
-            // asserted instead by tests/scripting/clientGuiQueue.test.ts
+            // as desktop queues them (ScriptingEngine.startNextGuiInstall), an
+            // install held back until the save ends included, and each asserted
+            // instead by tests/scripting/clientGuiQueue.test.ts
             'Tests the Client.GUI package offer / installs every Client.GUI package a game offers at once, past one that fails',
             'Tests the Client.GUI package offer / keeps an installed Client.GUI package until its upgrade\'s turn to download comes',
             'Tests the Client.GUI package offer / starts no other Client.GUI download while a save holds back an install',

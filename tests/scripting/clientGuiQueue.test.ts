@@ -160,6 +160,46 @@ describe('Client.GUI offers queue', () => {
         expect(installed()).toEqual([['ui', '1'], ['map', '2']]);
     });
 
+    it('installs a package that arrives during a save once it ends, and downloads no other before', async () => {
+        const first = offer('ui');
+        engine.markProfileSaveInFlight();
+        const second = offer('map');
+        downloads[0].finish();
+        // Long enough for the install to have gone ahead, but no timer has run
+        // to end the save.
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        expect(installed()).toEqual([]);
+        expect(downloads).toHaveLength(1);
+        await first;
+        expect(installed()).toEqual([['ui', '1']]);
+        await vi.waitFor(() => expect(downloads).toHaveLength(2));
+        downloads[1].finish();
+        await second;
+        expect(installed()).toEqual([['ui', '1'], ['map', '1']]);
+    });
+
+    it('lets go of a held install and the offers behind it when the profile closes', async () => {
+        const first = offer('ui');
+        engine.markProfileSaveInFlight();
+        const second = offer('map');
+        downloads[0].finish();
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        engine.destroy();
+        await Promise.all([first, second]);
+        expect(installed()).toEqual([]);
+        expect(downloads).toHaveLength(1);
+    });
+
+    it('goes on after a reset that took the end of the save with it', async () => {
+        const first = offer('ui');
+        engine.markProfileSaveInFlight();
+        downloads[0].finish();
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        await (engine as unknown as { performReset: () => Promise<void> }).performReset();
+        await first;
+        expect(installed()).toEqual([['ui', '1']]);
+    });
+
     it('holds an upgrade until the save running when it was offered ends', async () => {
         const old = offer('map', '1');
         downloads[0].finish();
