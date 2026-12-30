@@ -866,8 +866,6 @@ function rewriteSelectorText(selector: string): RewrittenSelector {
     return { standard: join(standard), scrollbar: join(scrollbar), scrollbarHosts, changed: true };
 }
 
-const COMMENT_RE = /\/\*[\s\S]*?\*\//g;
-
 /**
  * Rewrite the Qt selectors in an app/profile-level stylesheet — objectName forms
  * (`QWidget#widget_panel`) and mapped widget types (`QDockWidget::title`) — onto
@@ -887,10 +885,7 @@ export function rewriteQtSelectors(qss: string): string {
     // form) or a Qt widget-type name.
     if (!qss || qss.indexOf('{') < 0) return qss;
     if (qss.indexOf('#') < 0 && !/\bQ[A-Z]/.test(qss) && !MUDLET_TYPE_RE.test(qss)) return qss;
-    // Both markers, not just the opener: COMMENT_RE scans forward for `*/`, so
-    // with no closer present it rescans to end-of-string from every `/*`
-    // (quadratic — 855ms on 160KB). A comment needs both, so this is exact.
-    const src = qss.indexOf('/*') < 0 || qss.indexOf('*/') < 0 ? qss : qss.replace(COMMENT_RE, '');
+    const src = stripComments(qss);
     const parts: string[] = [];
     const scrollbarHosts = new Set<string>();
     let i = 0;
@@ -1101,7 +1096,7 @@ const QT_ONLY_PROPS = new Set([
 
 function parseQtDeclarations(css: string): QtDeclaration[] {
     const out: QtDeclaration[] = [];
-    for (const decl of splitDeclarations(css)) {
+    for (const decl of splitDeclarations(stripComments(css))) {
         const i = decl.indexOf(':');
         if (i < 0) continue;
         const key = decl.slice(0, i).trim().toLowerCase();
@@ -1530,6 +1525,7 @@ function readQssString(val: string): string {
  *  it sits in is lost along with everything after it, while the rules closed
  *  before it still apply. Exported for the qproperty readers outside labels. */
 export function qssReadablePart(css: string): string {
+    css = stripComments(css); // an apostrophe in a comment opens no string
     let depth = 0;
     let lastClosed = 0;
     for (let i = 0; i < css.length; i++) {
@@ -1579,11 +1575,59 @@ function stripRulesetBraces(css: string, widget: string): string {
     return inline.join(';');
 }
 
+/** Blank out a stylesheet's comments, each with one space. A `/*` inside a quoted
+ *  string or an unquoted `url(…)` (a data: URL, say) is text, not a comment; one
+ *  never closed runs to the end of the sheet. Linear: a quote or `url(` with no
+ *  end is looked for once, not again from every later one. */
+function stripComments(css: string): string {
+    if (css.indexOf('/*') < 0) return css;
+    // The index of an unescaped `ch` at or after `from`, or -1.
+    const endOf = (ch: string, from: number): number => {
+        for (let j = from; j < css.length; j++) {
+            if (css[j] === '\\') j++;
+            else if (css[j] === ch) return j;
+        }
+        return -1;
+    };
+    const unclosed = new Set<string>();
+    let out = '';
+    let start = 0;
+    let i = 0;
+    while (i < css.length) {
+        const c = css[i];
+        if (c === '/' && css[i + 1] === '*') {
+            out += css.slice(start, i) + ' ';
+            const close = css.indexOf('*/', i + 2);
+            if (close < 0) return out;
+            i = start = close + 2;
+            continue;
+        }
+        if (c === '\\') { i += 2; continue; }
+        let end = '';
+        if (c === '"' || c === "'") end = c;
+        else if (c === '(' && /(?:^|[^\w-])url$/i.test(css.slice(Math.max(0, i - 4), i))) {
+            // A quoted reference is left to the string case.
+            let j = i + 1;
+            while (j < css.length && /\s/.test(css[j])) j++;
+            if (css[j] !== '"' && css[j] !== "'") end = ')';
+            else { i = j; continue; }
+        }
+        if (end && !unclosed.has(end)) {
+            const close = endOf(end, i + 1);
+            if (close >= 0) { i = close + 1; continue; }
+            unclosed.add(end);
+        }
+        i++;
+    }
+    return out + css.slice(start);
+}
+
 // Walk a stylesheet of the form `[base decls;] selector { decls; } selector { … }`.
 // Returns each piece as { selector, body }. Base-level declarations come back
 // with selector === ''. Brace-aware so nested `()` in values (e.g. gradients)
 // don't get confused for ruleset boundaries.
 function splitRulesets(css: string): Array<{ selector: string; body: string }> {
+    css = stripComments(css);
     const out: Array<{ selector: string; body: string }> = [];
     let i = 0;
     let chunkStart = 0;

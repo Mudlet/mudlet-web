@@ -77,6 +77,43 @@
     object-position: var(--mudlet-qt-image-position, center);
 }
 
+/* Qt clips the background and border-image to a border-radius but not `image`
+   (QRenderRule::setClip is released before drawImage), so on a label that has
+   one the clipping moves from the label to a box around everything else. That
+   box stands in for the label's padding box, laying its contents out the same.
+   With a border it crops the corners a little more than the label did, as it
+   takes the outer radius where the padding edge has a smaller one. */
+.label--image {
+    overflow: visible;
+}
+
+.label-clip {
+    position: absolute;
+    inset: 0;
+    padding: inherit;
+    box-sizing: border-box;
+    border-radius: inherit;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: inherit;
+    align-items: inherit;
+}
+
+/* setBackgroundImage's pixmap on a label that also has a stylesheet `image`:
+   QLabel::paintEvent draws it over the stylesheet, cut off at the contents rect.
+   After .label-image in the tree, so above it at the same z-index. */
+.label-pixmap {
+    position: absolute;
+    inset: 0;
+    padding: inherit;
+    box-sizing: border-box;
+    background-origin: content-box;
+    background-clip: content-box;
+    z-index: -1;
+    pointer-events: none;
+}
+
 /* Wrapper around a label's echoed HTML. No inset of its own: QLabel lays its
    rich text out in a QTextDocument whose root frame margin it sets to 0
    (QLabelPrivate::ensureTextLayouted, qtbase qlabel.cpp), so QTextDocument's
