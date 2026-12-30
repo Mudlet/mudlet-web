@@ -244,6 +244,29 @@ describe('Lua error handling matches desktop (#330)', () => {
       expect(t.run(`return table.concat(GOT, '|')`)).toBe('true|false|false');
     });
 
+    // Trigger_spec: with no regex, a string naming an ANSI colour or "default"
+    // in argument 5 or 6 makes the pattern; otherwise the two only decide what
+    // kind of pattern argument 2 is.
+    it('tempComplexRegexTrigger makes a colour pattern from its colour arguments', () => {
+      t.run(`
+        GOT = {}
+        __mudlet_tempComplexTrigger = function(name, patterns)
+          GOT[#GOT + 1] = (patterns:gsub("\\2", ":"))
+          return 7
+        end
+        function pattern(regex, fg, bg)
+          tempComplexRegexTrigger("c", regex, "", 0, fg, bg, 0, 0, "", "", "", 0, 0)
+          return table.remove(GOT)
+        end`);
+      const pattern = (args: string) => t.run(`return pattern(${args})`);
+      expect(pattern(`"", "2", 0`)).toMatch(/:ANSI_COLORS_F\{002\}_B\{IGNORE\}$/);
+      expect(pattern(`"", 0, "default"`)).toMatch(/:ANSI_COLORS_F\{IGNORE\}_B\{DEFAULT\}$/);
+      expect(pattern(`"", "300", 0`)).not.toMatch(/ANSI_COLORS/);
+      expect(pattern(`"^x", "2", 0`)).toBe('regex:^x');
+      expect(pattern(`"ANSI_COLORS_F{002}_B{IGNORE}", "fg", "bg"`)).not.toMatch(/^regex:/);
+      expect(pattern(`"ANSI_COLORS_F{002}_B{IGNORE}", "fg", 0`)).toMatch(/^regex:/);
+    });
+
     it('a compiling body is still active, and fires', () => {
       const id = t.run(`return tempTrigger("X", "rec('fired')")`) as number;
       expect(t.api.triggers.tempIsActive(id)).toBe(true);
@@ -251,11 +274,11 @@ describe('Lua error handling matches desktop (#330)', () => {
       expect(record()).toBe('fired');
     });
 
-    it('tempKey is made but not active, and does not fire', () => {
-      const id = t.run(`return tempKey(0x41, "x = = 1")`) as number;
-      expect(typeof id).toBe('number');
-      expect(t.api.keys.hasTemp(id)).toBe(true);
-      expect(t.api.keys.isTempEnabled(id)).toBe(false);
+    // Unlike the triggers, a key whose body does not compile is not made at
+    // all: tempKey answers -1 and the reason, as tempTimer does (KeyBinds_spec).
+    it('tempKey is refused with -1 and the reason, and nothing fires', () => {
+      expect(t.run(`return tempKey(0x41, "x = = 1")`)).toBe(-1);
+      expect(t.run(`return select(2, tempKey(0x41, "x = = 1"))`)).toMatch(/^unable to compile "x = = 1", reason: /);
       const event = { code: 'KeyA', ctrlKey: false, shiftKey: false, altKey: false, metaKey: false } as KeyboardEvent;
       expect(t.api.keys.processTemp(event)).toBe(false);
       const good = t.run(`return tempKey(0x41, "rec('key')")`) as number;

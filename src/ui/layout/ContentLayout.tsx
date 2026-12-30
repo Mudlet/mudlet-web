@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { MudSession } from '../../mud/MudSession';
 import type { DockSide, DragState, ScriptWindowRenderData } from '../windows/types';
@@ -17,6 +17,10 @@ import type { ScriptingEngine } from '../../scripting/ScriptingEngine';
 import type { ProfileVFS } from '../../scripting/vfs/ProfileVFS';
 import { DEFAULT_STICKY_LINES } from '../../hooks/useOutput';
 import { useViewportMode } from '../../hooks/useViewportMode';
+import { PackageUiContext } from '../PackageUiContext';
+import { useProfileField } from '../../storage';
+import { getFontGeneration, subscribeFontGeneration } from '../../utils/fontLoader';
+import { windowRowHeight } from '../windows/windowRowHeight';
 import './ScriptWindow.css';
 
 interface ContentLayoutProps {
@@ -50,6 +54,17 @@ export function ContentLayout({
     const [dragState,   setDragState]   = useState<DragState | null>(null);
     const [menuPos,     setMenuPos]     = useState<{ x: number; y: number } | null>(null);
     const isMobile = useViewportMode() === 'mobile';
+    useLayoutEffect(() => {
+        session.packageUi.setMobileLayout(isMobile);
+    }, [session, isMobile]);
+    useLayoutEffect(() => () => session.packageUi.setMobileLayout(false), [session]);
+
+    // Row heights of miniconsoles (windowRowHeight) follow the profile font they
+    // fall back to, and are measured again when a font loads, since a
+    // measurement of the fallback would otherwise stick.
+    const profileFontFamily = useProfileField('outputFont')?.family ?? '';
+    const profileFontSize = useProfileField('fontSize') ?? 12;
+    useSyncExternalStore(subscribeFontGeneration, getFontGeneration);
 
     // The main console lives here for the lifetime of this component and is
     // adopted by whichever layout branch is on screen. See ViewportSlot.
@@ -59,6 +74,20 @@ export function ContentLayout({
         outputHostRef.current.className = "main-viewport";
     }
     const outputHost = outputHostRef.current;
+
+    // The command bar, likewise, renders into a host that never changes and is
+    // moved rather than re-rendered: into the footer slot, or into the window a
+    // script placed the main command line in (setMainCommandLineGeometry — see
+    // MainCommandLinePlacement). React never sees the host change parents, so
+    // the bar keeps its caret, history position and focus through a move.
+    const commandHostRef = useRef<HTMLDivElement | null>(null);
+    if (!commandHostRef.current) {
+        commandHostRef.current = document.createElement('div');
+        commandHostRef.current.className = 'main-command-line-host';
+    }
+    const commandHost = commandHostRef.current;
+    const commandPool = commandBar ? createPortal(commandBar, commandHost) : null;
+    const commandSlot = commandBar ? <CommandBarSlot host={commandHost} manager={manager} /> : null;
 
     // The box setMainWindowSize sizes — the one both the console viewport and
     // the overlay root are `inset: 0` inside, so sizing it moves them together.
@@ -131,8 +160,8 @@ export function ContentLayout({
     // physically moves around without ever unmounting the component. Shared by
     // both the desktop and mobile branches so panel state survives a rotate.
     const contentPool = windows.map(w => createPortal(
-        w.kind === 'text' ? <TextPanel id={w.id} title={w.title} manager={manager} labels={session.labels} cmdLines={session.cmdLines} scrollBoxes={session.scrollBoxes} mouseEvents={session.mouseEvents} fontSize={w.fontSize} fontFamily={w.fontFamily} lineHeight={w.lineHeight} wrapAt={w.wrapAt} wrapIndent={w.wrapIndent} wrapHangingIndent={w.wrapHangingIndent} backgroundColor={w.backgroundColor} backgroundImage={w.backgroundImage} cmdLineEnabled={w.cmdLineEnabled} cmdLineStyleSheet={w.cmdLineStyleSheet} cmdLineValue={w.cmdLineValue} cmdLineValueSeq={w.cmdLineValueSeq} />
-      : w.kind === 'html' ? <HtmlPanel id={w.id} manager={manager} labels={session.labels} cmdLines={session.cmdLines} scrollBoxes={session.scrollBoxes} backgroundColor={w.backgroundColor} backgroundImage={w.backgroundImage} cmdLineEnabled={w.cmdLineEnabled} cmdLineStyleSheet={w.cmdLineStyleSheet} cmdLineValue={w.cmdLineValue} cmdLineValueSeq={w.cmdLineValueSeq} />
+        w.kind === 'text' ? <TextPanel id={w.id} title={w.title} manager={manager} labels={session.labels} cmdLines={session.cmdLines} scrollBoxes={session.scrollBoxes} mouseEvents={session.mouseEvents} fontSize={w.fontSize} fontFamily={w.fontFamily} lineHeight={windowRowHeight(w, profileFontFamily, profileFontSize)} wrapAt={w.wrapAt} wrapIndent={w.wrapIndent} wrapHangingIndent={w.wrapHangingIndent} backgroundColor={w.backgroundColor} backgroundImage={w.backgroundImage} cmdLineEnabled={w.cmdLineEnabled} cmdLineStyleSheet={w.cmdLineStyleSheet} cmdLinePlaceholder={w.cmdLinePlaceholder} cmdLineValue={w.cmdLineValue} cmdLineValueSeq={w.cmdLineValueSeq} />
+      : w.kind === 'html' ? <HtmlPanel id={w.id} manager={manager} labels={session.labels} cmdLines={session.cmdLines} scrollBoxes={session.scrollBoxes} backgroundColor={w.backgroundColor} backgroundImage={w.backgroundImage} cmdLineEnabled={w.cmdLineEnabled} cmdLineStyleSheet={w.cmdLineStyleSheet} cmdLinePlaceholder={w.cmdLinePlaceholder} cmdLineValue={w.cmdLineValue} cmdLineValueSeq={w.cmdLineValueSeq} />
       : <MapPanel id={w.id} manager={manager} connectionId={connectionId} vfs={vfs} />,
         manager.getOrCreatePortalTarget(w.id),
         w.id,
@@ -151,8 +180,9 @@ export function ContentLayout({
     // was two different portals in two different trees, which remounts.
     if (isMobile) {
         return (
-            <>
+            <PackageUiContext.Provider value={session.packageUi}>
             {outputPool}
+            {commandPool}
             <div className="content-layout" ref={registerFrame}>
                 <MobileLayout
                     session={session}
@@ -161,17 +191,19 @@ export function ContentLayout({
                     windows={laidOut}
                     stickyLines={stickyLines}
                     commandInputRef={commandInputRef}
-                    commandBar={commandBar}
+                    commandBar={commandSlot}
                 />
                 {contentPool}
             </div>
-            </>
+            </PackageUiContext.Provider>
         );
     }
 
+    // The same provider as the phone tree's, so a breakpoint crossing keeps OutputArea mounted
     return (
-        <>
+        <PackageUiContext.Provider value={session.packageUi}>
         {outputPool}
+        {commandPool}
         <div className="content-layout" ref={registerFrame}>
             {buttonStrips.top}
             {showTop && (
@@ -192,7 +224,7 @@ export function ContentLayout({
                 {buttonStrips.right}
             </div>
 
-            {commandBar}
+            {commandSlot}
 
             {showBottom && (
                 <DockArea side="bottom" windows={laidOut} extent={dockExtents.bottom} {...dockAreaProps} />
@@ -236,7 +268,7 @@ export function ContentLayout({
 
             {contentPool}
         </div>
-        </>
+        </PackageUiContext.Provider>
     );
 }
 
@@ -259,6 +291,23 @@ export function ContentLayout({
  * display:contents on the slot keeps the host in the parent's layout, so
  * .main-viewport still measures and flexes exactly as it did before.
  */
+/** Where the main command line sits while no script has placed it: the footer
+ *  row. The host is the bar's portal target; MainCommandLinePlacement moves it
+ *  out of this slot and back. */
+function CommandBarSlot({ host, manager }: { host: HTMLDivElement; manager: WindowManager }) {
+    const slotRef = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        const slot = slotRef.current;
+        if (!slot) return;
+        manager.mainCommandLine.attach(host, slot);
+        return () => {
+            manager.mainCommandLine.attach(null, null);
+            if (host.parentNode === slot) slot.removeChild(host);
+        };
+    }, [host, manager]);
+    return <div className="main-command-line-slot" ref={slotRef} />;
+}
+
 export function ViewportSlot({ host, hidden }: { host: HTMLDivElement; hidden?: boolean }) {
     const slotRef = useRef<HTMLDivElement>(null);
 

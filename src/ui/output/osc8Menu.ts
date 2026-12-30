@@ -8,6 +8,7 @@
 
 import type { MenuItem, LinkTitle } from "../../mud/text/hyperlinkConfig";
 import type { FormatColor } from "../../mud/text/FormatState";
+import { keepMenuInWindow } from "./popupMenuPosition";
 
 const MENU_ID = "mudlet-popup-menu";
 
@@ -76,6 +77,7 @@ export function openOsc8Menu(
     }
 
     document.body.appendChild(box);
+    keepMenuInWindow(box);
     const dismiss = (e: MouseEvent): void => {
         if (!box.contains(e.target as Node)) {
             box.remove();

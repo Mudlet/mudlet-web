@@ -4,10 +4,13 @@ import { GMCP_COMMAND_CODE, GMCP_IAC, GMCP_SB, GMCP_SE, TELNET_EOR, TELNET_GA } 
 export interface GmcpEnvelope {
     path: string;
     value: unknown;
+    /** The JSON body `value` was parsed from, as json_to_value is handed it
+     *  ("{}" for a message with no body, as desktop hands it). */
+    text?: string;
 }
 
 /** GMCP module carrying a server package-install request. Both of its wire
- *  formats route to `onClientGui` rather than riding the normal envelope. */
+ *  formats ride the normal envelope and are then handed to `onClientGui`. */
 const CLIENT_GUI_MODULE = "client.gui";
 
 export type TelnetOptionHandler = (data: string) => string;
@@ -137,9 +140,10 @@ export const stripTelnetSequences = (data: string, handler: TelnetOptionHandler,
 
 const parseGmcpPayload = (
     data: string,
-    onMessage: (type: string, payload: unknown) => void,
+    onMessage: (type: string, payload: unknown, text: string) => void,
     onRawClientGui?: (payload: string) => void,
     onMalformedEncoding?: (type: string, rawBody: string) => void,
+    onUndecoded?: (type: string, text: string) => void,
 ): void => {
     if (data.length === 0) return;
 
@@ -170,15 +174,13 @@ const parseGmcpPayload = (
     const { text: gmcpData, malformed } = fromByteString(rawBody);
     if (!gmcpData.length) return;
 
-    // Name and body are separated by the first space — unless a newline comes
-    // first, in which case that is the separator instead. Games do pretty-print
+    // Name and body are separated by the first space — or newline, whichever
+    // comes first. Games do pretty-print
     // their GMCP, and `Room.Info\n{...}` is a name and a body, not a module name
     // with a newline in it (cTelnet::setGMCPVariables makes the same choice).
-    const firstSpace = gmcpData.indexOf(" ");
-    const firstNewline = gmcpData.indexOf("\n");
-    const sep = (firstSpace !== -1 && (firstNewline === -1 || firstSpace < firstNewline))
-        ? firstSpace
-        : firstNewline;
+    // A tab or the CR of a CRLF separates them the same way, and none of the
+    // separator is kept in the name.
+    const sep = gmcpData.search(/[ \t\r\n]/);
     const type = (sep === -1 ? gmcpData : gmcpData.substring(0, sep)).trim();
     let payload = sep === -1 ? "" : gmcpData.substring(sep + 1);
 
@@ -187,9 +189,10 @@ const parseGmcpPayload = (
     // The data part is optional per the GMCP spec — a message may be just a
     // module name with no body (`Core.Ping` is the one every game sends). An
     // empty object, not an empty string: a script reading gmcp.Core.Ping is
-    // reading a table, and Mudlet hands it `{}`.
+    // reading a table, and Mudlet hands it `{}` — json_to_value is handed
+    // the text "{}" (cTelnet::setGMCPVariables).
     if (payload.trim() === "") {
-        onMessage(type, {});
+        onMessage(type, {}, "{}");
         return;
     }
 
@@ -209,20 +212,40 @@ const parseGmcpPayload = (
     const rawPayload = payload;
     payload = payload.replace(/[\n\r]/g, "").replace(/\x1B/g, "\\u001B");
 
+    // Client.GUI has a second, pre-JSON wire format — `<version>\n<url>` —
+    // so for this module a body that is not a JSON object isn't necessarily
+    // malformed. Mudlet (cTelnet::setGMCPVariables) treats "not a JSON object"
+    // as the signal to try that form, and only this module gets the fallback.
+    // A complete one (a version line and a URL line, each non-empty once
+    // trimmed) then goes on as if the game had sent `{"version": ..., "url":
+    // ...}`: desktop rebuilds the message as that JSON before setGMCPTable, so
+    // gmcp.Client.GUI reads the same whichever form arrived. Anything else is
+    // dropped whole — no table, no event, no install — as desktop returns
+    // before any of them; it is still handed to onRawClientGui, raw, for the
+    // install to refuse.
+    if (type.toLowerCase() === CLIENT_GUI_MODULE) {
+        let parsed: unknown;
+        try { parsed = JSON.parse(payload); } catch { parsed = undefined; }
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+            onMessage(type, parsed, payload);
+            return;
+        }
+        const lines = rawPayload.split("\n");
+        const version = lines[0]?.trim() ?? "";
+        const url = lines[1]?.trim() ?? "";
+        if (lines.length >= 2 && version && url) {
+            const value = { version, url };
+            onMessage(type, value, JSON.stringify(value));
+        } else {
+            onRawClientGui?.(rawPayload);
+        }
+        return;
+    }
+
     let gmcp: unknown;
     try {
         gmcp = JSON.parse(payload);
     } catch (error) {
-        // Client.GUI has a second, pre-JSON wire format — `<version>\n<url>`
-        // — so a body that doesn't parse isn't necessarily malformed. Mudlet
-        // (cTelnet::setGMCPVariables) treats "not a JSON object" as the signal
-        // to try that form, and only this module gets the fallback. It goes out
-        // on its own channel, never as an envelope: Mudlet returns before
-        // setGMCPTable for this shape, keeping it out of the Lua `gmcp` table.
-        if (type.toLowerCase() === CLIENT_GUI_MODULE && onRawClientGui) {
-            onRawClientGui(rawPayload);
-            return;
-        }
         // A non-conformant server can send a GMCP body that isn't valid JSON.
         // Nothing we can do but drop it — log the module name, the decoded body
         // and the wire bytes (not just the error) so the offending message is
@@ -235,6 +258,7 @@ const parseGmcpPayload = (
             `raw bytes: ${toHex(rawBody)}`,
             error,
         );
+        onUndecoded?.(type, payload);
         return;
     }
 
@@ -243,7 +267,7 @@ const parseGmcpPayload = (
     // caught here and reported as the server sending bad JSON — blaming the
     // wrong party for a bug of ours, and demoting it to a warn for the same
     // reason.
-    onMessage(type, gmcp);
+    onMessage(type, gmcp, payload);
 };
 
 export const encodeGmcp = (path: string, payload: unknown): string => {
@@ -275,19 +299,23 @@ export interface GmcpStreamOptions {
      *  which Mudlet treats as an ordinary package rather than decoding and
      *  printing its base64 `text` (mudlet-web#362). */
     onEnvelope: (payload: GmcpEnvelope) => void;
-    /** Called for every `Client.GUI` request, in whichever wire format it
-     *  arrived: the parsed `{url, version}` object, or the legacy raw
-     *  `<version>\n<url>` string. Split out from `onEnvelope` so the install has
-     *  one entry point for both formats, and so the legacy one — which Mudlet
-     *  keeps out of the Lua `gmcp` table — has somewhere to go that isn't the
-     *  table-populating path. The JSON form still emits its envelope as well,
-     *  and does so first, so scripts observe it before the install runs. */
+    /** Called for every `Client.GUI` request, after its envelope, so scripts
+     *  observe it before the install runs. A complete legacy raw
+     *  `<version>\n<url>` body arrives as the `{version, url}` object desktop
+     *  rebuilds it into (and its envelope carries the same object); an
+     *  incomplete one arrives as the raw string, with no envelope, for the
+     *  install to refuse. */
     onClientGui?: (payload: unknown) => void;
+    /** A message whose body is not JSON that JSON.parse reads (Client.GUI's
+     *  line-based form aside, see `onClientGui`): the module and the
+     *  body, for a decoder of a script's own to try. */
+    onUndecoded?: (payload: { path: string; text: string }) => void;
 }
 
 export const createGmcpStream = ({
     onEnvelope,
     onClientGui,
+    onUndecoded,
 }: GmcpStreamOptions) => {
     // Once per module rather than once per message, mirroring Mudlet's
     // `mEncodingWarningIssued`: a server that mis-encodes every `Room.Info`
@@ -298,8 +326,8 @@ export const createGmcpStream = ({
     return (data: string) => {
         parseGmcpPayload(
             data,
-            (type, payload) => {
-                onEnvelope({ path: type, value: payload });
+            (type, payload, text) => {
+                onEnvelope({ path: type, value: payload, text });
                 if (type.toLowerCase() === CLIENT_GUI_MODULE) onClientGui?.(payload);
             },
             raw => onClientGui?.(raw),
@@ -312,6 +340,7 @@ export const createGmcpStream = ({
                     `raw bytes: ${toHex(rawBody)}`,
                 );
             },
+            (type, text) => onUndecoded?.({ path: type, text }),
         );
     };
 };

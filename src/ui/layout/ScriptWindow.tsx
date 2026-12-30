@@ -26,6 +26,9 @@ interface ScriptWindowProps {
     frameTabs?: { pages: MxpTabPage[]; active: string };
     /** Console backing an MXP `<FRAME>` — outlines it, like Mudlet does. */
     isMxpFrame?: boolean;
+    /** Laid out but not drawn: a package's window the phone layout leaves out
+     *  keeps its box, so what scripts measure of it is what it would be drawn. */
+    concealed?: boolean;
     onFocus:            () => void;
     onMoved:            (x: number, y: number) => void;
     onResized:          (w: number, h: number) => void;
@@ -38,7 +41,7 @@ interface ScriptWindowProps {
 export function ScriptWindow({
     id, title, visible,
     x, y, width, height, zIndex,
-    manager, isMiniConsole, lockFloating, frameTabs, isMxpFrame,
+    manager, isMiniConsole, lockFloating, frameTabs, isMxpFrame, concealed,
     onFocus, onMoved, onResized, onDock, onDragStateChange, onTitlebarContextMenu, onHide,
 }: ScriptWindowProps) {
     const windowRef  = useRef<HTMLDivElement>(null);
@@ -209,7 +212,10 @@ export function ScriptWindow({
             ref={windowRef}
             className={`script-window${isMiniConsole ? ' script-window--miniconsole' : ''}${isMxpFrame ? ' script-window--mxp-frame' : ''}`}
             data-window-id={id}
-            style={{ left: x, top: y, width, height, zIndex, display: visible ? 'flex' : 'none' }}
+            style={{ left: x, top: y, width, height, zIndex, display: visible ? 'flex' : 'none',
+                ...(concealed ? { visibility: 'hidden', pointerEvents: 'none' } : {}) }}
+            aria-hidden={concealed || undefined}
+            inert={concealed || undefined}
             // Click-to-front applies to real windows only. A mini-console (and
             // the embedded Geyser mapper, which is one) is a bare child widget
             // with no chrome — in Mudlet, clicking or dragging inside such a

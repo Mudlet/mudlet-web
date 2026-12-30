@@ -111,6 +111,7 @@ export function ProfileSession({ connection, autoConnect, vfs, settingsOpen, onT
     const [fileDialogs, setFileDialogs] = useState<FileDialogRequest[]>([]);
     const [cmdLineSuggestions, setCmdLineSuggestions] = useState<string[]>([]);
     const [cmdLineBlacklist, setCmdLineBlacklist] = useState<string[]>([]);
+    const [cmdLinePlaceholder, setCmdLinePlaceholder] = useState<string | undefined>(undefined);
     const [saveCommandHistory, setSaveCommandHistory] = useState(true);
     // Mudlet-format replay: Record button state + the active playback's speed
     // (null while nothing is playing — the toolbar controls only render then).
@@ -491,7 +492,14 @@ export function ProfileSession({ connection, autoConnect, vfs, settingsOpen, onT
                     loggerRef.current = live;
                     scriptOwnedLogger.current = true;
                 }
-                return live.startFileLog(format) !== null;
+                if (live.startFileLog(format) !== null) return true;
+                const refusal = live.openRefusal;
+                if (scriptOwnedLogger.current) {
+                    scriptOwnedLogger.current = false;
+                    loggerRef.current = null;
+                    void live.stop();
+                }
+                return refusal ?? false;
             }
             const live = loggerRef.current;
             if (!live) return true;
@@ -706,6 +714,9 @@ export function ProfileSession({ connection, autoConnect, vfs, settingsOpen, onT
         const scriptedCommand = (update: () => void) => {
             flushSync(update);
             session.windows.primeMainResize();
+            // A placed main command line grows to the rows it now holds, and
+            // says so through sysMainCommandLineHeightChanged.
+            session.windows.mainCommandLine.contentChanged();
         };
         const unsub1 = session.events.on('script.appendcmd', (text: string) => {
             scriptedCommand(() => setCommand(prev => prev + text));
@@ -727,6 +738,9 @@ export function ProfileSession({ connection, autoConnect, vfs, settingsOpen, onT
         });
         const unsub5b = session.events.on('script.cmdlineblacklist', (items: string[]) => {
             setCmdLineBlacklist(items);
+        });
+        const unsub5d = session.events.on('script.cmdlineplaceholder', (text: string | null) => {
+            setCmdLinePlaceholder(text ?? undefined);
         });
         const unsub5c = session.events.on('script.savecommandhistory', (save: boolean) => {
             setSaveCommandHistory(save);
@@ -790,7 +804,7 @@ export function ProfileSession({ connection, autoConnect, vfs, settingsOpen, onT
         const unsub10 = session.events.on('script.filedialog', (request: FileDialogRequest) => {
             setFileDialogs(prev => [...prev, request]);
         });
-        return () => { unsub1(); unsub2(); unsub3(); unsub4(); unsub5(); unsub5b(); unsub5c(); unsub6(); unsub7(); unsub7b(); unsub7c(); unsub8(); unsub9(); unsub10(); unsub11();
+        return () => { unsub1(); unsub2(); unsub3(); unsub4(); unsub5(); unsub5b(); unsub5c(); unsub5d(); unsub6(); unsub7(); unsub7b(); unsub7c(); unsub8(); unsub9(); unsub10(); unsub11();
             charLogin.dispose();
             if (charLoginRef.current === charLogin) charLoginRef.current = null;
         };
@@ -1386,6 +1400,7 @@ export function ProfileSession({ connection, autoConnect, vfs, settingsOpen, onT
                             cmdLineMenu={session.cmdLineMenu}
                             suggestions={cmdLineSuggestions}
                             blacklist={cmdLineBlacklist}
+                            placeholder={cmdLinePlaceholder}
                             saveHistory={saveCommandHistory}
                             completionLines={() => session.consoles.get('main')?.getEndLines(TAB_COMPLETION_LINES) ?? []}
                         />

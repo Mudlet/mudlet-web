@@ -1,4 +1,5 @@
 import type { BindingContext } from './context';
+import { boundPx } from '../pixelBounds';
 
 /**
  * Mudlet createTextEdit widgets - a plain multi-line text box addressed by
@@ -20,7 +21,7 @@ export function installTextEditBindings({ lua, api, channel, emitEvent }: Bindin
         if (typeof name !== 'string' || !name) return false;
         return api.textEdits.create(name, {
             parent: parent && parent !== 'main' ? (parent as string) : 'main',
-            x: Number(x), y: Number(y), width: Number(w), height: Number(h),
+            x: boundPx(x), y: boundPx(y), width: boundPx(w), height: boundPx(h),
         });
     });
     // Raises sysTextEditDeleted(name) on success, as desktop's
@@ -134,7 +135,8 @@ export function installTextEditBindings({ lua, api, channel, emitEvent }: Bindin
     // splitting a remainder lands on 200.00000000000099 — and its own specs
     // assert the floored value. Doing the same here keeps the readback honest
     // and stops float dust accumulating across repeated re-layouts.
-    const px = (v: unknown): number => Math.trunc(Number(v));
+    // Bounded to ±2^29 as desktop bounds them (see pixelBounds.ts).
+    const px = boundPx;
     lua.global.set('moveWindow', (name: string, x: unknown, y: unknown) => {
         const xn = px(x), yn = px(y);
         if (api.labels.has(name)) api.labels.move(name, xn, yn);
@@ -151,7 +153,11 @@ export function installTextEditBindings({ lua, api, channel, emitEvent }: Bindin
         const wn = px(w), hn = px(h);
         if (api.labels.has(name)) api.labels.resize(name, wn, hn);
         else if (api.scrollBoxes.has(name)) api.scrollBoxes.resize(name, wn, hn);
-        else if (api.cmdLines.has(name)) api.cmdLines.resize(name, wn, hn);
+        else if (api.cmdLines.has(name)) {
+            // Qt holds a widget at the min-height its style sheets give it.
+            const min = api.cmdLineMinHeight(name);
+            api.cmdLines.resize(name, wn, min !== null && hn < min ? min : hn);
+        }
         else if (api.textEdits.has(name)) api.textEdits.resize(name, wn, hn);
         else if (api.isBuffer(name)) api.resizeBuffer(name, wn, hn);
         else if (api.windows.has(name)) {
@@ -159,9 +165,10 @@ export function installTextEditBindings({ lua, api, channel, emitEvent }: Bindin
             api.windows.resize(name, wn, hn);
             // The size it settles at is owed a sysUserWindowResizeEvent, which
             // the panel's ResizeObserver would only report on a later turn —
-            // one a script blocking the event loop never lets come. Queued the
-            // way a new window's first report is.
-            api.windows.announceCreatedSize(name);
+            // one a script blocking the event loop never lets come. Desktop's
+            // dock resizes, and reports, before resizeWindow() returns, after
+            // the console's sysConsoleSizeChanged (raised by the resize above).
+            api.windows.reportSizeNow(name);
         }
     });
     // Window state getters. Each returns null for "no such widget" so the
@@ -187,7 +194,7 @@ export function installTextEditBindings({ lua, api, channel, emitEvent }: Bindin
         if (typeof windowName !== 'string' || typeof name !== 'string') return false;
         return api.setWindow(
             windowName, name,
-            Number(x ?? 0), Number(y ?? 0),
+            boundPx(x ?? 0), boundPx(y ?? 0),
             show === undefined ? true : !!show,
         );
     });

@@ -137,6 +137,10 @@ export interface LabelState {
     /** Mudlet setLabelLiveRegion — how a change to the label's text is spoken
      *  while the profile's `accessibleLabels` setting is on. Unset is "off". */
     liveRegion?: LabelLiveRegion;
+    /** Mudlet setLabelAccessibleValue — the reading a screen reader gives a
+     *  label that shows an amount (a gauge's back label), already clamped to
+     *  its range. Unset until set, and again once cleared. */
+    accessibleValue?: LabelAccessibleValue;
     /** CSS cursor value (e.g. 'pointer', 'crosshair', 'none'). */
     cursor?: string;
     /** Animated GIF player installed by Mudlet's setMovie. Rendered as a
@@ -184,7 +188,10 @@ type Listener = (labels: LabelState[]) => void;
 export type LabelLiveRegion = 'off' | 'polite' | 'assertive';
 
 /** What getLabelAccessibleRole reports (Host::labelAccessibleRole). */
-export type LabelAccessibleRole = 'button' | 'graphic' | 'animation' | 'text';
+export type LabelAccessibleRole = 'button' | 'progressbar' | 'graphic' | 'animation' | 'text';
+
+/** A label's accessible reading (setLabelAccessibleValue): value within [min, max]. */
+export interface LabelAccessibleValue { value: number; min: number; max: number }
 
 const BLOCK_TAGS = /^(?:ADDRESS|BLOCKQUOTE|CENTER|DD|DIV|DL|DT|H[1-6]|HR|LI|OL|P|PRE|TABLE|TD|TH|TR|UL)$/;
 
@@ -319,6 +326,15 @@ function safeSize(n: number): number {
  *
  * Null when there is no DOM, or no layout to read (a test environment).
  */
+/** What the style sheets around a label (and its own, by Qt's cascade) give
+ *  it that its size hint depends on — see ScriptingAPI.getLabelSizeHint. */
+export interface InheritedLabelStyle {
+    /** Font declarations (`font-size: 23pt;`), read after the label's own sheet. */
+    font: string;
+    minWidth?: number;
+    minHeight?: number;
+}
+
 function measureHtmlContent(
     html: string, styleSheet: string | undefined, fontFamily: string | undefined, wordWrap: boolean,
 ): { width: number; height: number } | null {
@@ -379,11 +395,13 @@ export function effectiveAccessibleName(lbl: Readonly<LabelState>): string {
     return mightBeRichText(tip) ? labelPlainName(tip) : tip.replace(/[\s\u00a0]+/g, ' ').trim();
 }
 
-/** Host::labelAccessibleRole: a button whatever it shows, else what it shows —
+/** Host::labelAccessibleRole: a button whatever it shows, then a progress bar
+ *  while it holds an accessible value, else what it shows —
  *  a movie is an animation, an image with no text over it a graphic
  *  (TLabel::showsImage), anything else text. */
 export function accessibleRole(lbl: Readonly<LabelState>): LabelAccessibleRole {
     if (labelActsAsButton(lbl)) return 'button';
+    if (lbl.accessibleValue) return 'progressbar';
     if (lbl.movie) return 'animation';
     if (lbl.backgroundImage && labelPlainName(lbl.html) === '') return 'graphic';
     return 'text';
@@ -533,7 +551,18 @@ export class LabelManager {
      *  the label has now, which is what lets Geyser's adjustSize/autoWidth grow a
      *  label as well as shrink it. Falls back to the configured geometry only
      *  where there is no layout to measure at all. null when no such label. */
-    getSizeHint(name: string): { width: number; height: number } | null {
+    getSizeHint(name: string, inherited?: InheritedLabelStyle): { width: number; height: number } | null {
+        const hint = this.contentSizeHint(name, inherited?.font);
+        if (!hint || !inherited) return hint;
+        // A style sheet's min-width / min-height holds the label at least that
+        // big, which is the size it then asks for.
+        return {
+            width: Math.max(hint.width, inherited.minWidth ?? 0),
+            height: Math.max(hint.height, inherited.minHeight ?? 0),
+        };
+    }
+
+    private contentSizeHint(name: string, inheritedFont = ''): { width: number; height: number } | null {
         const lbl = this.labels.get(name);
         if (!lbl) return null;
         const svgHint = this.svgSizeHint(lbl);
@@ -548,7 +577,10 @@ export class LabelManager {
             const { width, height } = lbl.movie.gif;
             return { width: width + chrome.width, height: height + chrome.height };
         }
-        const measured = measureHtmlContent(lbl.html, lbl.styleSheet, lbl.fontFamily, !!lbl.wordWrap);
+        // The label's own sheet is read first, so it wins over the font the
+        // sheets around it give (Qt: the nearer sheet wins, whatever the selectors).
+        const fontSheet = inheritedFont ? `${lbl.styleSheet ?? ''};${inheritedFont}` : lbl.styleSheet;
+        const measured = measureHtmlContent(lbl.html, fontSheet, lbl.fontFamily, !!lbl.wordWrap);
         if (measured) return { width: measured.width + chrome.width, height: measured.height + chrome.height };
         return { width: lbl.width, height: lbl.height };
     }
@@ -1006,6 +1038,24 @@ export class LabelManager {
         return accessibleRole(lbl);
     }
 
+    /** setLabelAccessibleValue / clearLabelAccessibleValue (`undefined`). The
+     *  caller has checked the numbers; the value is clamped into the range. */
+    setAccessibleValue(name: string, reading: LabelAccessibleValue | undefined): boolean {
+        const lbl = this.labels.get(name);
+        if (!lbl) return false;
+        const next = reading && { ...reading, value: Math.min(Math.max(reading.value, reading.min), reading.max) };
+        const cur = lbl.accessibleValue;
+        if (cur?.value !== next?.value || cur?.min !== next?.min || cur?.max !== next?.max) {
+            lbl.accessibleValue = next;
+            this.notify(lbl.parent);
+        }
+        return true;
+    }
+
+    getAccessibleValue(name: string): LabelAccessibleValue | undefined {
+        return this.labels.get(name)?.accessibleValue;
+    }
+
     setLiveRegion(name: string, liveRegion: LabelLiveRegion): boolean {
         const lbl = this.labels.get(name);
         if (!lbl) return false;
@@ -1066,6 +1116,11 @@ export class LabelManager {
         this.overlayZ.sink(lbl.parent, 'labels', name);
         this.notify(lbl.parent);
         return true;
+    }
+
+    /** Every label's name. */
+    names(): string[] {
+        return [...this.labels.keys()];
     }
 
     list(parent: string): LabelState[] {

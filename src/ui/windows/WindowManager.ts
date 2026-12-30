@@ -4,7 +4,7 @@ import type { Console } from '../../mud/text/Console';
 import type { AnsiAwareBuffer } from '../../mud/text/FormatState';
 import type { DockSide, MxpTabPage, WindowHandle, WindowOpenOptions, ScriptWindowRenderData } from './types';
 import { MAP_VIEW_ID_RE, MAP_WIDGET_ID, mapViewWindowId, migrateClientWindowHints } from './types';
-import { MapStore, type MapIssue } from '../../map/MapStore';
+import { MapStore, mapReportTimestamp, type MapIssue } from '../../map/MapStore';
 import { centerviewAreaChange } from './panels/mapAreaChange';
 import { parseXmlMap } from '../../map/xmlMapImport';
 import { exportAreaImage } from '../../map/mapImageExport';
@@ -19,8 +19,10 @@ import { OverlayLayerOrder } from '../layout/overlayLayerOrder';
 import { TIMESTAMP_GUTTER_COLUMNS } from '../../mud/connection/TelnetNegotiator';
 import { DEFAULT_CMD_LINE_HOST, SubCommandLine, type CmdLineHost } from '../cmdline/subCommandLine';
 import { cssEscape } from '../labels/qtCss';
-import { DEFAULT_SPLIT_PANE_HEIGHT } from '../output/clearSplit';
+import { splitUpperPaneHeight } from '../output/clearSplit';
 import { outputRows } from '../output/outputRows';
+import type { PackageUi } from '../PackageUi';
+import { MainCommandLinePlacement } from './MainCommandLinePlacement';
 
 interface ScriptWindowData extends ScriptWindowRenderData {
     pendingText: Array<string | AnsiAwareBuffer>;
@@ -151,7 +153,20 @@ export type WindowsChangedFn = (
     dockExtents: Record<DockSide, number>,
 ) => void;
 
+/** getMainWindowInfo()'s width class, height class and orientation for a
+ *  main window of w×h logical pixels, as one comparable key. The breakpoints
+ *  are Bridge.lua's (Material's window size classes). */
+function mainWindowClassKey(w: number, h: number): string {
+    const wc = w < 600 ? 'compact' : w < 840 ? 'medium' : 'expanded';
+    const hc = h < 480 ? 'compact' : h < 900 ? 'medium' : 'expanded';
+    return `${wc}/${hc}/${h >= w ? 'portrait' : 'landscape'}`;
+}
+
 export class WindowManager {
+    /** Where the main command line is: the footer row, or placed by a script
+     *  (setMainCommandLineGeometry). See MainCommandLinePlacement. */
+    readonly mainCommandLine = new MainCommandLinePlacement();
+
     readonly mapStore = new MapStore();
     private readonly windows       = new Map<string, ScriptWindowData>();
     private readonly controls      = new Map<string, OutputRendererControls>();
@@ -182,11 +197,13 @@ export class WindowManager {
     private portalHolding: HTMLDivElement | null = null;
     private readonly resizeObservers = new Map<string, ResizeObserver>();
     private readonly lastEmittedSize = new Map<string, { w: number; h: number }>();
+    /** The main window's classes as last reported, for sysMainWindowClassChanged. */
+    private lastMainWindowClass: string | null = null;
     /** User windows opened but not yet reported by {@link pumpCreatedSizes}. */
     private readonly createdSizesDue = new Set<string>();
     /** Per-window last reported character grid (cols, rows) — used to gate
      *  sysConsoleSizeChanged so the event fires only on actual grid changes. */
-    private readonly lastEmittedGrid = new Map<string, { cols: number; rows: number }>();
+    private readonly lastEmittedGrid = new Map<string, { cols: number; rows: number; gutter: number }>();
     private readonly activeTabGroups = new Map<string, string>(); // groupId → active panelId
     /** Per-window command-line state. Keyed by window id; entry exists only
      *  after enableCommandLine. The actual rendered <input> lives in TextPanel
@@ -341,12 +358,30 @@ export class WindowManager {
      *  Mudlet's sysDropEvent with a readable path — browsers don't expose a
      *  filesystem path on the dropped File, so we can't raise it inline here. */
     onFileDrop?:          (file: File, x: number, y: number, id: string) => void;
+    /** Called when an MXP frame's window is given a new size — by a script's
+     *  resizeWindow() or a drag of its edge. An EXTERNAL frame lays the frames
+     *  nested in it out against its size, so they follow. Wired by ScriptingEngine. */
+    onMxpFrameResized?:   (id: string, width: number, height: number) => void;
     /** Called whenever the *main* console's character grid changes (columns ×
      *  rows). MudSession wires this to the client so NAWS (telnet window size)
      *  tracks the output area. Distinct from onRaiseEvent (which drives Lua
      *  sysConsoleSizeChanged) so window-size reporting doesn't depend on the
      *  scripting layer being attached. */
     onMainConsoleResize?: (cols: number, rows: number) => void;
+    /** Which of the main window's borders the phone layout leaves out. */
+    packageUi: PackageUi | null = null;
+    /** Called whenever something may have changed a sub-console's character
+     *  grid: its size, being shown, its command line coming or going, its
+     *  split screen opening or closing, its panel being laid out. ScriptingAPI
+     *  wires it to work the grid out the way getColumnCount/getRowCount do and
+     *  raise sysConsoleSizeChanged through {@link reportConsoleGrid} — at once,
+     *  as desktop's TConsole resize does, rather than on a later
+     *  ResizeObserver tick a script blocking the event loop never lets come.
+     *  Unset, the sub-console's grid is measured off its panel as main's is. */
+    onConsoleGeometryChanged?: (id: string, withChildren?: boolean) => void;
+    /** The font family the style sheets give a console's text, or null. A
+     *  miniconsole is drawn in it over its own font (see {@link notify}). */
+    sheetFontFamily?: (id: string) => string | null;
     /** Set by MapPanel — mirrors Mudlet's signal_mmpMapLocationChanged, which
      *  drives the mapper's "download map" affordance appearing/disappearing. */
     onMmpMapLocationChanged?: (url: string) => void;
@@ -622,6 +657,7 @@ export class WindowManager {
         // Re-render: parented miniconsoles whose parent just mounted need a
         // chance to portal into the freshly registered viewport.
         this.notify();
+        this.mainCommandLine.retarget();
     }
 
     getViewport(id: string): HTMLElement | undefined {
@@ -753,6 +789,9 @@ export class WindowManager {
         // that loop — so it would read the old size and Geyser would not have
         // repositioned yet. Measuring here is synchronous (getBoundingClientRect
         // forces the layout) and the observer's later tick dedupes to a no-op.
+        // The docked windows report first, as on desktop, where Qt lays out the
+        // docks before the main console (mudlet::resizeEvent).
+        this.reportDockedSizes();
         if (this.mainViewportEl) this.measureAndEmitResize('main', this.mainViewportEl);
         return true;
     }
@@ -778,6 +817,7 @@ export class WindowManager {
         // Main-parented miniconsoles portal into this element; re-render so the
         // FloatingWindowLayer picks up the new (or cleared) target.
         this.notify();
+        this.mainCommandLine.retarget();
     }
 
     getMainOverlayHost(): HTMLElement | null {
@@ -800,6 +840,7 @@ export class WindowManager {
         if (this.overlayHosts.get(id) === element) return;
         this.overlayHosts.set(id, element);
         this.notify();
+        this.mainCommandLine.retarget();
     }
 
     unregisterOverlayHost(id: string, element?: HTMLElement): void {
@@ -961,7 +1002,7 @@ export class WindowManager {
         // Raised before the window-size events, as on desktop: TConsole's
         // resizeEvent resizes its text pane first, whose own resizeEvent
         // raises the grid event, and only then raises sysWindowResizeEvent.
-        this.emitConsoleGridIfChanged(id, w, h, element);
+        this.consoleGeometryChanged(id, w, h, element);
         // The main window's size is its unpadded box's, as getMainWindowSize
         // reads it (see getMainSizeElement).
         const sizeEl = id === 'main' ? this.getMainSizeElement() : null;
@@ -993,6 +1034,16 @@ export class WindowManager {
             // so the name must be the third arg, not the first.
             if (id === 'main') {
                 this.onRaiseEvent('sysWindowResizeEvent', this.mainResizeEventArgs(w, h));
+                // Mudlet raises sysMainWindowClassChanged (no arguments) after
+                // the resize that moved the main window into another width or
+                // height class or orientation — the ones getMainWindowInfo()
+                // reports — and never for a resize within the same ones.
+                const kind = mainWindowClassKey(w, h);
+                const before = this.lastMainWindowClass;
+                this.lastMainWindowClass = kind;
+                if (before !== null && before !== kind) {
+                    this.onRaiseEvent('sysMainWindowClassChanged', []);
+                }
             } else if (!this.isMiniConsole(id)) {
                 // Only a user window raises this in Mudlet (TConsole::resizeEvent
                 // checks for UserWindow): a miniconsole — or the embedded
@@ -1039,8 +1090,59 @@ export class WindowManager {
         setTimeout(() => this.pumpCreatedSizes(), 0);
     }
 
-    /** Deliver the reports {@link announceCreatedSize} queued. */
+    /**
+     * Report `id`'s size now rather than on the next turn: resizeWindow() is
+     * owed its sysUserWindowResizeEvent before it returns, as desktop's dock
+     * widget resizes (and reports) inside the call — a script resizing a
+     * window and counting the reports on the next line sees it. The size is
+     * the one {@link pumpCreatedSizes} would report; one already reported, as
+     * when a handler resized the window again inside the call, is not repeated.
+     */
+    reportWindowSizeNow(id: string): void {
+        if (!this.onRaiseEvent || !this.windows.has(id)) return;
+        this.createdSizesDue.delete(id);
+        const element = this.viewports.get(id);
+        if (element) {
+            this.measureAndEmitResize(id, element);
+            return;
+        }
+        const size = this.getSize(id);
+        if (size) this.emitWindowSize(id, Math.round(size.width), Math.round(size.height));
+    }
+
+    /** Raise the resize events of every docked window whose size has changed.
+     *  The layout is already final, so a handler finds each of them in place. */
+    private reportDockedSizes(): void {
+        if (!this.onRaiseEvent) return;
+        const docked = [...this.windows.values()]
+            .filter(win => win.docked && win.visible && !win.poppedOut)
+            .map(win => win.id);
+        for (const id of docked) {
+            // Looked up here, as an earlier window's handler may have closed it.
+            const element = this.viewports.get(id);
+            if (element && this.windows.has(id)) this.measureAndEmitResize(id, element);
+        }
+    }
+
+    /** Set when a docked window was hidden, until the room it left has been
+     *  shared out among the rest and reported. */
+    private dockLayoutDue = false;
+
+    /** Deliver the reports {@link announceCreatedSize} queued, and those a
+     *  hidden docked window left the others owing. */
     pumpCreatedSizes(): boolean {
+        if (!this.onRaiseEvent) return false;
+        const relaid = this.dockLayoutDue;
+        if (relaid) {
+            this.dockLayoutDue = false;
+            this.commitLayout();
+            this.reportDockedSizes();
+            if (this.mainViewportEl) this.measureAndEmitResize('main', this.mainViewportEl);
+        }
+        return this.deliverCreatedSizes() || relaid;
+    }
+
+    private deliverCreatedSizes(): boolean {
         if (this.createdSizesDue.size === 0 || !this.onRaiseEvent) return false;
         const due = [...this.createdSizesDue];
         this.createdSizesDue.clear();
@@ -1113,6 +1215,20 @@ export class WindowManager {
      *  MOTDs / room art don't fit the screen). This matches getColumnCount,
      *  which probes the same element. Falls back to the viewport box when the
      *  text element isn't mounted yet. */
+    private consoleGeometryChanged(id: string, w: number, h: number, element: HTMLElement): void {
+        if (id !== 'main' && this.onConsoleGeometryChanged && this.windows.get(id)?.kind === 'text') {
+            this.onConsoleGeometryChanged(id);
+            return;
+        }
+        this.emitConsoleGridIfChanged(id, w, h, element);
+    }
+
+    /** Tell {@link onConsoleGeometryChanged} that `id`'s grid may have moved. */
+    private subConsoleChanged(id: string): void {
+        if (id === 'main' || this.windows.get(id)?.kind !== 'text') return;
+        this.onConsoleGeometryChanged?.(id);
+    }
+
     private emitConsoleGridIfChanged(id: string, w: number, h: number, element: HTMLElement): void {
         const textEl = this.elements.get(id) ?? element;
         const { cellW, cellH } = this.measureCharCell(textEl);
@@ -1123,11 +1239,25 @@ export class WindowManager {
             usableW -= (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
             usableH -= (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
         } catch { /* keep the raw box */ }
+        if (id === 'main') {
+            // Told the size the console would have with every border drawn
+            const strip = this.packageUi?.borderStripLeftOut(
+                selectProfileField(useAppStore.getState(), this._connectionId, 'outputBorders'));
+            if (strip) {
+                usableW -= strip.left + strip.right;
+                usableH -= strip.top + strip.bottom;
+            }
+        }
         const win = this.windows.get(id);
         const wrap = win?.wrapAt ?? 0;
         const cols = wrap > 0 ? wrap : Math.max(1, Math.floor(Math.max(0, usableW) / cellW));
         const rows = Math.max(1, Math.floor(Math.max(0, usableH) / cellH));
         this.reportConsoleGrid(id, cols, rows);
+    }
+
+    /** Whether `id` has reported a grid through {@link reportConsoleGrid}. */
+    hasReportedGrid(id: string): boolean {
+        return this.lastEmittedGrid.has(id);
     }
 
     /**
@@ -1139,17 +1269,19 @@ export class WindowManager {
      * (which reports nothing on its own) left unreported.
      */
     reportConsoleGrid(id: string, cols: number, rows: number): void {
-        const last = this.lastEmittedGrid.get(id);
-        if (last && last.cols === cols && last.rows === rows) return;
-        this.lastEmittedGrid.set(id, { cols, rows });
         // The 4th argument is the timestamp gutter's width in columns —
         // TConsole::raiseMudletResizeEvent's `showTimeStamps() ?
         // TBuffer::smTimeStampFormat.size() : 0`. Main's column is the
-        // profile's setting; every other console's is its own.
+        // profile's setting; every other console's is its own. It is part of
+        // what was reported, so turning timestamps on or off reports even when
+        // the columns and rows stay as they were.
         const shown = id === 'main'
             ? selectProfileField(useAppStore.getState(), this._connectionId, 'showTimestamps') === true
             : this.timeStampsEnabled(id) === true;
         const gutter = shown ? TIMESTAMP_GUTTER_COLUMNS : 0;
+        const last = this.lastEmittedGrid.get(id);
+        if (last && last.cols === cols && last.rows === rows && last.gutter === gutter) return;
+        this.lastEmittedGrid.set(id, { cols, rows, gutter });
         this.onRaiseEvent?.('sysConsoleSizeChanged', [id, cols, rows, gutter]);
         // Keep NAWS in sync with the main output area's character grid.
         if (id === 'main') this.onMainConsoleResize?.(cols, rows);
@@ -1378,6 +1510,13 @@ export class WindowManager {
         const displayedArea = this.mapShownArea ?? roomArea;
         store.evaluateMapInfos(roomId, store.getMapSelectionSize(), roomArea, displayedArea);
         return true;
+    }
+
+    /** Every map window: the map widget, the embedded mapper and map views. */
+    mapWindowIds(): string[] {
+        const ids: string[] = [];
+        for (const win of this.windows.values()) if (win.kind === 'map') ids.push(win.id);
+        return ids;
     }
 
     /** Whether a map widget (not a secondary map view) is open. */
@@ -1692,7 +1831,8 @@ export class WindowManager {
         if (!this._connectionId) return;
         if (!selectProfileField(useAppStore.getState(), this._connectionId, 'reportMapIssues')) return;
 
-        const issues = collected;
+        // Some notes desktop files only in the report, never on screen.
+        const issues = collected.filter(issue => !issue.fileOnly);
         if (issues.length === 0) return;
 
         const shown = issues.slice(0, WindowManager.MAX_MAP_ISSUES_POSTED);
@@ -1845,6 +1985,9 @@ export class WindowManager {
             // double-swaps QString regions into CJK garbage.
             saveMapToStorage(this._connectionId, buf.slice(0)).catch(err =>
                 console.warn('[WindowManager] saveMap failed:', err));
+            // Host::loadMapFile titles its report after the file when there is
+            // one; the report itself is written by whoever read the file.
+            const loadedAt = mapReportTimestamp();
             try {
                 this.ingestMapBuffer(buf, source);
                 this.lastMapLoadFailure = null;
@@ -1852,7 +1995,11 @@ export class WindowManager {
                 this.reportMapLoadFailure('loadMap parse failed', err);
                 return false;
             }
-            this.reportMapIssues();
+            const issues = this.mapStore.takeAuditIssues();
+            this.lastMapReport = this.mapStore.formatAuditReport(source
+                ? `Loading map(1) "${source}" at ${loadedAt} report`
+                : `Loading map(1) at ${loadedAt} report`, issues);
+            this.reportMapIssues(issues);
         }
         // The panel callback is advisory — its return value reports render
         // success, which loadMap's result does not depend on.
@@ -1900,6 +2047,9 @@ export class WindowManager {
         // the callback is invoked without it — every consumer re-reads through
         // the store anyway.
         this.mapLoadCallback?.();
+        // TMap::loadMapFile raises it for a map loaded from the mapper or a
+        // download as well; a script's loadMap() raises its own in Bridge.lua.
+        this.onRaiseEvent?.('sysMapLoaded', []);
         return true;
     }
 
@@ -2044,11 +2194,8 @@ export class WindowManager {
         // TMap::importJsonMapFile: what an import found goes to the profile's
         // log/errors.txt under a title naming the file, and the console names
         // that report whether or not it shows the details.
-        this.lastMapReport = '';
-        if (issues.length > 0) {
-            const title = `Importing JSON map "${source}" at ${new Date().toISOString().replace('T', ' ').slice(0, 19)}`;
-            this.lastMapReport = [title, ...issues.map(i => `[ ${i.severity === 'warn' ? 'WARN' : 'INFO'} ]  - ${i.message}`), ''].join('\n');
-        }
+        this.lastMapReport = this.mapStore.formatAuditReport(
+            `Importing JSON map "${source}" at ${mapReportTimestamp()} report`, issues);
         this.reportMapIssues(issues);
         this.mapLoadCallback?.();
         return true;
@@ -2056,7 +2203,8 @@ export class WindowManager {
 
     private lastMapReport = '';
 
-    /** The report the last loadJsonMap wrote for log/errors.txt, once. */
+    /** The report the last loadJsonMap or binary loadMap wrote for
+     *  log/errors.txt, once. */
     takeMapReport(): string {
         const report = this.lastMapReport;
         this.lastMapReport = '';
@@ -2101,6 +2249,9 @@ export class WindowManager {
         // here — open() ran before this call could see isMiniConsole()==true,
         // so the initial overlayParentId() resolution missed it.
         this.touchOverlayWindows(win);
+        // The layout draws a miniconsole's rows differently (isMiniConsole in
+        // the window list), so it has to hear about the change.
+        this.notify();
     }
 
     isMiniConsole(id: string): boolean {
@@ -2195,7 +2346,8 @@ export class WindowManager {
     private applyMainViewportInsets(): void {
         const el = this.mainViewportEl;
         if (!el) return;
-        const profile = selectProfileField(useAppStore.getState(), this._connectionId, 'outputBorders');
+        const stored = selectProfileField(useAppStore.getState(), this._connectionId, 'outputBorders');
+        const profile = this.packageUi ? this.packageUi.drawnBorders(stored) : stored;
         const inset = (side: 'top' | 'right' | 'bottom' | 'left') => {
             const px = (profile?.[side] ?? 0) + this.mxpBorders[side];
             return px > 0 ? `${px}px` : '';
@@ -2269,12 +2421,13 @@ export class WindowManager {
         return win?.fontFamily ?? null;
     }
 
-    /** Pin a console's rendered row height, in px. Consoles normally lay rows
-     *  out at the stylesheet's `line-height`, which is roomier than the type
-     *  itself; an MXP frame instead has to match Mudlet's row metric
-     *  (`TTextEdit::mFontHeight` = ascent + descent), because its whole geometry
-     *  contract is "this many rows fit in this box". Undefined restores the
-     *  stylesheet default. */
+    /** Pin a console's rendered row height, in px. The main console and user
+     *  windows lay rows out at the stylesheet's `line-height`, which is roomier
+     *  than the type itself; an MXP frame instead has to match Mudlet's row
+     *  metric (`TTextEdit::mFontHeight` = ascent + descent), because its whole
+     *  geometry contract is "this many rows fit in this box". (A miniconsole's
+     *  row follows its font at render instead — see windowRowHeight.)
+     *  Undefined restores the stylesheet default. */
     setLineHeight(id: string, px: number | undefined): boolean {
         const win = this.windows.get(id);
         if (!win) return false;
@@ -2320,7 +2473,7 @@ export class WindowManager {
         // for a viewport resize.
         const el = this.elements.get(id) ?? this.viewports.get(id);
         const size = this.lastEmittedSize.get(id);
-        if (el && size) this.emitConsoleGridIfChanged(id, size.w, size.h, el);
+        if (el && size) this.consoleGeometryChanged(id, size.w, size.h, el);
         return true;
     }
 
@@ -2412,9 +2565,22 @@ export class WindowManager {
      *  and put the console back on its tail. The renderer's own scroll handler
      *  sees the wrapper reach the bottom and drops the split pane. */
     clearSplit(id: string): void {
+        const wasOpen = this.isSplitOpen(id);
         this.scriptScrollLine.delete(id);
         const el = this.elements.get(id);
-        if (el) el.scrollTop = el.scrollHeight;
+        if (el) {
+            el.scrollTop = el.scrollHeight;
+            this.scrolledBack.set(el, false);
+        }
+        if (wasOpen) this.subConsoleChanged(id);
+    }
+
+    /** Whether `id`'s split screen is open: a script or the reader has
+     *  scrolled it back from the end of its output. */
+    isSplitOpen(id: string): boolean {
+        if (this.scriptScrollLine.has(id)) return true;
+        const el = this.elements.get(id);
+        return !!el && !!this.scrolledBack.get(el);
     }
 
     /**
@@ -2509,7 +2675,9 @@ export class WindowManager {
     /** Called when the *user* scrolls a console, so a script's remembered
      *  position stops overriding what they can see. */
     noteUserScroll(id: string): void {
+        const wasOpen = this.isSplitOpen(id);
         this.scriptScrollLine.delete(id);
+        if (wasOpen !== this.isSplitOpen(id)) this.subConsoleChanged(id);
     }
 
     /** The wrapper's scrollTop as scrollToLine left it. A scroll event that
@@ -2532,13 +2700,19 @@ export class WindowManager {
         if (this.scrolledBack.has(el)) return;
         this.scrolledBack.set(el, false);
         el.addEventListener('scroll', () => {
+            const ids = [...this.elements].filter(([, e]) => e === el).map(([id]) => id);
+            const wasOpen = ids.map(id => this.isSplitOpen(id));
             this.scrolledBack.set(el, el.scrollHeight - el.scrollTop - el.clientHeight > 1);
             const expected = this.scriptScrollTop.get(el);
-            if (expected === undefined || Math.abs(el.scrollTop - expected) <= 1) return;
-            this.scriptScrollTop.delete(el);
-            for (const [id, e] of this.elements) {
-                if (e === el) this.noteUserScroll(id);
+            if (expected !== undefined && Math.abs(el.scrollTop - expected) > 1) {
+                this.scriptScrollTop.delete(el);
+                for (const id of ids) this.scriptScrollLine.delete(id);
             }
+            // The reader scrolling back opens the split screen, and reaching
+            // the end again closes it: either way the console's rows change.
+            ids.forEach((id, i) => {
+                if (wasOpen[i] !== this.isSplitOpen(id)) this.subConsoleChanged(id);
+            });
         }, { passive: true });
     }
 
@@ -2555,16 +2729,28 @@ export class WindowManager {
         return 0;
     }
 
-    /** The height the split view's lower pane takes off `id`'s upper pane
-     *  while it is open — the console scrolled back, by hand or by script —
-     *  and 0 while the console follows its output. A console with no panel to
-     *  measure yet, scrolled back by a script, has the pane at the height it
-     *  opens at. */
-    openSplitPaneHeight(id: string): number {
+    /** The height the split view's lower pane (with the handle above it)
+     *  takes off `id`'s text pane, `textHeight` pixels tall, while it is open —
+     *  the console scrolled back, by hand or by script — and 0 while the
+     *  console follows its output. Desktop's split gives the upper pane 6 of
+     *  every 8 pixels the 3px handle leaves, rounded half up
+     *  ({@link splitUpperPaneHeight}); a pane the reader has dragged to
+     *  another height is measured instead. */
+    openSplitPaneHeight(id: string, textHeight: number): number {
+        if (!this.isSplitOpen(id)) return 0;
         const el = this.elements.get(id);
-        if (!el) return this.scriptScrollLine.has(id) ? DEFAULT_SPLIT_PANE_HEIGHT : 0;
-        if (!this.scriptScrollLine.has(id) && !this.scrolledBack.get(el)) return 0;
-        return this.splitPaneHeight(el);
+        const sticky = el ? this.stickyPane(el) : null;
+        if (sticky?.dataset.dragged === 'true') return Math.min(textHeight, sticky.getBoundingClientRect().height);
+        return Math.max(0, textHeight - splitUpperPaneHeight(textHeight));
+    }
+
+    private stickyPane(el: HTMLElement): HTMLElement | null {
+        const parent = el.parentElement;
+        if (!parent) return null;
+        for (const child of Array.from(parent.children)) {
+            if (child.classList.contains('output-sticky')) return child as HTMLElement;
+        }
+        return null;
     }
 
     /** Mudlet's scroll position for `id`'s wrapper, or null while it follows
@@ -2628,7 +2814,9 @@ export class WindowManager {
             return true;
         }
         const target = line < 0 ? Math.max(last + line, 0) : line;
+        const wasOpen = this.isSplitOpen(id);
         this.scriptScrollLine.set(id, target);
+        if (!wasOpen) this.subConsoleChanged(id);
 
         const lineEls = el ? this.lineElements(el) : [];
         if (!el || lineEls.length === 0) return true;
@@ -2730,6 +2918,7 @@ export class WindowManager {
     setSize(id: string, width: number, height: number): void {
         const win = this.windows.get(id);
         if (!win) return;
+        const before = { width: win.width, height: win.height };
         // Miniconsoles bypass the floating-window minimums — the script picks
         // the exact pixel size, including small/zero dimensions.
         if (this.miniConsoles.has(id)) {
@@ -2741,6 +2930,15 @@ export class WindowManager {
         }
         this.notify();
         this.saveHint(id, win);
+        if (this.mxpFrameIds.has(id)) this.onMxpFrameResized?.(id, win.width, win.height);
+        // A miniconsole resized to the size it has is not resized at all (Qt
+        // sends no resize event), so a grid a font change left unreported
+        // stays unreported. A user window's stored size is its dock's, which
+        // opens at a size of Mudlet Web's own choosing, so it is always
+        // looked at (the grid's own dedup keeps a repeat quiet).
+        if (!this.miniConsoles.has(id) || win.width !== before.width || win.height !== before.height) {
+            this.subConsoleChanged(id);
+        }
     }
 
     // ── Per-window command line ───────────────────────────────────────────────
@@ -2754,6 +2952,8 @@ export class WindowManager {
         if (win.cmdLineEnabled) return true;
         win.cmdLineEnabled = true;
         this.notify();
+        // The command line takes its rows from the console's text pane.
+        this.subConsoleChanged(id);
         return true;
     }
 
@@ -2766,6 +2966,7 @@ export class WindowManager {
         if (!win.cmdLineEnabled) return true;
         win.cmdLineEnabled = false;
         this.notify();
+        this.subConsoleChanged(id);
         return true;
     }
 
@@ -2776,6 +2977,19 @@ export class WindowManager {
         const win = this.windows.get(id);
         if (!win) return false;
         win.cmdLineStyleSheet = qss && qss.trim() ? qss : undefined;
+        this.notify();
+        return true;
+    }
+
+    /** Mudlet setCmdLinePlaceholder(name, text) on a window's own command line:
+     *  the hint its input shows while empty ("" for none). False when the
+     *  window has no command line of its own. */
+    setCmdLinePlaceholder(id: string, text: string): boolean {
+        const win = this.windows.get(id);
+        if (!win || !this.cmdLineState.has(id)) return false;
+        const next = text || undefined;
+        if (win.cmdLinePlaceholder === next) return true;
+        win.cmdLinePlaceholder = next;
         this.notify();
         return true;
     }
@@ -2830,7 +3044,7 @@ export class WindowManager {
         // walks every line the console holds before giving up when the window
         // has no command line — the usual case.
         const last = viewport?.firstElementChild?.lastElementChild;
-        const shown = last instanceof HTMLElement && last.matches(
+        const shown = typeof HTMLElement !== 'undefined' && last instanceof HTMLElement && last.matches(
             `textarea.window-cmdline[data-mudlet-cmdline="${cssEscape(id)}"]`) ? last : null;
         if (win.cmdLineEnabled && !shown) return -this.cmdLineHeight(viewport);
         if (!win.cmdLineEnabled && shown) return shown.offsetHeight;
@@ -2886,6 +3100,9 @@ export class WindowManager {
         this.cmdLineState.delete(id);
         this.cmdLineValueProbes.delete(id);
         win.cmdLineEnabled = false;
+        // A new line made by enableCommandLine starts with no hint, as the
+        // placeholder store in ScriptingAPI forgets it too.
+        win.cmdLinePlaceholder = undefined;
         win.cmdLineValue = '';
         win.cmdLineValueSeq = (win.cmdLineValueSeq ?? 0) + 1;
         this.notify();
@@ -3375,6 +3592,8 @@ export class WindowManager {
         this.topAnchored.delete(id);
         this.cmdLineState.delete(id);
         this.cmdLineValueProbes.delete(id);
+        // A console made again under this name reports its size afresh.
+        this.lastEmittedGrid.delete(id);
         // A secondary map view closed from its own titlebar (rather than
         // through closeMapView) must leave the registry too, or getMapViewIds
         // would keep reporting a window that is gone.
@@ -3382,6 +3601,8 @@ export class WindowManager {
         if (viewMatch) this.mapViews.delete(Number(viewMatch[1]));
         this.onWindowClosed?.(id);
         this.notify();
+        // A main command line placed in it goes back to the footer row.
+        this.mainCommandLine.containerGone(id);
     }
 
     clearAll(): void {
@@ -3408,6 +3629,13 @@ export class WindowManager {
         win.visible = false;
         this.saveHint(id, win);
         this.notify();
+        this.mainCommandLine.containerGone(id);
+        // The windows left in the docks take its room, and report it from the
+        // event loop, as desktop's do.
+        if (win.docked) {
+            this.dockLayoutDue = true;
+            setTimeout(() => this.pumpCreatedSizes(), 0);
+        }
     }
 
     show(id: string): boolean {
@@ -3417,7 +3645,20 @@ export class WindowManager {
         win.visible = true;
         win.zIndex  = ++this.nextZ;
         this.saveHint(id, win);
-        this.notify();
+        // A docked window takes its room from the others in the docks, and the
+        // handlers of every one it resized have run by the time desktop's
+        // showWindow() returns (mudlet::runCallsAfterDockLayout).
+        const docked = !!win.docked;
+        if (docked) this.commitLayout();
+        else this.notify();
+        // A console resized while hidden reports the size it shows at — and so
+        // does every console inside a window that has just shown. The hook
+        // works out which of them are now on screen.
+        this.onConsoleGeometryChanged?.(id, true);
+        if (docked) {
+            this.reportDockedSizes();
+            if (this.mainViewportEl) this.measureAndEmitResize('main', this.mainViewportEl);
+        }
         return true;
     }
 
@@ -3483,14 +3724,27 @@ export class WindowManager {
      * catches up on its own turn, as it always did.
      */
     settleLayout(): void {
-        if (this.onWindowsChange) {
+        this.commitLayout();
+        if (this.mainViewportEl) this.measureAndEmitResize('main', this.mainViewportEl);
+    }
+
+    /** The render half of {@link settleLayout}, which raises nothing. */
+    private commitLayout(): void {
+        if (!this.onWindowsChange) return;
+        const commit = () => {
             try {
                 flushSync(() => this.notify());
             } catch {
                 this.notify();
             }
-        }
-        if (this.mainViewportEl) this.measureAndEmitResize('main', this.mainViewportEl);
+        };
+        commit();
+        // A console's panel takes a second pass to mount: the first gives it its
+        // scroll controls, and only with those does it register the element its
+        // size is measured on. Until then it reads as its floating size.
+        const mounting = [...this.windows.values()].some(win =>
+            win.kind === 'text' && win.docked && win.visible && !this.viewports.has(win.id));
+        if (mounting) commit();
     }
 
     /** The window this one nests inside, or null for a root floating window.
@@ -3584,6 +3838,11 @@ export class WindowManager {
 
     focus(id: string): void { this.bringToFront(id); }
     has(id: string): boolean { return this.windows.has(id); }
+    /** Every window's id. */
+    ids(): string[] { return [...this.windows.keys()]; }
+    /** Whether `id` is a console window (a miniconsole, user window or MXP
+     *  frame) rather than an HTML panel or a map. */
+    isTextConsole(id: string): boolean { return this.windows.get(id)?.kind === 'text'; }
     /** The record behind `id`, compared by identity to tell a window from one
      *  put in its place under the same name. */
     record(id: string): object | undefined { return this.windows.get(id); }
@@ -3641,16 +3900,31 @@ export class WindowManager {
         return 20 + (this.windows.size % 8) * 30;
     }
 
+    /** A style sheet changed, or moved over other windows: the layout has to
+     *  hear which font its miniconsoles are drawn in now. */
+    refreshSheetFonts(): void {
+        if (this.miniConsoles.size > 0) this.notify();
+    }
+
+    /** The family a miniconsole is drawn in: a style sheet's outranks setFont's,
+     *  as in Qt. The layout draws this family inline and sizes the rows from it,
+     *  so the two cannot part ways. Other windows keep their own. */
+    private drawnFontFamily(id: string, own: string | undefined): string | undefined {
+        if (!this.miniConsoles.has(id) || this.mxpFrameIds.has(id)) return own;
+        return this.sheetFontFamily?.(id) ?? own;
+    }
+
     private notify(): void {
         const arr = [...this.windows.values()]
-            .map(({ id, title, kind, visible, x, y, width, height, zIndex, docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex, fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut, cmdLineEnabled, cmdLineStyleSheet, cmdLineValue, cmdLineValueSeq }) => ({
+            .map(({ id, title, kind, visible, x, y, width, height, zIndex, docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex, fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut, cmdLineEnabled, cmdLineStyleSheet, cmdLinePlaceholder, cmdLineValue, cmdLineValueSeq }) => ({
                 id, title, kind, visible, x, y, width, height, zIndex,
                 docked, dockOrder, dockFlex, dockGroup, tabOrder, splitGroup, splitOrder, splitFlex,
-                fontSize, fontFamily, lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut,
-                cmdLineEnabled, cmdLineStyleSheet, cmdLineValue, cmdLineValueSeq,
+                fontSize, fontFamily: this.drawnFontFamily(id, fontFamily), lineHeight, wrapAt, wrapIndent, wrapHangingIndent, backgroundColor, backgroundImage, parent, lockFloating, poppedOut,
+                cmdLineEnabled, cmdLineStyleSheet, cmdLinePlaceholder, cmdLineValue, cmdLineValueSeq,
                 isActiveTab: dockGroup ? this.activeTabGroups.get(dockGroup) === id : undefined,
                 frameTabs: this.frameTabs.get(id),
                 isMxpFrame: this.mxpFrameIds.has(id) || undefined,
+                isMiniConsole: this.miniConsoles.has(id) || undefined,
             }))
             .sort((a, b) => a.zIndex - b.zIndex);
         this.onWindowsChange?.(arr, { ...this.dockExtents });

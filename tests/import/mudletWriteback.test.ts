@@ -110,6 +110,33 @@ describe('buildLinkedWriteback', () => {
     });
 });
 
+// EditorThemeSave_spec: the light editor theme is saved under the one name
+// Mudlet 5.1 and older can find it by.
+describe('buildLinkedWriteback — script editor theme', () => {
+    const save = (attrs: string) => buildLinkedWriteback(
+        BASE.replace('<Host ', `<Host ${attrs} `), EMPTY_TREES, { hidden: [], variables: [] });
+
+    it('names the default light theme when the profile names none', () => {
+        const out = save('');
+        expect(out).toContain('mEditorTheme="Mudlet"');
+        expect(out).toContain('mEditorThemeFile="Mudlet.tmTheme"');
+    });
+
+    it('saves "Mudlet Light" under its older name, for the dark slot too', () => {
+        const out = save('mEditorTheme="Mudlet Light" mEditorThemeFile="Mudlet Light.tmTheme" '
+            + 'mEditorThemeDark="Mudlet Light" mEditorThemeFileDark="Mudlet Light.tmTheme"');
+        expect(out).toContain('mEditorTheme="Mudlet"');
+        expect(out).toContain('mEditorThemeDark="Mudlet"');
+        expect(out).not.toContain('Mudlet Light');
+    });
+
+    it('keeps any other theme the profile names', () => {
+        const out = save('mEditorTheme="Monokai" mEditorThemeFile="Monokai.tmTheme"');
+        expect(out).toContain('mEditorTheme="Monokai"');
+        expect(out).toContain('mEditorThemeFile="Monokai.tmTheme"');
+    });
+});
+
 describe('mudletTimestamp', () => {
     it('formats like Mudlet (YYYY-MM-DD#HH-mm-ss)', () => {
         expect(mudletTimestamp(new Date(2026, 5, 26, 9, 5, 3))).toBe('2026-06-26#09-05-03');

@@ -47,6 +47,14 @@ local function withoutComments(css)
   return (css:gsub("/%*.-%*/", ""))
 end
 
+-- "!important" marks the declaration's priority and is not part of its value.
+-- Lower casing lets an upper case unit be read and costs nothing else: every
+-- part of these values that is kept is a number or a unit.
+local function bareValue(value)
+  value = value:lower():gsub("!%s*important", "")
+  return value:match("^%s*(.-)%s*$")
+end
+
 -- Finds the value of a CSS declaration. The property has to start a word of its
 -- own, or "qproperty-margin" would be read as a margin, and the value ends at a
 -- block brace as well as at a semicolon, so an unterminated
@@ -62,11 +70,7 @@ local function cssValue(css, property)
   if not value then
     return nil
   end
-  -- "!important" marks the declaration's priority and is not part of its value.
-  -- Lower casing lets an upper case unit be read and costs nothing else: every
-  -- part of these values that is kept is a number or a unit.
-  value = value:lower():gsub("!%s*important", "")
-  return value:match("^%s*(.-)%s*$")
+  return bareValue(value)
 end
 
 -- Reads a one to four value CSS box shorthand into its four sides.
@@ -209,6 +213,229 @@ local function resizesInPlace(fill, front)
     and next(front.windowList) == nil
 end
 
+local stockPixelGeometry = Geyser.Container.pixel_geometry
+
+-- must match roundEdge in GeyserContainer.lua bit for bit, or an in-place size drifts from pixel_geometry()
+local function roundEdge(value)
+  return math.floor(value + 0.5 + 1e-6)
+end
+
+local dimensions = {"x", "y", "width", "height"}
+local rootGetX, rootGetY, rootGetWidth, rootGetHeight = Geyser.get_x, Geyser.get_y, Geyser.get_width, Geyser.get_height
+-- far deeper than any real layout; a container loop would otherwise never end
+local deepestChain = 100
+local weakValues = {__mode = "v"}
+local churnSkips, mostSkips = 32, 1024
+-- recording costs a few pixel_geometry() calls, so a layout pays for itself only after this many reuses
+local paysAfter = 3
+
+-- where the fill starts, the back label's inner length along it and the front
+-- label's size across it: all an in-place resize reads besides the value
+local function measure(fill, front, back, layout)
+  local x, y = front.get_x(), front.get_y()
+  if layout.horizontal then
+    layout.start, layout.inner = x, back.get_width() - fill.left - fill.right
+    layout.across = roundEdge(y + front.get_height()) - roundEdge(y)
+  else
+    layout.start, layout.inner = y, back.get_height() - fill.top - fill.bottom
+    layout.across = roundEdge(x + front.get_width()) - roundEdge(x)
+  end
+  layout.startEdge = roundEdge(layout.start)
+end
+
+local function askAgain(live, length, getter)
+  live[length + 1], live[length + 2] = getter, getter()
+  return length + 2
+end
+
+-- Records the getters measure() goes through, from the front label up. The front
+-- label's own, and any compiled from a pixel or percentage constraint, only have
+-- to stay in place; any other, and the main window's size behind the root, is
+-- asked again.
+-- @param old a layout of this gauge's that no longer holds, whose tables are reused
+-- @return the layout, or nil when the resize has to fall back to pixel_geometry()
+local function recordLayout(gauge, fill, front, old)
+  local back = gauge.back
+  if back.container ~= gauge or front.pixel_geometry ~= stockPixelGeometry then
+    return nil
+  end
+  for _, dimension in ipairs(dimensions) do
+    local constraint, container = Geyser.compiled_from(front, dimension)
+    if constraint ~= fill[dimension] or container ~= gauge then
+      return nil
+    end
+  end
+
+  -- weak, so that a window the gauge has left is not kept alive by it
+  local chain = old and old.chain or setmetatable({}, weakValues)
+  local live = old and old.live or setmetatable({}, weakValues)
+  chain[1], chain[2], chain[3], chain[4], chain[5] = front, front.get_x, front.get_y, front.get_width, front.get_height
+  local length, liveLength, readsMainWindow = 5, 0, false
+  -- the front label's getters read the back label's lengths, and the gauge's x and y above it
+  local window, needX, needY, needWidth, needHeight = back, false, false, true, true
+  local upX, upY, upWidth, upHeight = true, true, false, false
+  while window do
+    if length >= deepestChain * 5 then
+      return nil
+    end
+    local getX, getY, getWidth, getHeight = window.get_x, window.get_y, window.get_width, window.get_height
+    chain[length + 1], chain[length + 2], chain[length + 3], chain[length + 4], chain[length + 5] =
+      window, getX, getY, getWidth, getHeight
+    length = length + 5
+    local container = window.container
+    local against, readsX, readsY, readsWidth, readsHeight
+    if window == Geyser then
+      readsX = getX == rootGetX and 0 or nil
+      readsY = getY == rootGetY and 0 or nil
+      readsWidth = getWidth == rootGetWidth and 0 or nil
+      readsHeight = getHeight == rootGetHeight and 0 or nil
+      readsMainWindow = (needWidth and readsWidth ~= nil) or (needHeight and readsHeight ~= nil)
+    else
+      against, readsX, readsY, readsWidth, readsHeight = Geyser.compiled_reads(window)
+      if against ~= container then
+        readsX, readsY, readsWidth, readsHeight = nil, nil, nil, nil
+      end
+    end
+    -- lengths first, as one measured from the far edge also reads the window's own near edge
+    if needWidth then
+      if readsWidth then
+        upX, upWidth, needX = upX or readsWidth % 2 == 1, upWidth or readsWidth % 4 >= 2, needX or readsWidth >= 4
+      else
+        liveLength = askAgain(live, liveLength, getWidth)
+      end
+    end
+    if needHeight then
+      if readsHeight then
+        upY, upHeight, needY = upY or readsHeight % 2 == 1, upHeight or readsHeight % 4 >= 2, needY or readsHeight >= 4
+      else
+        liveLength = askAgain(live, liveLength, getHeight)
+      end
+    end
+    if needX then
+      if readsX then
+        upX, upWidth = upX or readsX % 2 == 1, upWidth or readsX % 4 >= 2
+      else
+        liveLength = askAgain(live, liveLength, getX)
+      end
+    end
+    if needY then
+      if readsY then
+        upY, upHeight = upY or readsY % 2 == 1, upHeight or readsY % 4 >= 2
+      else
+        liveLength = askAgain(live, liveLength, getY)
+      end
+    end
+    if not (upX or upY or upWidth or upHeight) then
+      break
+    end
+    window, needX, needY, needWidth, needHeight = container, upX, upY, upWidth, upHeight
+    upX, upY, upWidth, upHeight = false, false, false, false
+  end
+
+  local layout = {
+    chain = chain, length = length, live = live, liveLength = liveLength,
+    horizontal = fill.orientation == "horizontal",
+    left = fill.left, right = fill.right, top = fill.top, bottom = fill.bottom,
+    -- updates in a row it has served since it was last measured
+    reused = 0,
+  }
+  if readsMainWindow then
+    local width, height = getMainWindowSize()
+    -- false, as a nil width would read as a layout the main window's size does not matter to
+    layout.mainWidth, layout.mainHeight = width or false, height
+  end
+  measure(fill, front, back, layout)
+  return layout
+end
+
+local function chainHolds(gauge, front, layout)
+  local chain = layout.chain
+  if chain[1] ~= front or chain[6] ~= gauge.back or front.pixel_geometry ~= stockPixelGeometry then
+    return false
+  end
+  for i = 1, layout.length, 5 do
+    local window = chain[i]
+    if window == nil or window.get_x ~= chain[i + 1] or window.get_y ~= chain[i + 2]
+       or window.get_width ~= chain[i + 3] or window.get_height ~= chain[i + 4] then
+      return false
+    end
+  end
+  return true
+end
+
+-- Whether what the layout's measure() read still reads the same, recording
+-- what reads differently now
+local function valuesHold(fill, layout)
+  local holds = true
+  if fill.left ~= layout.left or fill.right ~= layout.right or fill.top ~= layout.top or fill.bottom ~= layout.bottom then
+    layout.left, layout.right, layout.top, layout.bottom = fill.left, fill.right, fill.top, fill.bottom
+    holds = false
+  end
+  if layout.mainWidth ~= nil then
+    local width, height = getMainWindowSize()
+    width = width or false
+    if width ~= layout.mainWidth or height ~= layout.mainHeight then
+      layout.mainWidth, layout.mainHeight = width, height
+      holds = false
+    end
+  end
+  local live = layout.live
+  for i = 1, layout.liveLength, 2 do
+    local value = live[i]()
+    if value ~= live[i + 1] then
+      live[i + 1] = value
+      holds = false
+    end
+  end
+  return holds
+end
+
+-- each layout dropped before it paid for itself turns recording off for twice as long as the last
+local function skipRecording(fill)
+  local skips = fill.backoff or churnSkips
+  fill.skips, fill.backoff = skips, math.min(skips * 2, mostSkips)
+end
+
+-- The front label's size for the fill's current value, worked out the way
+-- pixel_geometry() would without calling every getter up to the root again.
+local function inPlaceSize(gauge, fill, front)
+  local layout = fill.layout
+  -- off the fill until it is whole again, so a getter that raises cannot leave it half updated
+  fill.layout = nil
+  if layout and chainHolds(gauge, front, layout) then
+    local reused = layout.reused
+    if valuesHold(fill, layout) then
+      layout.reused = reused + 1
+      if reused + 1 == paysAfter then
+        fill.backoff = nil
+      end
+    elseif reused == 0 then
+      -- what it rests on answers differently every update, so asking it again costs more than pixel_geometry()
+      skipRecording(fill)
+      layout = nil
+    else
+      layout.reused = 0
+      measure(fill, front, gauge.back, layout)
+    end
+  elseif layout and layout.reused < paysAfter then
+    -- it broke before it paid for itself, so it is probably laid out again too often for recording to pay
+    skipRecording(fill)
+    layout = nil
+  else
+    layout = recordLayout(gauge, fill, front, layout)
+  end
+  if not layout then
+    local _, _, width, height = front:pixel_geometry()
+    return width, height
+  end
+  fill.layout = layout
+  local along = roundEdge(layout.start + layout.inner * (fill.value / 100)) - layout.startEdge
+  if layout.horizontal then
+    return along, layout.across
+  end
+  return layout.across, along
+end
+
 -- Gives the front label the constraints for one orientation. They are functions
 -- rather than "<n>px" because a negative pixel constraint is measured from the
 -- opposite edge, which is not what a negative margin asks for, and they read the
@@ -267,6 +494,130 @@ local function setFrontConstraints(gauge)
   fill.orientation = orientation
   fill.x, fill.y, fill.width, fill.height = front.x, front.y, front.width, front.height
   front:set_constraints(front)
+end
+
+local corners = {"top-left", "top-right", "bottom-right", "bottom-left"}
+
+-- Qt ignores lengths past the second and rounds each to whole pixels.
+local function radiusLengths(value)
+  local horizontal, vertical = value:match("^(%S+)%s*(%S*)")
+  if not horizontal then
+    return nil
+  end
+  horizontal = pixelLength(horizontal)
+  vertical = vertical == "" and horizontal or pixelLength(vertical)
+  if not (horizontal and vertical) then
+    return nil
+  end
+  return {math.max(math.floor(horizontal + 0.5), 0), math.max(math.floor(vertical + 0.5), 0)}
+end
+
+-- @return each corner's {horizontal, vertical} radii plus the label's margins, or nil
+--         if nothing is rounded, a radius isn't in px, or the sheet has blocks
+local function cornerRadii(css)
+  css = withoutComments(css)
+  if css:find("[{}]") or css:find("/*", 1, true) then
+    return nil
+  end
+  local radii = {{0, 0}, {0, 0}, {0, 0}, {0, 0}}
+  -- a later declaration overrides an earlier one, shorthand or not
+  for name, value in css:gmatch("%f[%w%-]border%-([%w%-]*)radius%s*:%s*([^;{}]+)") do
+    local lengths = radiusLengths(bareValue(value))
+    if not lengths then
+      return nil
+    end
+    for i, corner in ipairs(corners) do
+      if name == "" or name == corner .. "-" then
+        radii[i] = lengths
+      end
+    end
+  end
+  local rounded = false
+  for i = 1, #corners do
+    rounded = rounded or radii[i][1] > 0 or radii[i][2] > 0
+  end
+  if not rounded then
+    return nil
+  end
+  local left, right, top, bottom = extractCSSSpacing(css, "margin")
+  radii.horizontalMargin, radii.verticalMargin = left + right, top + bottom
+  return radii
+end
+
+local function shrinkTo(length, first, second)
+  local total = first + second
+  return total > length and total > 0 and math.max(length, 0) / total or 1
+end
+
+-- Qt drops the rounding of two corners whose radii exceed the side between them,
+-- where CSS scales them down; scale them as CSS would, each axis on its own.
+-- @return the fitted declarations, or nil if the radii already fit
+local function fittedRadii(radii, width, height)
+  width, height = width - radii.horizontalMargin, height - radii.verticalMargin
+  local topLeft, topRight, bottomRight, bottomLeft = radii[1], radii[2], radii[3], radii[4]
+  local horizontal = math.min(shrinkTo(width, topLeft[1], topRight[1]), shrinkTo(width, bottomLeft[1], bottomRight[1]))
+  local vertical = math.min(shrinkTo(height, topLeft[2], bottomLeft[2]), shrinkTo(height, topRight[2], bottomRight[2]))
+  if horizontal == 1 and vertical == 1 then
+    return nil
+  end
+  local declarations = {}
+  for i, corner in ipairs(corners) do
+    -- floored so fitted pairs never exceed their side; 1e-6 keeps an exact fit from losing a pixel
+    declarations[i] = string.format("border-%s-radius: %dpx %dpx;", corner,
+      math.floor(radii[i][1] * horizontal + 1e-6), math.floor(radii[i][2] * vertical + 1e-6))
+  end
+  return table.concat(declarations, " ")
+end
+
+-- Shows the front label's stylesheet with radii fitted while they don't fit, and as
+-- written once they do; front.stylesheet always keeps the written one.
+-- @param width, height the front label's size, if the caller already has it
+local function fitCorners(gauge, resized, width, height)
+  local front = gauge.front
+  if not front then
+    return
+  end
+  local fit = gauge.cornerFit or {}
+  gauge.cornerFit = fit
+  local css = front.stylesheet
+  if fit.css ~= css then
+    -- the old suffix is kept, as a label method that rewrites the shown stylesheet can leave it in
+    fit.css, fit.radii = css, css and cornerRadii(css)
+  elseif not resized and not fit.suffix then
+    -- while fitted it is checked anyway: restyling with the same stylesheet drops the fit unseen
+    return
+  end
+  if not fit.radii then
+    return
+  end
+  if not width then
+    width, height = select(3, front:pixel_geometry())
+  end
+  if not fit.suffix and not fittedRadii(fit.radii, width, height) then
+    return
+  end
+  -- the label as shown, less what the gauge added: setColor and the like rewrite
+  -- it in place, and may append after the gauge's suffix
+  local shown = getLabelStyleSheet(front.name)
+  if not shown then
+    return
+  end
+  local base = shown
+  local suffix = fit.suffix
+  local at = suffix and shown:find(suffix, 1, true)
+  if at then
+    base = shown:sub(1, at - 1) .. shown:sub(at + #suffix)
+  end
+  if base ~= fit.base then
+    fit.base, fit.baseRadii = base, cornerRadii(base)
+  end
+  local fitted = fit.baseRadii and fittedRadii(fit.baseRadii, width, height)
+  suffix = fitted and (";\n" .. fitted)
+  local wanted = base .. (suffix or "")
+  if shown ~= wanted then
+    setLabelStyleSheet(front.name, wanted)
+  end
+  fit.suffix = suffix
 end
 
 --- Sets the gauge amount.
@@ -335,20 +686,53 @@ function Geyser.Gauge:setValue (currentValue, maxValue, text)
   -- gauge sitting on the value it already has, which the gauges a UI repaints
   -- wholesale on every prompt usually are, does not even need that.
   local front = self.front
+  local resized, width, height = true
   if fill.orientation ~= self.orientation or front.x ~= fill.x or front.y ~= fill.y
      or front.width ~= fill.width or front.height ~= fill.height then
     setFrontConstraints(self)
   elseif spaced or (filled and not resizesInPlace(fill, front)) then
     front:reposition()
-  elseif filled then
-    local _, _, width, height = front:pixel_geometry()
+  elseif filled and fill.skips then
+    local skips = fill.skips
+    fill.skips = skips > 1 and skips - 1 or nil
+    width, height = select(3, front:pixel_geometry())
     resizeWindow(front.name, width, height)
+  elseif filled then
+    width, height = inPlaceSize(self, fill, front)
+    resizeWindow(front.name, width, height)
+  else
+    resized = false
   end
+  fitCorners(self, resized, width, height)
+
+  -- screen readers read the gauge from its back label, which is the gauge's size; a reading it cannot give is
+  -- checked here, as setLabelAccessibleValue() would warn of it at every prompt
+  local maximum = maxValue or 100
+  if maximum > 0 and maximum < math.huge and currentValue == currentValue then
+    setLabelAccessibleValue(self.back.name, math.min(currentValue, maximum), 0, maximum)
+  else
+    clearLabelAccessibleValue(self.back.name)
+  end
+  -- kept for setStyleSheet(), which lays the gauge out again: self.value is a percentage, which would lose the maximum
+  self.valueSetWith = {current = currentValue, maximum = maxValue, value = self.value}
 
   if text then
     self.text:echo(text)
   end
   return true
+end
+
+-- reposition(true) runs before set_constraints resizes the children, so refit only after a full one.
+function Geyser.Gauge:reposition(skipChildren)
+  Geyser.Container.reposition(self, skipChildren)
+  if not skipChildren then
+    fitCorners(self, true)
+  end
+end
+
+function Geyser.Gauge:set_constraints(cons)
+  Geyser.Container.set_constraints(self, cons)
+  fitCorners(self, true)
 end
 
 --- Sets the gauge color.
@@ -473,14 +857,20 @@ function Geyser.Gauge:setStyleSheet(css, cssback, cssText)
     frontCSSStripped = frontCSSStripped:gsub("%s*%f[%w%-]margin[^;{}%*]*;?", "")
   end
   self.front:setStyleSheet(frontCSSStripped)
+  -- the stylesheet is up as written, even when it is the one the rounding was last fitted for
+  self.cornerFit = nil
   
   -- Apply text stylesheet if provided
   if cssText ~= nil then
     self.text:setStyleSheet(cssText)
   end
   
-  -- Recalculate gauge positioning with the new stylesheet
-  if self.value then
+  -- Recalculate gauge positioning with the new stylesheet, from the value and maximum last given, unless a script
+  -- has written self.value itself since
+  local given = self.valueSetWith
+  if given and self.value == given.value then
+    self:setValue(given.current, given.maximum)
+  elseif self.value then
     self:setValue(self.value)
   end
 end
@@ -543,6 +933,7 @@ function Geyser.Gauge:new (cons, container)
   -- the back label's stylesheet
   me.frontFill = {}
   me.backSpacingCache = {}
+  me.cornerFit = {}
 
   -- Now create the Gauge using primitives and tastey classes
 
@@ -584,6 +975,9 @@ function Geyser.Gauge:new (cons, container)
 
   -- Set whether this gauge is strict about its max value being 100 or not
   if cons.strict then me.strict = true else me.strict = false end
+
+  -- the front label starts out full, so a value given here has to be laid out
+  if type(cons.value) == "number" then me:setValue(cons.value) end
 
   -- Set clickthrough if included in constructor
   if cons.clickthrough then me:enableClickthrough() end

@@ -23,6 +23,34 @@ describe("Trigger processing", function()
         return not tostring(err):find("still in progress", 1, true)
     end
 
+    -- What the profile keeps for the main console's buffer: the limit it goes back
+    -- to once "use the maximum" is off, and whether that is on. A plain
+    -- setConsoleBufferSize() overwrites both and only a saved profile shows them,
+    -- which takes test mode to wait for.
+    local function savedMainBufferSettings()
+        local folder = getMudletHomeDir() .. "/trigger-spec-buffer-settings"
+        lfs.mkdir(folder)
+        local saved, file
+        for _ = 1, 100 do
+            saved, file = saveProfile(folder)
+            if saved then
+                break
+            end
+            pumpEvents(50)
+        end
+        waitForProfileSaveToPass()
+        local xml = ""
+        local handle = saved and io.open(file)
+        if handle then
+            xml = handle:read("*a")
+            handle:close()
+            os.remove(file)
+        end
+        lfs.rmdir(folder)
+        return tonumber(xml:match("<consoleBufferSize>(%d+)</consoleBufferSize>")),
+            xml:match("<useMaxConsoleBufferSize>(%a+)</useMaxConsoleBufferSize>") == "yes"
+    end
+
     -- The self-test profile is kept between runs, so a package under a fixture's
     -- name can be one an interrupted run left installed rather than the fixture
     -- in this checkout. Both fixtures are removed before they are installed for
@@ -836,34 +864,6 @@ describe("Trigger processing", function()
             assert.are.equal(countBefore - 1, countAfter)
             assert.are.same({"RecolorThenDeleteAbove red"}, fired)
         end)
-
-        -- What the profile keeps for the main console's buffer: the limit it goes back
-        -- to once "use the maximum" is off, and whether that is on. A plain
-        -- setConsoleBufferSize() overwrites both and only a saved profile shows them,
-        -- which takes test mode to wait for.
-        local function savedMainBufferSettings()
-            local folder = getMudletHomeDir() .. "/trigger-spec-buffer-settings"
-            lfs.mkdir(folder)
-            local saved, file
-            for _ = 1, 100 do
-                saved, file = saveProfile(folder)
-                if saved then
-                    break
-                end
-                pumpEvents(50)
-            end
-            waitForProfileSaveToPass()
-            local xml = ""
-            local handle = saved and io.open(file)
-            if handle then
-                xml = handle:read("*a")
-                handle:close()
-                os.remove(file)
-            end
-            lfs.rmdir(folder)
-            return tonumber(xml:match("<consoleBufferSize>(%d+)</consoleBufferSize>")),
-                xml:match("<useMaxConsoleBufferSize>(%a+)</useMaxConsoleBufferSize>") == "yes"
-        end
 
         it("should still match after the buffer trims its oldest lines during the pass", function()
             if not os.getenv("MUDLET_TEST_MODE") then
@@ -1847,6 +1847,157 @@ describe("Trigger processing", function()
                 assert.is_false(scrolledMidPass, "the feed inside the trigger scrolled the console before the game data that fired it was handled")
             end)
 
+            it("to just past the lines from before, while the lines after them are still being handled", function()
+                local seen = {}
+                triggerId = tempRegexTrigger("^feed_scroll held (beta|delta)$", function()
+                    seen[#seen + 1] = getScroll()
+                end)
+                local before = getLastLineNumber("main")
+                assertFedAndScrolled("a feed of four lines", 4, "feed_scroll held alpha\nfeed_scroll held beta\nfeed_scroll held gamma\nfeed_scroll held delta\n")
+                assert.are.same({before + 1, before + 1}, seen)
+            end)
+
+            it("to just past the lines from before, less the oldest lines trimmed while the later ones are handled", function()
+                if not os.getenv("MUDLET_TEST_MODE") then
+                    pending("restoring the buffer limits this changes needs MUDLET_TEST_MODE (pumpEvents() does nothing without it)")
+                    return
+                end
+                local _, batch = getConsoleBufferSize("main")
+                local remembered, useMaximum = savedMainBufferSettings()
+                assert.is_not_nil(remembered, "the main console's buffer settings could not be read back from a saved profile")
+                finally(function()
+                    setConsoleBufferSize("main", remembered, batch)
+                    if useMaximum then
+                        setConsoleBufferSize("main", remembered, batch, true)
+                    end
+                end)
+                setConsoleBufferSize("main", 100, 10)
+                -- Lines from before that the echoes below would not all trim
+                clearWindow()
+                for i = 1, 120 do
+                    echo("feed_scroll filler " .. i .. "\n")
+                end
+                local function firstFiller()
+                    return tonumber(getLines("main", 0, 1)[1]:match("filler (%d+)"))
+                end
+                local before, firstBefore = getLastLineNumber("main"), firstFiller()
+                local seen
+                triggerId = tempRegexTrigger("^feed_scroll trim 15$", function()
+                    seen = {scroll = getScroll(), last = getLastLineNumber("main"), trimmed = firstFiller() - firstBefore}
+                end)
+                local feed = {}
+                for i = 1, 30 do
+                    feed[i] = "feed_scroll trim " .. i .. "\n"
+                end
+                assert.is_true(feedTriggers(table.concat(feed)))
+                assert.is_true(seen.trimmed > 0, "no line was trimmed before the trigger ran")
+                assert.are.equal(before + 1 - seen.trimmed, seen.scroll)
+                assert.is_true(seen.scroll < seen.last)
+            end)
+
+            it("where it was while a trigger deletes lines below it", function()
+                local seen = {}
+                triggerId = tempRegexTrigger("^feed_scroll drift (gag|see)", function()
+                    if matches[2] == "gag" then
+                        deleteLine()
+                    else
+                        seen[#seen + 1] = getScroll()
+                    end
+                end)
+                local before = getLastLineNumber("main")
+                assert.is_true(feedTriggers("feed_scroll drift keep 1\nfeed_scroll drift gag 1\nfeed_scroll drift gag 2\nfeed_scroll drift gag 3\nfeed_scroll drift see 1\n"
+                    .. "feed_scroll drift keep 2\nfeed_scroll drift gag 4\nfeed_scroll drift see 2\n"))
+                assert.are.equal(getLastLineNumber("main"), getScroll(), "the main console was left short of the lines it was fed")
+                assert.are.same({before + 1, before + 1}, seen)
+            end)
+
+            it("at the top of what is left once a trigger clears the console", function()
+                local seen = {}
+                triggerId = tempRegexTrigger("^feed_scroll clear (now|see)", function()
+                    if matches[2] == "now" then
+                        clearWindow()
+                    else
+                        seen[#seen + 1] = getScroll() .. " of " .. getLastLineNumber("main")
+                    end
+                end)
+                assert.is_true(feedTriggers("feed_scroll clear a\nfeed_scroll clear now\nfeed_scroll clear see 1\nfeed_scroll clear b\nfeed_scroll clear see 2\n"))
+                assert.are.equal(getLastLineNumber("main"), getScroll(), "the main console was left short of the lines it was fed")
+                assert.are.same({"1 of 1", "1 of 3"}, seen)
+            end)
+
+            it("at the end a trigger's echoLink brought it to, while later lines are still being handled", function()
+                local held
+                local seen = {}
+                triggerId = tempRegexTrigger("^feed_scroll retake (b|d|e|f)$", function()
+                    if matches[2] == "b" then
+                        echoLink("feed_scroll link", function() end, "a hint")
+                        held = getLastLineNumber("main") + 1
+                    else
+                        seen[#seen + 1] = getScroll()
+                    end
+                end)
+                assert.is_true(feedTriggers("feed_scroll retake a\nfeed_scroll retake b\nfeed_scroll retake c\nfeed_scroll retake d\nfeed_scroll retake e\nfeed_scroll retake f\n"))
+                assert.are.equal(getLastLineNumber("main"), getScroll(), "the main console was left short of the lines it was fed")
+                assert.are.same({held, held, held}, seen)
+            end)
+
+            it("at what is left after a clear that follows a trigger's echoLink", function()
+                local seen
+                triggerId = tempRegexTrigger("^feed_scroll relink (b|d|f)$", function()
+                    if matches[2] == "b" then
+                        echoLink("feed_scroll link", function() end, "a hint")
+                    elseif matches[2] == "d" then
+                        clearWindow()
+                    else
+                        seen = getScroll() .. " of " .. getLastLineNumber("main")
+                    end
+                end)
+                assert.is_true(feedTriggers("feed_scroll relink a\nfeed_scroll relink b\nfeed_scroll relink c\nfeed_scroll relink d\nfeed_scroll relink e\nfeed_scroll relink f\n"))
+                assert.are.equal("1 of 2", seen)
+            end)
+
+            it("at the end a trigger's scrollTo() brought it back to, while later lines are still being handled", function()
+                local back
+                local seen = {}
+                triggerId = tempRegexTrigger("^feed_scroll back (b|d|e|f)$", function()
+                    if matches[2] == "b" then
+                        scrollTo(getLastLineNumber("main") - 5)
+                        return
+                    end
+                    if matches[2] == "d" then
+                        scrollTo()
+                        back = getLastLineNumber("main")
+                    end
+                    seen[#seen + 1] = getScroll()
+                end)
+                finally(function() scrollTo() end)
+                for i = 1, 10 do
+                    echo("main", "feed_scroll back filler " .. i .. "\n")
+                end
+                assert.is_true(feedTriggers("feed_scroll back a\nfeed_scroll back b\nfeed_scroll back c\nfeed_scroll back d\nfeed_scroll back e\nfeed_scroll back f\n"))
+                assert.are.same({back, back + 1, back + 1}, seen)
+            end)
+
+            local appends = {
+                {"echoLink", function() echoLink("feed_scroll link", function() end, "a hint") end},
+                {"appendBuffer", function() selectCurrentLine() copy() appendBuffer() end},
+                {"paste", function() selectCurrentLine() copy() moveCursorEnd() paste() end},
+            }
+            for _, append in ipairs(appends) do
+                it("at once when a trigger adds to it with " .. append[1], function()
+                    local heldBefore, followedAfter
+                    triggerId = tempRegexTrigger("^feed_scroll append gamma$", function()
+                        heldBefore = getScroll() ~= getLastLineNumber("main")
+                        append[2]()
+                        followedAfter = getScroll() == getLastLineNumber("main")
+                    end)
+                    assert.is_true(feedTriggers("feed_scroll append alpha\nfeed_scroll append beta\nfeed_scroll append gamma\nfeed_scroll append delta\n"))
+                    assert.are.equal(getLastLineNumber("main"), getScroll(), "the main console was left short of the lines it was fed")
+                    assert.is_true(heldBefore, "the console had already scrolled to the trigger's line, so nothing was tested")
+                    assert.is_true(followedAfter, append[1] .. " did not scroll the console to its end")
+                end)
+            end
+
             it("unless it has been scrolled back up", function()
                 for i = 1, 200 do
                     echo("main", "feed_scroll filler " .. i .. "\n")
@@ -2320,6 +2471,30 @@ describe("Trigger processing", function()
             assert.are.equal(2, _G.TrigSpecExpire.count, "a callback body should renew the expiry count the same way a script one does")
         end)
 
+        -- A match-all trigger runs its script once per matching pattern, but a line
+        -- spends one expiry, so all of them returning true renews it only once
+        it("renews the expiry count once per line when several match-all patterns return true", function()
+            _G.TrigSpecExpire = {fires = 0, renew = true}
+            local script = [[
+                _G.TrigSpecExpire.fires = _G.TrigSpecExpire.fires + 1
+                return _G.TrigSpecExpire.renew
+            ]]
+            -- multiline, fg, bg, filter, match all, highlight fg and bg, sound, fire length, line delta, expiry
+            tempComplexRegexTrigger("SpecExpireMatchAll", [[expire_all_a]], script, 0, -1, -1, 0, 1, -1, -1, 0, 0, 0, 1)
+            local id = tempComplexRegexTrigger("SpecExpireMatchAll", [[expire_all_b]], script, 0, -1, -1, 0, 1, -1, -1, 0, 0, 0, 1)
+            assert.is_number(id)
+            finally(function() killTrigger("SpecExpireMatchAll") end)
+
+            feedTriggers("\nexpire_all_a expire_all_b\n")
+            assert.are.equal(2, _G.TrigSpecExpire.fires, "both patterns should fire on the first line")
+            _G.TrigSpecExpire.renew = false
+            feedTriggers("expire_all_a expire_all_b\n")
+            assert.are.equal(4, _G.TrigSpecExpire.fires, "one renewal should let the trigger fire on one more line")
+            feedTriggers("expire_all_a expire_all_b\n")
+            feedTriggers("expire_all_a expire_all_b\n")
+            assert.are.equal(4, _G.TrigSpecExpire.fires, "the trigger should have expired once its one renewal was spent")
+        end)
+
         -- tempComplexRegexTrigger's arguments after the script: multiline flag,
         -- fg and bg colour, filter, match all, highlight fg and bg, sound, fire
         -- length, line delta and then the expiry count
@@ -2693,17 +2868,20 @@ describe("Trigger processing", function()
         --
         -- What is compared is the whole cost of feeding each line with the
         -- trigger armed, not what arming it adds. The console's own per-line
-        -- work is linear, and so is the trigger once the walk is, so eight
-        -- times the line is eight times the total whatever share of it the
-        -- trigger holds: measured at 7.7 to 8.5 with the walk linear (10.5 late
-        -- in a full suite) against 52 to 55 with it quadratic, so sixteen lies
-        -- between the two. Each measurement is the cheapest of five runs,
-        -- because scheduling noise only ever adds, and the two lines take turns
-        -- so a slow patch on the runner cannot cost one line all five of its
-        -- runs.
+        -- work is linear, and so is the trigger once the walk is, so 32 times
+        -- the line is 32 times the total whatever share of it the trigger
+        -- holds: measured at 26 to 29 with the walk linear, against 230 to 260
+        -- with (\w*) rescanning on its empty retries as below and more with the
+        -- walk quadratic. A slow CI runner has put the linear ratio at up to two
+        -- and a half times what it should be, so 128 leaves a factor of nearly
+        -- two either side. The ratio comes from a short line rather than a
+        -- longer long one because a quadratic 128 kB line takes seconds a feed.
+        -- Each measurement is the cheapest of five runs, because scheduling
+        -- noise only ever adds, and the two lines take turns so a slow patch on
+        -- the runner cannot cost one line all five of its runs.
         --
         -- Subtracting an unarmed baseline to leave only what the trigger adds
-        -- is what this did first, and it could not be made to hold. On the
+        -- is what this did first, and it could not be made to hold. On an
         -- 8 kB line that difference is about two milliseconds - the size of
         -- the noise a shared CI runner puts on either measurement on its own -
         -- so it came out anywhere from double to negative, and the long line's
@@ -2721,14 +2899,14 @@ describe("Trigger processing", function()
             {pattern = [[(\S+)]], captures = function(reps) return reps * 2 end},
             {pattern = [[(\w*)]], captures = function(reps) return reps * 4 + 4 end},
         }) do
-            it("costs under sixteen times as much for eight times the line with " .. case.pattern, function()
-                -- "word " is five bytes, so this is an 8 kB line and one eight times longer
-                local shortReps, longReps = 1638, 13104
+            it("costs under 128 times as much for 32 times the line with " .. case.pattern, function()
+                -- "word " is five bytes, so this is a 2 kB line and one 32 times longer
+                local shortReps, longReps = 409, 13104
                 local function costOf(line)
-                    -- os.clock() resolves to about a millisecond on Windows, which
-                    -- is the whole cost of the shorter line there, so a single feed
-                    -- can measure exactly 0 and leave the ratio below nothing to
-                    -- divide by. Feeding until the run is clear of that floor and
+                    -- os.clock() resolves to about a millisecond on Windows, more
+                    -- than the whole cost of the shorter line there, so a single
+                    -- feed can measure exactly 0 and leave the ratio below nothing
+                    -- to divide by. Feeding until the run is clear of that floor and
                     -- dividing by the number of feeds keeps both measurements
                     -- per-feed and comparable.
                     -- It is wall time there too, so a run also carries any 15.6 ms
@@ -2738,17 +2916,18 @@ describe("Trigger processing", function()
                     -- other's skews the ratio by whatever it costs
                     collectgarbage()
                     collectgarbage("stop")
+                    local fed = "\n" .. line .. "\n"
                     local feeds, taken = 0, 0
                     local started = os.clock()
                     repeat
-                        feedTriggers("\n" .. line .. "\n")
+                        feedTriggers(fed)
                         feeds = feeds + 1
                         taken = os.clock() - started
                     -- a clock that never advances would spin here forever and hang
                     -- CI with no diagnostic: 100 feeds that leave it at 0 hand that
-                    -- to the short > 0 assertion below, and 1000 feeds bound any
+                    -- to the short > 0 assertion below, and 4000 feeds bound any
                     -- other run that never reaches the floor.
-                    until taken >= 0.1 or feeds >= 1000 or (taken == 0 and feeds >= 100)
+                    until taken >= 0.1 or feeds >= 4000 or (taken == 0 and feeds >= 100)
                     collectgarbage("restart")
                     return taken / feeds
                 end
@@ -2774,9 +2953,9 @@ describe("Trigger processing", function()
                 -- matching all, and the two costs would agree on measuring nothing
                 assert.are.equal(case.captures(shortReps), shortCaptures, "match-all should collect the whole match and its capture group for every match")
                 assert.are.equal(case.captures(longReps), longCaptures, "match-all should collect the whole match and its capture group for every match")
-                assert.is_true(short > 0, "os.clock() did not resolve the 8 kB line's cost, so the ratio below has nothing to divide by")
-                assert.is_true(long <= short * 16,
-                    string.format("feeding a 64 kB line took %.3fs against %.3fs for an 8 kB one, %.1fx for eight times the line - the match-all loop may cost the square of the line again",
+                assert.is_true(short > 0, "os.clock() did not resolve the 2 kB line's cost, so the ratio below has nothing to divide by")
+                assert.is_true(long <= short * 128,
+                    string.format("feeding a 64 kB line took %.6fs against %.6fs for a 2 kB one, %.1fx for 32 times the line - the match-all loop may cost the square of the line again",
                         long, short, long / short))
             end)
         end
@@ -2803,6 +2982,81 @@ describe("Trigger processing", function()
         it("rejects a non-number match-all flag (argument 8)", function()
             assert.has_error(function()
                 tempComplexRegexTrigger("SpecComplexBad", "^x$", [[]], 0, -1, -1, 0, "no", -1, -1, 0, 0, 0)
+            end)
+        end)
+
+        describe("foreground and background colors (arguments 5 and 6)", function()
+            local captured
+
+            local function colorTrigger(name, fg, bg)
+                return tempComplexRegexTrigger(name, "", function() captured[#captured + 1] = matches[1] end,
+                    0, fg, bg, 0, 0, 0, 0, 0, 0, 0)
+            end
+
+            before_each(function()
+                captured = {}
+            end)
+
+            it("fires on text in the foreground color given as an ANSI number", function()
+                local id = colorTrigger("SpecComplexColorFg", "1", "ignore")
+                finally(function() killTrigger("SpecComplexColorFg") end)
+                assert.is_number(id)
+
+                feedTriggers("\nplain \27[31mred words\27[0m plain\n")
+                feedTriggers("\n\27[32mgreen words\27[0m\n")
+
+                assert.are.same({"red words"}, captured)
+            end)
+
+            it("needs both colors when both are given", function()
+                colorTrigger("SpecComplexColorFgBg", "2", "4")
+                finally(function() killTrigger("SpecComplexColorFgBg") end)
+
+                feedTriggers("\n\27[32;44mgreen on blue\27[0m\n")
+                feedTriggers("\n\27[32mgreen on the default\27[0m\n")
+
+                assert.are.same({"green on blue"}, captured)
+            end)
+
+            it("matches the default foreground for \"default\"", function()
+                colorTrigger("SpecComplexColorDefault", "default", "ignore")
+                finally(function() killTrigger("SpecComplexColorDefault") end)
+
+                feedTriggers("\n\27[31mred\27[0m default\n")
+
+                assert.are.same({" default"}, captured)
+            end)
+
+            it("narrows a regex to colored lines as a multiline trigger", function()
+                local code = function() captured[#captured + 1] = multimatches[1][2] end
+                tempComplexRegexTrigger("SpecComplexColorAnd", [[^alert (\w+)$]], code, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+                tempComplexRegexTrigger("SpecComplexColorAnd", "", code, 1, "1", "ignore", 0, 0, 0, 0, 0, 0, 0)
+                finally(function() killTrigger("SpecComplexColorAnd") end)
+
+                feedTriggers("\nalert plain\n")
+                feedTriggers("\n\27[31malert red\27[0m\n")
+
+                assert.are.same({"red"}, captured)
+            end)
+
+            it("keeps making a regex trigger when the colors are numbers", function()
+                tempComplexRegexTrigger("SpecComplexColorNone", "^complex_no_color$", function() captured[#captured + 1] = true end,
+                    0, 1, 2, 0, 0, 0, 0, 0, 0, 0)
+                finally(function() killTrigger("SpecComplexColorNone") end)
+
+                feedTriggers("\ncomplex_no_color\n")
+
+                assert.are.same({true}, captured)
+            end)
+
+            it("keeps making a regex trigger when numeric strings come with a regex", function()
+                tempComplexRegexTrigger("SpecComplexColorStrings", "^complex_string_color$", function() captured[#captured + 1] = true end,
+                    0, "0", "0", 0, 0, 0, 0, 0, 0, 0)
+                finally(function() killTrigger("SpecComplexColorStrings") end)
+
+                feedTriggers("\ncomplex_string_color\n")
+
+                assert.are.same({true}, captured)
             end)
         end)
 
@@ -2878,6 +3132,39 @@ describe("Trigger processing", function()
             assert.are.same(color_table.red, coloursOf(line, "ccc").foreground)
             assert.are.same(color_table.blue, coloursOf(line, "ccc").background)
             assert.are.same(defaultForeground, coloursOf(line, "highlight_quiet").foreground)
+        end)
+
+        -- A number for either highlight colour leaves that side as it was, as "transparent" does
+        describe("with only one highlight colour given", function()
+            local function highlighted(name, foreground, background)
+                local before = coloursOf(getLineNumber(), "plain")
+                tempComplexRegexTrigger(name, [[^highlight_one (\w+)$]], "", 0, 0, 0, 0, 0, foreground, background, 0, 0, 0)
+                finally(function() killTrigger(name) end)
+                feedTriggers("highlight_one ddd\n")
+                return coloursOf(getLineNumber(), "ddd"), before
+            end
+
+            before_each(function()
+                feedTriggers("plain line for the starting colours\n")
+            end)
+
+            it("recolours only the foreground when the background is a number", function()
+                local after, before = highlighted("SpecHighlightFgOnly", "red", 0)
+                assert.are.same(color_table.red, after.foreground)
+                assert.are.same(before.background, after.background)
+            end)
+
+            it("recolours only the background when the foreground is a number", function()
+                local after, before = highlighted("SpecHighlightBgOnly", 0, "blue")
+                assert.are.same(color_table.blue, after.background)
+                assert.are.same(before.foreground, after.foreground, "the foreground should keep its colour rather than turn black")
+            end)
+
+            it("recolours nothing when both are numbers", function()
+                local after, before = highlighted("SpecHighlightNeither", 0, 0)
+                assert.are.same(before.foreground, after.foreground)
+                assert.are.same(before.background, after.background)
+            end)
         end)
 
         -- Every trigger matches the line as it arrived, so a later trigger's capture
@@ -3232,9 +3519,9 @@ describe("Trigger processing", function()
     end)
 
     -- A colour trigger's pattern is a pair of ANSI colour numbers rather than
-    -- text. tempComplexRegexTrigger makes one when arguments 5 and 6 are not
-    -- numbers - their values are then unused, the pattern carries the colours -
-    -- and it is the only route to one that also highlights what it matched.
+    -- text. tempComplexRegexTrigger also reads the pattern argument as one
+    -- when arguments 5 and 6 are non-number strings, unless they name an ANSI
+    -- colour and the pattern argument is empty.
     describe("colour pattern triggers", function()
 
         after_each(function()
@@ -4928,6 +5215,41 @@ describe("Trigger processing", function()
             withTrigger("matchall one", function()
                 feedTriggers("wxwxw\n")
                 assert.are.equal(3, _G.TriggerKindsSpec.matchAllOne)
+            end)
+        end)
+
+        local function foregroundOf(line, text)
+            moveCursor(0, line)
+            assert.is_true(selectString(text, 1) >= 0, "could not find " .. text .. " on the line")
+            local colour = {getFgColor()}
+            deselect()
+            return colour
+        end
+
+        -- #7040
+        it("fires and highlights for each pattern of a match-all trigger that matches", function()
+            withTrigger("matchall two patterns", function()
+                _G.TriggerKindsSpec.twoPatternFires = {}
+                feedTriggers("say tkhi tkho\n")
+                local line = getLineNumber()
+                assert.are.same({"tkhi", "tkho"}, _G.TriggerKindsSpec.twoPatternFires, "the script should run once for each pattern that matches")
+                assert.are.same(color_table.red, foregroundOf(line, "tkhi"))
+                assert.are.same(color_table.red, foregroundOf(line, "tkho"), "a later pattern should be highlighted as well as the first")
+
+                _G.TriggerKindsSpec.twoPatternFires = {}
+                feedTriggers("say tkho only\n")
+                assert.are.same({"tkho"}, _G.TriggerKindsSpec.twoPatternFires)
+            end)
+        end)
+
+        it("still fires once, for its first matching pattern, a trigger that is not match-all", function()
+            withTrigger("first pattern only", function()
+                _G.TriggerKindsSpec.firstPatternFires = {}
+                feedTriggers("say tkhi tkho\n")
+                local line = getLineNumber()
+                assert.are.same({"tkhi"}, _G.TriggerKindsSpec.firstPatternFires)
+                assert.are.same(color_table.red, foregroundOf(line, "tkhi"))
+                assert.are.same({192, 192, 192}, foregroundOf(line, "tkho"))
             end)
         end)
 

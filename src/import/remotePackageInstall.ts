@@ -8,8 +8,8 @@
 import type { PackageManifest } from '../storage/schema';
 import { githubRawUrl } from '../utils/githubRawUrl';
 
-export async function downloadFromUrl(url: string, proxyUrlRaw?: string): Promise<Uint8Array> {
-    const res = await fetchWithProxyFallback(url, proxyUrlRaw);
+export async function downloadFromUrl(url: string, proxyUrlRaw?: string, signal?: AbortSignal): Promise<Uint8Array> {
+    const res = await fetchWithProxyFallback(url, proxyUrlRaw, signal);
     if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
     return new Uint8Array(await res.arrayBuffer());
 }
@@ -20,7 +20,7 @@ export async function downloadFromUrl(url: string, proxyUrlRaw?: string): Promis
 // devtools noise down. Cleared on full reload (module state).
 const proxyOnlyHosts = new Set<string>();
 
-async function fetchWithProxyFallback(requested: string, proxyUrlRaw?: string): Promise<Response> {
+async function fetchWithProxyFallback(requested: string, proxyUrlRaw?: string, signal?: AbortSignal): Promise<Response> {
     // github.com's `/raw/` redirect fails the browser's CORS check, so follow it
     // to raw.githubusercontent.com ourselves — see githubRawUrl. Packages linked
     // from a game's Client.GUI payload use that form as readily as mpkg does.
@@ -29,14 +29,15 @@ async function fetchWithProxyFallback(requested: string, proxyUrlRaw?: string): 
     let host = '';
     try { host = new URL(target).host; } catch { /* malformed URL — fall through to direct fetch */ }
     if (proxy && host && proxyOnlyHosts.has(host)) {
-        return fetch(`${proxy}/?url=${encodeURIComponent(target)}`);
+        return fetch(`${proxy}/?url=${encodeURIComponent(target)}`, { signal });
     }
     try {
-        return await fetch(target);
+        return await fetch(target, { signal });
     } catch (err) {
-        if (!proxy) throw err;
+        // Called off, which says nothing about whether the host allows CORS.
+        if (!proxy || signal?.aborted) throw err;
         if (host) proxyOnlyHosts.add(host);
-        return fetch(`${proxy}/?url=${encodeURIComponent(target)}`);
+        return fetch(`${proxy}/?url=${encodeURIComponent(target)}`, { signal });
     }
 }
 
@@ -108,15 +109,19 @@ export function isClientGuiRedelivery(
 
 /**
  * Decode a `Client.Map` GMCP payload (the MMP map-location announcement).
- * Mudlet (Host::setMmpMapLocation) only accepts a JSON object with a valid
- * `url`; anything else is silently ignored. Returns null on that same basis.
+ * Mudlet (Host::setMmpMapLocation) only accepts a JSON object whose `url` is an
+ * http or https address (TMap::mmpMapUrl). Returns null for anything else.
  */
 export function parseClientMapPayload(value: unknown): string | null {
     if (!value || typeof value !== 'object') return null;
     const url = (value as { url?: unknown }).url;
     if (typeof url !== 'string' || url.length === 0) return null;
-    try { new URL(url); } catch { return null; }
-    return url;
+    try {
+        const { protocol } = new URL(url);
+        return protocol === 'http:' || protocol === 'https:' ? url : null;
+    } catch {
+        return null;
+    }
 }
 
 /**
@@ -176,4 +181,17 @@ export function clientGuiDeclinesBaseUi(value: unknown): boolean {
     const baseui = (value as { baseui?: unknown }).baseui;
     if (typeof baseui === 'boolean') return !baseui;
     return typeof baseui === 'string' && baseui.trim().toLowerCase() === 'false';
+}
+
+/**
+ * Whether a `Client.GUI` payload declines upgrading an installed copy —
+ * `{"upgrade": false}`, or the string "false" trimmed and in any case, as for
+ * `baseui` (cTelnet::parseGUIUpgradeDeclinedFromJSON). A package that is not
+ * installed is still downloaded; only the JSON object form can decline.
+ */
+export function clientGuiDeclinesUpgrade(value: unknown): boolean {
+    if (!value || typeof value !== 'object') return false;
+    const upgrade = (value as { upgrade?: unknown }).upgrade;
+    if (typeof upgrade === 'boolean') return !upgrade;
+    return typeof upgrade === 'string' && upgrade.trim().toLowerCase() === 'false';
 }

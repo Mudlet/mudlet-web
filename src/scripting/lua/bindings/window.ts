@@ -14,6 +14,8 @@ export function installWindowBindings({ lua, api, channel }: BindingContext): vo
     // __getUserWindowSize returns null when the window doesn't exist so
     // Bridge.lua can shape it as (nil, errMsg) (Mudlet miss-shape).
     lua.global.set('__getMainWindowSize', () => api.getMainWindowSize());
+    // The parts of getMainWindowInfo() (Bridge.lua) the size does not give.
+    lua.global.set('__getMainWindowEnv', () => api.getMainWindowEnv());
     /**
      * Mudlet `setMainWindowSize(width, height)` resizes the application window.
      * A browser tab cannot resize itself — `window.resizeTo` is refused for

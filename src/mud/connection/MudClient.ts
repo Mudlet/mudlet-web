@@ -1,6 +1,7 @@
 import { EventBus } from "../../core/EventBus";
 import { AnsiAwareBuffer } from "../text/FormatState";
 import { createPassthroughProcessor, type ChunkProcessor } from "../triggers/ChunkProcessor";
+import type { CustomEscapeParser } from "../text/customEscape";
 import {
     CharsetHandler,
     CHARSET_COMMAND_CODE,
@@ -67,6 +68,9 @@ export interface MudClientOptions {
     mccpEnabled?: boolean;
     commandEcho?: boolean;
     chunkProcessor?: ChunkProcessor;
+    /** The profile's setCustomEscapeDelimiters() parser; every run of server
+     *  text goes through it before decoding while it has delimiters. */
+    customEscape?: CustomEscapeParser;
     /** Milliseconds to hold a partial trailing line (text after the last `\n`)
      *  before flushing it as a prompt. Mirrors Mudlet's "Network packet timeout"
      *  preference; defaults to 300ms. Once a server has sent IAC GA or IAC EOR
@@ -229,6 +233,8 @@ function bytesToLatin1(bytes: Uint8Array): string {
 type InboundItem =
     | { kind: 'read'; data: string; receivedAt?: number }
     | { kind: 'notice'; notice: string }
+    /** A compressed stream starts here: the telnet parser starts it clean. */
+    | { kind: 'streamStart' }
     | { kind: 'piece'; data: string; receivedAt?: number; original: string; split: boolean }
     | { kind: 'text'; data: string; receivedAt?: number };
 
@@ -314,6 +320,7 @@ export class MudClient {
     private socket: ResumableSocket | null = null;
     private readonly eventBus: EventBus<MudClientEvents>;
     private readonly chunkProcessor: ChunkProcessor;
+    private readonly customEscape: CustomEscapeParser | null;
     private messageBuffer: { text: string; type: string }[] = [];
     private readonly gmcpStream: (data: string) => void;
     private readonly msdpStream: (data: string) => void;
@@ -352,6 +359,11 @@ export class MudClient {
      *  IAC, an option command missing its option byte, or a subnegotiation
      *  without its closing IAC SE — until the next frame completes it. */
     private pendingTelnet = "";
+    /** The marker (IAC GA or IAC EOR) that ended the last prompt, while no
+     *  text has followed it — cTelnet's mPromptEndedBy. A game that ends each
+     *  prompt with both EOR and GA ends it once: the second marker of the pair
+     *  ends nothing. 0 when no marker is waiting for its partner. */
+    private promptEndedBy = 0;
     /** True once the WebSocket handshake has completed; used to differentiate
      *  "failed to connect" from "connection lost mid-session" in close events. */
     private opened = false;
@@ -425,6 +437,7 @@ export class MudClient {
             mccpEnabled = true,
             commandEcho = true,
             chunkProcessor,
+            customEscape,
             promptTimeoutMs,
             gmcpEnabled = true,
             mttsEnabled = true,
@@ -455,6 +468,7 @@ export class MudClient {
         this.commandEcho = commandEcho;
         this.eventBus = eventBus;
         this.chunkProcessor = chunkProcessor ?? createPassthroughProcessor();
+        this.customEscape = customEscape ?? null;
         this.subprotocols = subprotocols;
         this.strictUnixEndings = inputLineStrictUnixEndings;
         this.forceGaOff = specialForceGAOff;
@@ -513,13 +527,16 @@ export class MudClient {
         this.viaProxy = /[?&]host=/.test(url) && /[?&]port=/.test(url);
 
         this.gmcpStream = createGmcpStream({
-            onEnvelope: ({ path, value }) => {
+            onEnvelope: ({ path, value, text }) => {
                 this.handleCharLogin(path, value);
                 (this.eventBus.emit as (event: string, ...args: unknown[]) => void)(`gmcp.${path}`, value);
-                this.eventBus.emit('gmcp', { path, value });
+                this.eventBus.emit('gmcp', { path, value, text });
             },
             onClientGui: (payload) => {
                 this.eventBus.emit('clientGui', payload);
+            },
+            onUndecoded: (payload) => {
+                this.eventBus.emit('gmcpUndecoded', payload);
             },
         });
 
@@ -581,7 +598,7 @@ export class MudClient {
             // offering compression again afterwards is told DO again.
             this.negotiator.forgetServerOption(0x55);
             this.negotiator.forgetServerOption(0x56);
-        });
+        }, true);
         this.mccpHandler.enabled = mccpEnabled;
 
         this.echoHandler = new EchoHandler(
@@ -678,6 +695,12 @@ export class MudClient {
     /** Mudlet `setConfig("undoServerWrapWidth", …)`. */
     setUndoServerWrapWidth(width: number): void {
         this.assembler.setUndoServerWrapWidth(width);
+    }
+
+    /** The game's unfinished line, taken out of the line assembler — see
+     *  {@link LineAssembler.takePendingLine}. */
+    takePendingLine(): string {
+        return this.assembler.takePendingLine();
     }
 
     /** Commit a line held for a wrap continuation whose flush delay has passed.
@@ -840,6 +863,7 @@ export class MudClient {
                 this.mccpHandler.reset();
                 this.echoHandler.reset();
                 this.pendingTelnet = "";
+                this.promptEndedBy = 0;
                 this.negotiator.clearMspNegotiated();
                 this.cancelCharacterModeDetection();
                 this.stopIdleProbe();
@@ -1075,6 +1099,7 @@ export class MudClient {
         this.mccpHandler.reset();
         this.echoHandler.reset();
         this.pendingTelnet = '';
+        this.promptEndedBy = 0;
         this.negotiator.clearMspNegotiated();
         this.cancelCharacterModeDetection();
         this.stopIdleProbe();
@@ -1762,7 +1787,17 @@ export class MudClient {
                 const split = pieces.length !== 1 || pieces[0] !== item.data;
                 queue.unshift(...pieces.map((piece): InboundItem => typeof piece === 'string'
                     ? { kind: 'piece', data: piece, receivedAt: item.receivedAt, original: item.data, split }
-                    : { kind: 'notice', notice: piece.notice }));
+                    : 'notice' in piece ? { kind: 'notice', notice: piece.notice } : { kind: 'streamStart' }));
+                continue;
+            }
+            if (item.kind === 'streamStart') {
+                // cTelnet::processSocketData: "compressed data starts in clean
+                // state". A subnegotiation left open before the start sequence —
+                // a refused MCCP v1 start, which has no IAC before its SE — would
+                // otherwise swallow everything the stream inflates to.
+                queue.shift();
+                this.pendingTelnet = '';
+                this.subnegRepair.reset();
                 continue;
             }
             if (item.kind === 'notice') {
@@ -1833,18 +1868,48 @@ export class MudClient {
         // sanitized text (see createTelnetOptionParser), matching the `'\n'`
         // Mudlet pushes in the else branch of its GA handling.
         if (this.forceGaOff || markers.length === 0) {
-            this.processSegment(processable, false, ts);
+            if (runHasText(processable)) this.promptEndedBy = 0;
+            this.postSegment(processable, false, ts);
             return;
         }
         // Every GA/EOR ends the line it follows, wherever it falls in the
         // frame: a prompt bundled with the next output (or two prompts in one
-        // read) are separate lines, the way Mudlet's gotPrompt cuts them.
+        // read) are separate lines, the way Mudlet's gotPrompt cuts them —
+        // except that the second marker of an EOR + GA pair, with no text
+        // between them, ends nothing (cTelnet::processTelnetCommand).
         let start = 0;
-        for (const end of markers) {
-            this.processSegment(processable.substring(start, end), true, ts);
+        for (const { end, kind } of markers) {
+            const run = processable.substring(start, end);
+            if (runHasText(run)) this.promptEndedBy = 0;
+            let endsPrompt = true;
+            if (this.promptEndedBy !== 0 && this.promptEndedBy !== kind) {
+                this.promptEndedBy = 0;
+                endsPrompt = false;
+            } else {
+                this.promptEndedBy = kind;
+            }
+            this.postSegment(run, endsPrompt, ts);
             start = end;
         }
-        if (start < processable.length) this.processSegment(processable.substring(start), false, ts);
+        if (start < processable.length) {
+            const rest = processable.substring(start);
+            if (runHasText(rest)) this.promptEndedBy = 0;
+            this.postSegment(rest, false, ts);
+        }
+    }
+
+    /** {@link processSegment}, with the marker a prompt ended on set aside
+     *  meanwhile: what a trigger feedTelnet()s from in there is not this
+     *  stream's text, so it must not part this stream's EOR from the GA that
+     *  follows it (cTelnet::gotPrompt around printOnDisplay). */
+    private postSegment(processable: string, hasPrompt: boolean, ts: number): void {
+        const promptEndedBy = this.promptEndedBy;
+        this.promptEndedBy = 0;
+        try {
+            this.processSegment(processable, hasPrompt, ts);
+        } finally {
+            this.promptEndedBy = promptEndedBy;
+        }
     }
 
     /** Negotiate, strip, decode and assemble one run of a frame. `hasPrompt`
@@ -1880,6 +1945,12 @@ export class MudClient {
                 ahead = stripped;
                 promptStartPosted = true;
             }
+            // Desktop then posts it through printOnDisplay, so translateToPlainText's
+            // custom escape pass sees it as it sees the rest of the read: a frame
+            // in it is taken out and reported, and one it leaves open (or a
+            // delimiter it cuts short) carries on into the text after the change.
+            if (this.customEscape?.active) ahead = this.customEscape.process(ahead);
+            if (ahead.length === 0) return;
             this.decodeAndAssemble(ahead, false, ts);
             this.flushMessageBuffer();
         };
@@ -1892,6 +1963,22 @@ export class MudClient {
         // `fixUnnecessaryLinebreaks` works on the whole run, before it is
         // decoded or split, because desktop decides it on the raw block at the
         // GA — a run with no marker after it is never touched.
+        // TBuffer::translateToPlainText takes a game's own in-band escapes out
+        // before any ANSI is parsed, raising sysCustomEscapeReceived for each.
+        // Desktop marks a GA/EOR run with a trailing '\xff' byte, and
+        // processCustomEscapeStream pops that byte off before it parses, so the
+        // marker can never be swallowed into a frame's header or body or held
+        // back as the start of a split delimiter. Here the marker never enters
+        // the text at all — it is `hasPrompt` — so the same holds by
+        // construction: a frame left open at a prompt keeps reading into the
+        // next run, a delimiter cut short at it is carried, and the visible
+        // text before either is still posted as the prompt. (Desktop then never
+        // puts the popped byte back — `strippedPromptMarker` is set and not
+        // read — so with delimiters registered its GA prompts stop being
+        // prompts. That is a defect, not behaviour to match: no spec asks for
+        // it, and losing isPrompt() and prompt triggers would break the game
+        // the delimiters exist for.)
+        if (this.customEscape?.active) sanitized = this.customEscape.process(sanitized);
         if (hasPrompt && !promptStartPosted) sanitized = this.assembler.stripPromptBlockNewline(sanitized);
         if (hasPrompt && debugGaEnabled()) {
             const marker = processable.endsWith(TELNET_GA) ? 'GA' : 'EOR';
@@ -2066,15 +2153,15 @@ export function formatCloseError(event: CloseEvent, wasOpened: boolean, viaProxy
  *   ends a line in Mudlet (cTelnet::processSocketData calls gotPrompt right
  *   where the marker sits), so a frame is cut at every one of them rather than
  *   treated as one "has a prompt" blob. Markers inside a subnegotiation
- *   payload are skipped along with it.
+ *   payload are skipped along with it. `kind` is the marker's command byte.
  */
-function scanTelnetFrame(data: string): { complete: number; markers: number[] } {
+function scanTelnetFrame(data: string): { complete: number; markers: { end: number; kind: number }[] } {
     const SB = 0xFA;
     const WILL = 0xFB;
     const DONT = 0xFE;
     const GA = 0xF9;
     const EOR = 0xEF;
-    const markers: number[] = [];
+    const markers: { end: number; kind: number }[] = [];
     let i = data.indexOf('\xFF');
     while (i !== -1) {
         if (i + 1 >= data.length) return { complete: i, markers };
@@ -2090,9 +2177,40 @@ function scanTelnetFrame(data: string): { complete: number; markers: number[] } 
             next = i + 3;
         } else {
             next = i + 2;
-            if (cmd === GA || cmd === EOR) markers.push(next);
+            if (cmd === GA || cmd === EOR) markers.push({ end: next, kind: cmd });
         }
         i = data.indexOf('\xFF', next);
     }
     return { complete: data.length, markers };
+}
+
+/**
+ * Whether a run of complete telnet sequences carries any text — anything but a
+ * carriage return or a NUL outside a command, or an escaped IAC IAC. Text is
+ * what parts a prompt's EOR from a GA after it (cTelnet's forgetPromptEnd);
+ * option negotiation and subnegotiations do not.
+ */
+function runHasText(run: string): boolean {
+    const SB = 0xFA;
+    const WILL = 0xFB;
+    const DONT = 0xFE;
+    for (let i = 0; i < run.length; i++) {
+        const c = run.charCodeAt(i);
+        if (c === 0xFF) {
+            const cmd = run.charCodeAt(i + 1);
+            if (cmd === 0xFF) return true;
+            if (cmd === SB) {
+                const se = run.indexOf('\xFF\xF0', i + 2);
+                if (se === -1) return false;
+                i = se + 1;
+            } else if (cmd >= WILL && cmd <= DONT) {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else if (c !== 0x0D && c !== 0x00) {
+            return true;
+        }
+    }
+    return false;
 }

@@ -8,6 +8,8 @@ interface WindowCmdLineProps {
     id: string;
     manager: WindowManager;
     styleSheet?: string;
+    /** setCmdLinePlaceholder's hint; undefined or "" for none. */
+    placeholder?: string;
     /** Latest script-pushed value (clearCmdLine, printCmdLine, appendCmdLine).
      *  Applied to the input one-shot whenever `seedSeq` changes. */
     seedValue?: string;
@@ -27,7 +29,7 @@ interface WindowCmdLineProps {
  * completion, Shift+Enter, Escape and what Enter leaves behind follow desktop's
  * TCommandLine (see useSubCommandLineKeys).
  */
-export function WindowCmdLine({ id, manager, styleSheet, seedValue, seedSeq }: WindowCmdLineProps) {
+export function WindowCmdLine({ id, manager, styleSheet, placeholder, seedValue, seedSeq }: WindowCmdLineProps) {
     const [value, setValue] = useState(seedValue ?? '');
     const valueRef = useRef(value);
     valueRef.current = value;
@@ -86,6 +88,7 @@ export function WindowCmdLine({ id, manager, styleSheet, seedValue, seedSeq }: W
                 data-mudlet-cmdline={id}
                 className="window-cmdline"
                 rows={1}
+                placeholder={placeholder || undefined}
                 value={value}
                 onChange={onChange}
                 onKeyDown={onKeyDown}

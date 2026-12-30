@@ -12,7 +12,7 @@
 --             use internally for primitive types like labels and
 --             miniconsoles.  If not specified in the constraints table during
 --             creation, an anonymous name unique to this session will be
---             made up.
+--             made up, with a warning through debugc().
 -- @field x The x-coordinate relative to this window's container, not absolute
 --          from the Mudlet main window. This is not a number, but a
 --          constraint specification. To find out the numeric x-coordinate in
@@ -74,8 +74,9 @@ function Geyser.Container:calculate_dynamic_window_size()
   local dynamic_horizontal_count = 0.0
   local dynamic_vertical_count = 0.0
 
-  if total_count <= 1 then
-    --If there is only one window it can have all the width/height, if there are none then it doesn't matter
+  -- A lone window still goes through the split: the box multiplies the share by
+  -- its stretch factor, so handing it the full size would overflow the box
+  if total_count == 0 then
     return ret_size
   end
   for _, window in pairs(self.windowList) do
@@ -198,19 +199,42 @@ function Geyser.Container:show_impl()
   showWindow(self.name)
 end
 
+-- An HBox or VBox lays its children out in the order of its windows list, so it
+-- keeps their stacking in a separate list that raise/lower reorder instead
+local function stackingList(container)
+  local class = getmetatable(container)
+  while class do
+    if class == Geyser.HBox or class == Geyser.VBox then
+      -- rawget, as a box made from a subclass would otherwise share the subclass's list
+      local stacking = rawget(container, "stacking")
+      if not stacking then
+        stacking = {}
+        for i, name in ipairs(container.windows) do
+          stacking[i] = name
+        end
+        container.stacking = stacking
+      end
+      return stacking
+    end
+    class = getmetatable(class)
+  end
+  return container.windows
+end
+
 --- Raises the window to the top of the z-order stack, displaying in front of all other windows
 --@param changeWindowIndex used internally
 --@see Geyser.Container:raiseAll
 function Geyser.Container:raise (changeWindowIndex)
   raiseWindow(self.name)
   if changeWindowIndex ~= false then
-    local index = table.index_of(self.container.windows, self.name)
-    if index == #self.container.windows then
+    local order = stackingList(self.container)
+    local index = table.index_of(order, self.name)
+    if index == #order then
       return
     end
-    local tempValue = self.container.windows[index]
-    table.remove(self.container.windows, index)
-    self.container.windows[#self.container.windows+1] = tempValue
+    local tempValue = order[index]
+    table.remove(order, index)
+    order[#order+1] = tempValue
   end
 end
 
@@ -220,13 +244,14 @@ end
 function Geyser.Container:lower (changeWindowIndex)
   lowerWindow(self.name)
   if changeWindowIndex ~= false then
-    local index = table.index_of(self.container.windows, self.name)
+    local order = stackingList(self.container)
+    local index = table.index_of(order, self.name)
     if index == 1 then
       return
     end
-    local tempValue = self.container.windows[index]
-    table.remove(self.container.windows, index)
-    table.insert(self.container.windows, 1, tempValue)
+    local tempValue = order[index]
+    table.remove(order, index)
+    table.insert(order, 1, tempValue)
   end
 end
 
@@ -240,19 +265,15 @@ function Geyser.Container:raiseAll(container, me)
   if me ~= false then
     container:raise()
   end
-  local v
-  for i=1, #container.windows do
-    v = container.windows[i]
+  for _, v in ipairs(rawget(container, "stacking") or container.windows) do
     container.windowList[v]:raise(false)
     container.windowList[v]:raiseAll(container.windowList[v], false)
   end
 end
 
 local function createWindowTable(container)
-  local v
   Geyser.Container.windowTable = Geyser.Container.windowTable or {}
-  for i=1, #container.windows do
-    v = container.windows[i]
+  for _, v in ipairs(rawget(container, "stacking") or container.windows) do
     Geyser.Container.windowTable[#Geyser.Container.windowTable+1] = container.windowList[v]
     createWindowTable(container.windowList[v])
   end
@@ -361,7 +382,7 @@ function Geyser.Container:new(cons, container)
 
   -- enforce a default type, name and parent
   me.type = me.type or "container"
-  me.name = me.name or Geyser.nameGen()
+  me.name = me.name or Geyser.anonymousName(me.type)
   me.windowList = {}
   me.windows = {}
   -- add2() reads these flags itself, while add() shows whatever it adds and
@@ -474,6 +495,7 @@ function Geyser.Container:delete()
   -- Clear references
   self.windowList = {}
   self.windows = {}
+  self.stacking = nil
   
   -- Remove from parent's window list
   if self.container then

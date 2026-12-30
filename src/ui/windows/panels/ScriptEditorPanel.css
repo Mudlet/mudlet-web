@@ -1028,6 +1028,29 @@
     margin-top: 4px;
 }
 
+.script-editor__pkg-interface {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--text-dim);
+}
+
+.script-editor__pkg-interface label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text);
+    cursor: pointer;
+}
+
+.script-editor__pkg-interface input {
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+
 /* ── Key capture ────────────────────────────────────────── */
 .script-editor__key-capture {
     flex: 1;

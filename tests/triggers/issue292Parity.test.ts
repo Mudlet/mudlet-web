@@ -6,8 +6,9 @@
 //  1. "Match all" on an OR trigger with several patterns used only the LAST
 //     pattern: one match-all matcher per trigger, overwritten by each pattern
 //     as it compiled. Desktop applies the flag per pattern inside the pattern's
-//     own process*Match, and the first pattern to match wins. A multiline
-//     trigger's rows likewise carry every occurrence.
+//     own process*Match, and fires once for each pattern that matches (only the
+//     first one before Mudlet 5.2). A multiline trigger's rows likewise carry
+//     every occurrence.
 //  2. A fire that set no capture groups — a Lua-function or prompt pattern, or
 //     a fire-length (stay-open) line — must leave `matches` empty, not the line
 //     or the opening line's captures replayed.
@@ -77,33 +78,96 @@ describe('issue #292 — trigger parity with desktop', () => {
     });
 
     describe('1. match all on an OR trigger uses every pattern', () => {
-        it('collects the occurrences of the FIRST pattern that matches', () => {
+        it('fires once per pattern, with every occurrence of that pattern', () => {
             te.loadPerm([trig({
                 id: 'ma', multipleMatches: true,
                 patterns: [{ type: 'regex', text: '(a)x' }, { type: 'regex', text: '(b)x' }],
             })]);
             const [all, only] = feed(te, ['ax bx ax', 'ax only']);
-            expect(all.map(luaMatches)).toEqual([['ax', 'a', 'ax', 'a']]);
+            expect(all.map(luaMatches)).toEqual([['ax', 'a', 'ax', 'a'], ['bx', 'b']]);
             expect(only.map(luaMatches)).toEqual([['ax', 'a']]);
         });
 
-        it('fires on an earlier substring pattern, and does not try the later ones', () => {
+        it('tries the later patterns after an earlier one matched', () => {
             te.loadPerm([trig({
                 id: 'ma', multipleMatches: true,
                 patterns: [{ type: 'substring', text: 'cy' }, { type: 'regex', text: '(d)y' }],
             })]);
             const [only, both] = feed(te, ['cy only', 'cy dy']);
             expect(only.map(luaMatches)).toEqual([['cy']]);
-            expect(both.map(luaMatches)).toEqual([['cy']]);
+            expect(both.map(luaMatches)).toEqual([['cy'], ['dy', 'd']]);
         });
 
-        it('highlights every occurrence of the pattern that matched', () => {
+        it('stops at the first pattern to match without match all', () => {
+            te.loadPerm([trig({
+                id: 'first',
+                patterns: [{ type: 'regex', text: '(a)x' }, { type: 'regex', text: '(b)x' }],
+            })]);
+            expect(feed(te, ['ax bx'])[0].map(luaMatches)).toEqual([['ax', 'a']]);
+        });
+
+        it('tries no further pattern once the script has disabled the trigger', () => {
+            const ma = trig({
+                id: 'ma', multipleMatches: true,
+                patterns: [{ type: 'substring', text: 'ax' }, { type: 'substring', text: 'bx' }],
+            });
+            te.loadPerm([ma]);
+            const fired: string[] = [];
+            te.process('ax bx', false, m => {
+                fired.push(m.matchedText);
+                te.loadPerm([{ ...ma, enabled: false }]);
+            });
+            expect(fired).toEqual(['ax']);
+        });
+
+        it('hands a filter\'s children what each of its patterns matched, in order', () => {
+            te.loadPerm([
+                trig({
+                    id: 'f', multipleMatches: true, isFilter: true,
+                    patterns: [{ type: 'regex', text: 'hit (\\w+)' }, { type: 'regex', text: 'for (\\d+)' }],
+                }),
+                trig({ id: 'child', parentId: 'f', patterns: [{ type: 'regex', text: '^\\w+$' }] }),
+            ]);
+            const child = feed(te, ['hit orc for 12'])[0].filter(m => m.trigger.id === 'child');
+            expect(child.map(m => m.matchedText)).toEqual(['orc', '12']);
+        });
+
+        it('keeps the window a script set while an earlier pattern fired', () => {
+            te.loadPerm([trig({
+                id: 'ma', multipleMatches: true, fireLength: 0,
+                patterns: [{ type: 'substring', text: 'ax' }, { type: 'substring', text: 'bx' }],
+            })]);
+            const fired: string[] = [];
+            te.process('ax bx', false, m => {
+                if (m.matchedText === 'ax') te.setStayOpen(['ma'], 1);
+            });
+            te.process('held open', false, m => fired.push(m.trigger.id));
+            te.process('closed again', false, m => fired.push(m.trigger.id));
+            expect(fired).toEqual(['ma']);
+        });
+
+        it('tells a temporary trigger once that a line it matched is over', () => {
+            const done: [number, boolean][] = [];
+            let fires = 0;
+            te.loadPerm([]);
+            te.createTempComplex(
+                trig({
+                    id: 'tmp', multipleMatches: true, fireLength: 1,
+                    patterns: [{ type: 'substring', text: 'ax' }, { type: 'substring', text: 'bx' }],
+                }),
+                { onLineDone: matched => done.push([fires, matched]) },
+            );
+            for (const line of ['ax bx', 'held open', 'closed']) te.process(line, false, () => { fires++; });
+            expect(done).toEqual([[2, true], [3, false]]);
+        });
+
+        it('highlights every occurrence of each pattern', () => {
             te.loadPerm([trig({
                 id: 'ma', multipleMatches: true,
                 patterns: [{ type: 'substring', text: 'ez' }, { type: 'substring', text: 'fz' }],
             })]);
-            const [[m]] = feed(te, ['ez fz ez']);
-            expect(painted(m)).toEqual([[0, 1], [6, 7]]);
+            const [fires] = feed(te, ['ez fz ez']);
+            expect(fires.map(painted)).toEqual([[[0, 1], [6, 7]], [[3, 4]]]);
         });
 
         it('puts every occurrence in a multiline row', () => {

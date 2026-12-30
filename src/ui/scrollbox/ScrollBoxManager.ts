@@ -49,6 +49,10 @@ export class ScrollBoxManager {
     // layer's z-index — see overlayLayerOrder.ts.
     constructor(readonly overlayZ: OverlayLayerOrder = new OverlayLayerOrder()) {}
 
+    /** Told when a box is hidden or destroyed, so what was placed in it (the
+     *  main command line) can leave with it. */
+    onHiddenOrDestroyed: ((name: string) => void) | null = null;
+
     /** Mudlet createScrollBox([parent,] name, x, y, w, h) — false when a scroll
      *  box with that name already exists. */
     create(name: string, opts: ScrollBoxCreateOptions): boolean {
@@ -79,6 +83,7 @@ export class ScrollBoxManager {
         this.boxes.delete(name);
         this.overlayZ.forget(sb.parent, 'scrollboxes', name);
         this.notify(sb.parent);
+        this.onHiddenOrDestroyed?.(name);
         return true;
     }
 
@@ -125,7 +130,7 @@ export class ScrollBoxManager {
     hide(name: string): boolean {
         const sb = this.boxes.get(name);
         if (!sb) return false;
-        if (sb.visible) { sb.visible = false; this.notify(sb.parent); }
+        if (sb.visible) { sb.visible = false; this.notify(sb.parent); this.onHiddenOrDestroyed?.(name); }
         return true;
     }
 

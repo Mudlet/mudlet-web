@@ -2013,6 +2013,13 @@ html, body, #root {
     padding: 2px 0;
 }
 
+/* A console whose rows are pinned to the font's own height (StickyOutputPanel
+   lineHeight: miniconsoles, MXP frames) has no leading for that padding to
+   fill: a run's background would spill 2px into the rows above and below. */
+.output-container--pinned-rows .output-msg-content span {
+    padding: 0;
+}
+
 /* Keyboard-focused OSC 8 link (Ctrl+] / Ctrl+[). Applied to every run of the
    logical link so the highlight spans the whole link, not a single colour run.
    A background tint reads as one continuous box across adjacent runs (an
@@ -2032,10 +2039,15 @@ html, body, #root {
    glyphs (accented Latin, Cyrillic, runes) off the line. `visible` keeps the
    baseline correct and the fixed width keeps the advance — an over-wide glyph
    just paints past its box (typically into an adjacent space) without pushing
-   the next column. */
+   the next column.
+
+   text-indent MUST be reset: it is inherited, and an inline-block applies it to
+   its own first line, so the line's indent (wrap minus hanging, either sign)
+   would draw the glyph beside its box, over the neighbouring text. */
 .output-msg-content .ocell {
     display: inline-block;
     overflow: visible;
+    text-indent: 0;
     vertical-align: baseline;
     text-align: left;
     padding: 0;
@@ -2174,6 +2186,34 @@ html, body, #root {
     position: relative;
     flex: 1;
     min-width: 0;
+}
+
+/* The footer row the command bar sits in until a script places it elsewhere
+   (setMainCommandLineGeometry), and the host it moves with. */
+.main-command-line-slot {
+    flex-shrink: 0;
+}
+
+/* Placed by a script: the bar fills the box it was given (which
+   MainCommandLinePlacement grows upward as the text takes more rows), and the
+   input fills the bar, scrolling once the box can grow no more. */
+.main-command-line-host--placed > .command-bar {
+    height: 100%;
+    min-height: 0;
+    align-items: stretch;
+    padding-top: 0;
+    padding-bottom: 0;
+    box-sizing: border-box;
+}
+.main-command-line-host--placed .command-input-wrap {
+    display: flex;
+    flex-direction: column;
+}
+.main-command-line-host--placed .command-input.input {
+    flex: 1;
+    height: 100% !important;
+    min-height: 0;
+    max-height: none;
 }
 
 .prompt {

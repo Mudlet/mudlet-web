@@ -184,10 +184,74 @@ describe("Tests the tags MXP handles", function()
         table.concat(lines, "\n"))
     end)
 
+    it("takes a P tag pair out of the line", function()
+      local joined = table.concat(linesFor("<P>mxpParagraphText</P> mxpParagraphAfter"), "\n")
+      assert.is_true(joined:find("mxpParagraphText mxpParagraphAfter", 1, true) ~= nil, joined)
+      assert.is_nil(joined:find("<P>", 1, true), joined)
+    end)
+
+    it("answers with a minus for P, as it does not join a paragraph's lines", function()
+      local sent = replyTo("<SUPPORT p>")
+      assert.are.equal(1, #sent)
+      assert.are.equal("\27[1z<SUPPORTS -p>", sent[1])
+    end)
+
+    -- a < in game text is far more often text than a tag, so only an element
+    -- MXP defines is taken out of the line
+    it("shows a tag MXP does not define as text", function()
+      local joined = table.concat(linesFor("mxpUnknownTag <FOO>held</FOO>"), "\n")
+      assert.is_true(joined:find("mxpUnknownTag <FOO>held</FOO>", 1, true) ~= nil, joined)
+    end)
+
+    it("shows a < that starts no tag as text", function()
+      local joined = table.concat(linesFor("mxpStrayLess <3 and a < b <- west"), "\n")
+      assert.is_true(joined:find("mxpStrayLess <3 and a < b <- west", 1, true) ~= nil, joined)
+    end)
+
     it("breaks the line where a BR tag is", function()
       local lines = linesFor("mxpBreakFirst<BR>mxpBreakSecond")
       local joined = table.concat(lines, "\n")
       assert.is_true(joined:find("mxpBreakFirst\nmxpBreakSecond", 1, true) ~= nil, joined)
+    end)
+
+    it("shows an SBR tag as a space", function()
+      local joined = table.concat(linesFor("mxpSoftBreakFirst<SBR>mxpSoftBreakSecond"), "\n")
+      assert.is_true(joined:find("mxpSoftBreakFirst mxpSoftBreakSecond", 1, true) ~= nil, joined)
+    end)
+
+    it("keeps an unfinished entity in front of the space an SBR tag gives", function()
+      local joined = table.concat(linesFor("mxpSoftBreakAT&T<SBR>mxpSoftBreakAmp"), "\n")
+      assert.is_true(joined:find("mxpSoftBreakAT&T mxpSoftBreakAmp", 1, true) ~= nil, joined)
+    end)
+
+    it("styles the space an SBR tag gives like the text around it", function()
+      feed("<B>mxpSoftBreakBold<SBR>mxpSoftBreakAfter</B>")
+      -- the format of the space in front of the word
+      assert.is_true(formatOf(" mxpSoftBreakAfter").bold)
+    end)
+
+    it("keeps the space an SBR tag gives in the text a SEND wraps", function()
+      local event = sendEvent("<SEND>mxpSoftBreakLink<SBR>mxpSoftBreakTail</SEND>")
+      assert.is_table(event)
+      assert.are.equal("mxpSoftBreakLink mxpSoftBreakTail", event.text)
+      assert.are.same({"send([[\nmxpSoftBreakLink mxpSoftBreakTail]])"}, event.actions)
+    end)
+
+    -- the specs that join lines are in MxpParsing_spec.lua, which feeds the
+    -- game's data: only a game's newline is ignored for a NOBR
+    it("does not join a line of locally fed text to the next with a NOBR tag", function()
+      local joined = table.concat(linesFor("mxpNoBreakLocal<NOBR>\nmxpNoBreakLocalNext"), "\n")
+      assert.is_true(joined:find("mxpNoBreakLocal\nmxpNoBreakLocalNext", 1, true) ~= nil, joined)
+    end)
+
+    it("reads SBR and NOBR in lower case too", function()
+      local joined = table.concat(linesFor("mxpSoftBreakLower<sbr>mxpSoftBreakLowerNext<nobr>"), "\n")
+      assert.is_true(joined:find("mxpSoftBreakLower mxpSoftBreakLowerNext\n", 1, true) ~= nil, joined)
+    end)
+
+    it("keeps the characters either side of an SBR tag whole", function()
+      local joined = table.concat(linesFor("mxpSoftBreakCafé<SBR>naïve"), "\n")
+      assert.is_true(joined:find("mxpSoftBreakCafé naïve", 1, true) ~= nil, joined)
     end)
   end)
 
@@ -414,7 +478,7 @@ describe("Tests the tags MXP handles", function()
       local sent = replyTo("<SUPPORT>")
       assert.are.equal(1, #sent)
       assert.is_true(sent[1]:find("^\27%[1z<SUPPORTS ") ~= nil, sent[1])
-      for _, element in ipairs({"+send", "+send.href", "+frame", "+color.fore"}) do
+      for _, element in ipairs({"+send", "+send.href", "+frame", "+color.fore", "+sbr", "+nobr"}) do
         assert.is_true(sent[1]:find(element .. " ", 1, true) ~= nil or sent[1]:find(element .. ">", 1, true) ~= nil,
           ("%s missing from %s"):format(element, sent[1]))
       end

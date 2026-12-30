@@ -64,6 +64,11 @@ describe('viewport meta', () => {
         expect(meta).not.toMatch(/user-scalable\s*=\s*no/);
         expect(meta).not.toMatch(/maximum-scale/);
     });
+
+    it('asks for a shorter page while the on-screen keyboard is open', () => {
+        const meta = head.match(/<meta name="viewport"[^>]*>/)![0];
+        expect(meta).toMatch(/interactive-widget=resizes-content/);
+    });
 });
 
 describe('landmark ids', () => {

@@ -656,7 +656,7 @@ function readConfigLua(
 
 /**
  * The pattern pass over a config.lua's text: every `key = <string literal>`
- * assignment, mapped onto the manifest's own fields and kept verbatim (keys
+ * (or boolean) assignment, mapped onto the manifest's own fields and kept verbatim (keys
  * lower-cased) as `declaredInfo`, which is what getPackageInfo answers with.
  * Not a Lua eval — see {@link readConfigLua} for when one is used instead.
  *
@@ -670,7 +670,7 @@ export function parseConfigLuaText(text: string): Partial<PackageManifest> {
     const keyRe = /^[ \t]*(\w+)[ \t]*=[ \t]*/gm;
     let m: RegExpExecArray | null;
     while ((m = keyRe.exec(text)) !== null) {
-        const parsed = parseLuaString(text, keyRe.lastIndex);
+        const parsed = parseLuaString(text, keyRe.lastIndex) ?? parseLuaBoolean(text, keyRe.lastIndex);
         if (!parsed) continue;
         keyRe.lastIndex = parsed.end;
 
@@ -687,6 +687,49 @@ export function parseConfigLuaText(text: string): Partial<PackageManifest> {
     }
     if (Object.keys(declared).length) out.declaredInfo = declared;
     return out;
+}
+
+// Desktop keeps a boolean as "true" or "false", so mobile = true declares as mobile = [[true]] does
+function parseLuaBoolean(text: string, start: number): { value: string; end: number } | null {
+    const m = /^(true|false)(?![\w])/.exec(text.slice(start, start + 6));
+    return m ? { value: m[1], end: start + m[1].length } : null;
+}
+
+const LUA_KEYWORDS = new Set([
+    'and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function', 'if', 'in',
+    'local', 'nil', 'not', 'or', 'repeat', 'return', 'then', 'true', 'until', 'while',
+]);
+
+/** `s` as a Lua string literal that reads back as exactly `s`. */
+function luaQuoted(s: string): string {
+    return '"' + s.replace(/[\\"\x00-\x1f\x7f]/g, c => {
+        switch (c) {
+            case '\\': return '\\\\';
+            case '"': return '\\"';
+            case '\n': return '\\n';
+            case '\r': return '\\r';
+            case '\t': return '\\t';
+            default: return '\\' + String(c.charCodeAt(0)).padStart(3, '0');
+        }
+    }) + '"';
+}
+
+/**
+ * A config.lua holding `details`, as setPackageInfo saves them: one global
+ * per detail, read back the way every config.lua is — by running it and
+ * collecting the strings it set. A name that is not a Lua identifier is set
+ * through `_G`, and a detail called `_G` comes last, so that setting it cannot
+ * take the table away from the lines that need it.
+ */
+export function packageConfigSource(name: string, details: Record<string, string>): string {
+    const lines = [`-- The details of package ${name.replace(/[\r\n]/g, ' ')}, as setPackageInfo saved them`];
+    const keys = Object.keys(details).sort().filter(k => k !== '_G');
+    if ('_G' in details) keys.push('_G');
+    for (const key of keys) {
+        const plain = /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !LUA_KEYWORDS.has(key);
+        lines.push(`${plain ? key : `_G[${luaQuoted(key)}]`} = ${luaQuoted(details[key])}`);
+    }
+    return lines.join('\n') + '\n';
 }
 
 /**

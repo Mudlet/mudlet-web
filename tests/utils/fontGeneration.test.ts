@@ -14,7 +14,7 @@
 // the value alone.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { getFontGeneration, bumpFontGeneration, loadFontFromVfs } from '../../src/utils/fontLoader';
+import { getFontGeneration, bumpFontGeneration, subscribeFontGeneration, loadFontFromVfs } from '../../src/utils/fontLoader';
 import type { ProfileVFS } from '../../src/scripting/vfs/ProfileVFS';
 
 /** A VFS that hands back one byte for any path — the bytes never reach a real
@@ -40,6 +40,16 @@ describe('font generation', () => {
         const before = getFontGeneration();
         bumpFontGeneration();
         expect(getFontGeneration()).toBe(before + 1);
+    });
+
+    it('tells subscribers when it moves, until they unsubscribe', () => {
+        const seen: number[] = [];
+        const unsubscribe = subscribeFontGeneration(() => seen.push(getFontGeneration()));
+        bumpFontGeneration();
+        expect(seen).toEqual([getFontGeneration()]);
+        unsubscribe();
+        bumpFontGeneration();
+        expect(seen).toHaveLength(1);
     });
 
     it('moves when a VFS font is registered', async () => {

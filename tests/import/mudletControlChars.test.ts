@@ -118,7 +118,7 @@ describe('buildLinkedWriteback — control characters', () => {
         // present: truncation is exactly what the raw escape used to cause.
         expect(out).toContain('<KeyPackage');
         expect(out).toContain('survivor');
-        expect(out).toContain('<Host>');
+        expect(out).toContain('<Host ');
 
         const back = parseMudletXml(out);
         expect(back.scripts[0].code).toBe(CODE_WITH_ESC);

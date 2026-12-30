@@ -16,6 +16,13 @@ matches = {}; multimatches = {}
 local __mudlet_INTERNAL = '=[C]'
 local __mudlet_rawGetinfo = debug.getinfo
 local __mudlet_rawRunning = coroutine.running
+-- Chunk names of Mudlet Web frames a script never sees at all, and that split
+-- the run of Mudlet Web frames around them in two, as a lua_pcall from C into
+-- a C function shows desktop two C frames: the filter a script's debug hook
+-- runs under, and __mudlet_cpcall, which hides the pcall it makes as well.
+local __mudlet_HIDDEN = '=[C] hidden'
+local __mudlet_CPCALL = '=[C] cpcall'
+local __mudlet_hookVisible
 
 do
     local raw = {
@@ -25,6 +32,7 @@ do
     local rawGetinfo, rawRunning, INTERNAL = __mudlet_rawGetinfo, __mudlet_rawRunning, __mudlet_INTERNAL
     local floor = math.floor
 
+    local HIDDEN, CPCALL = __mudlet_HIDDEN, __mudlet_CPCALL
     local function internal(info)
         return info ~= nil and info.source == INTERNAL and info.what ~= 'C'
     end
@@ -63,6 +71,19 @@ do
             n = n + 1
             infos[n] = info
         end
+        -- Hidden frames are left out, and so is the pcall a __mudlet_cpcall
+        -- frame makes; neither joins a run, so the frames either side of them
+        -- stay apart.
+        local hidden = {}
+        for k = 1, n do
+            local source = infos[k].source
+            if source == HIDDEN then
+                hidden[k] = true
+            elseif source == CPCALL then
+                hidden[k] = true
+                if k > 1 and infos[k - 1].what == 'C' then hidden[k - 1] = true end
+            end
+        end
         -- Tail-call placeholders join a run too: desktop's C never tail-calls,
         -- and __exec is reached by one.
         local function joins(info)
@@ -71,9 +92,11 @@ do
         local out, i = {}, 1
         while i <= n do
             local info = infos[i]
-            if joins(info) then
+            if hidden[i] then
+                i = i + 1
+            elseif joins(info) then
                 local j, sawInternal = i, internal(info)
-                while j < n and joins(infos[j + 1]) do
+                while j < n and not hidden[j + 1] and joins(infos[j + 1]) do
                     j = j + 1
                     if internal(infos[j]) then sawInternal = true end
                 end
@@ -88,7 +111,7 @@ do
                 end
                 i = j + 1
             else
-                local blank = i < n and internal(infos[i + 1])
+                local blank = i < n and (internal(infos[i + 1]) or hidden[i + 1])
                 if blank then info.namewhat, info.name = '', nil end
                 out[#out + 1] = { idx = i, blank = blank, info = info }
                 i = i + 1
@@ -100,6 +123,27 @@ do
     local function isCurrent(co)
         return co == nil or co == rawRunning()
     end
+
+    -- Whether the frame a debug hook fired in (level 2 of the hook) is one a
+    -- script sees: a frame of its own, or the outermost of a run of Mudlet Web
+    -- frames, which stands for the C function desktop would have run there.
+    -- The frames inside such a run are C on desktop, where no hook fires.
+    -- Called by that filter, so the event's frame is level 4 of virtualStack.
+    __mudlet_hookVisible = function()
+        local stack = virtualStack(nil, 4)
+        return stack[1] ~= nil and stack[1].idx == 1
+    end
+
+    -- pcall(f, ...) as desktop's C makes a lua_pcall: f runs as a frame of its
+    -- own under the C function that called it, rather than inside the run of
+    -- Mudlet Web frames that called it. Two results at most.
+    __mudlet_cpcall = loadstring([[
+        local pcall = ...
+        return function(f, ...)
+            local ok, v = pcall(f, ...)
+            return ok, v
+        end
+    ]], CPCALL)(pcall)
 
     local function toLevel(v)
         if type(v) == 'number' then return v end
@@ -577,6 +621,22 @@ function getBorderColor()
     return t[0], t[1], t[2]
 end
 
+-- Mudlet setBorderColor(r, g, b) → true, or nil and the first channel outside
+-- 0-255 (the colour is then left as it was).
+do
+    local _raw = setBorderColor
+    function setBorderColor(r, g, b, ...)
+        for _, c in ipairs({{"red", r}, {"green", g}, {"blue", b}}) do
+            local v = tonumber(c[2])
+            if v and (v < 0 or v > 255) then
+                return nil, string.format("%s value %s needs to be between 0-255", c[1], math.floor(v))
+            end
+        end
+        _raw(r, g, b, ...)
+        return true
+    end
+end
+
 -- Mudlet getSubsystemMemoryStats() → table. The JS primitive supplies heap
 -- figures and subsystem counts; collectgarbage("count") (Kb of live Lua data)
 -- is only observable from Lua, so we fold it in here under Mudlet's own two
@@ -605,6 +665,58 @@ function getMainWindowSize()
         __mws_w, __mws_h = t[0], t[1]
     end
     return __mws_w, __mws_h
+end
+
+-- Mudlet `getMainWindowInfo()`: the main window's size in logical pixels and
+-- the classes a layout picks from (the breakpoints are Material's window size
+-- classes, which desktop uses too), with what the pointer can do. It reads the
+-- same rectangle getMainWindowSize() reports; a browser's CSS pixels are
+-- already logical, so pixelScale is 1 and the two agree exactly. A new table
+-- every call, so a script that edits one cannot change the next.
+function getMainWindowInfo()
+    local w, h = getMainWindowSize()
+    local env = __getMainWindowEnv()
+    local scale = 1
+    local width, height = w / scale, h / scale
+    return {
+        width = width,
+        height = height,
+        widthClass = __mudlet_width_class(width),
+        heightClass = __mudlet_height_class(height),
+        orientation = height >= width and "portrait" or "landscape",
+        pointer = env.pointer,
+        hover = env.hover,
+        devicePixelRatio = env.devicePixelRatio,
+        pixelScale = scale,
+    }
+end
+
+function __mudlet_width_class(width)
+    return width < 600 and "compact" or width < 840 and "medium" or "expanded"
+end
+
+function __mudlet_height_class(height)
+    return height < 480 and "compact" or height < 900 and "medium" or "expanded"
+end
+
+-- Mudlet `setAdaptiveLayout(owner, adaptive)`: a package declaring that it lays
+-- itself out for any window shape, so the app need not hold the main window to
+-- a desktop shape on its behalf. A browser tab's main window is always the
+-- shape of the tab, so there is nothing to hold; the declaration is recorded
+-- (per owner, as desktop keys it) and changes nothing on screen.
+__mudlet_adaptive_owners = __mudlet_adaptive_owners or {}
+function setAdaptiveLayout(owner, adaptive)
+    if type(owner) ~= "string" then
+        error("setAdaptiveLayout: bad argument #1 type (owner as string expected, got " .. type(owner) .. "!)", 2)
+    end
+    if type(adaptive) ~= "boolean" then
+        error("setAdaptiveLayout: bad argument #2 type (adaptive as boolean expected, got " .. type(adaptive) .. "!)", 2)
+    end
+    if owner == "" then
+        return nil, "owner must not be an empty string"
+    end
+    __mudlet_adaptive_owners[owner] = adaptive or nil
+    return true
 end
 
 -- Skip the Lua->JS crossing for moveWindow/resizeWindow when the geometry is
@@ -897,9 +1009,9 @@ end
 
 -- Mudlet setConsoleBufferSize([consoleName,] linesLimit, sizeOfBatchDeletion
 -- [, useMaximum]). Desktop takes argument 1 for the name whenever there are
--- three arguments or more (lua_gettop), so the four-argument form only lines up
--- when a name was actually given — without one the useMaximum flag would land
--- where the batch size goes — and two arguments are never a name and a limit.
+-- three arguments or more (lua_gettop) — except three that end in a boolean,
+-- which are (linesLimit, sizeOfBatchDeletion, useMaximum) for the main console
+-- — and two arguments are never a name and a limit.
 --
 -- The numeric arguments go through __mudlet_int rather than a bare type() test:
 -- Mudlet vets them with getVerifiedInt, which is lua_isnumber + lua_tointeger,
@@ -912,7 +1024,11 @@ function setConsoleBufferSize(...)
     local n = select('#', ...)
     local a, b, c, d = ...
     local name, lines, batch, useMaximum
-    if n >= 3 then
+    if n == 3 and type(c) == 'boolean' then
+        -- (linesLimit, sizeOfBatchDeletion, useMaximum) for the main console:
+        -- three arguments ending in a boolean carry no name.
+        lines, batch, useMaximum = a, b, c
+    elseif n >= 3 then
         name, lines, batch, useMaximum = a, b, c, d
         if __mudlet_str(name) == nil then
             error("setConsoleBufferSize: bad argument #1 type (window name as string expected, got "
@@ -970,10 +1086,28 @@ function getOS()
     return unpack(out)
 end
 
+-- A numeric item ID as desktop reads one into an int: rounded to the nearest
+-- whole number (so id - 0.4 still names id), and refused — never wrapped or
+-- clamped into range — when it is NaN, infinite or past what an int holds.
+-- Returns the ID, or nil and the refusal.
+function __mudlet_item_id(n, funcName)
+    local id = math.floor(n + 0.5)
+    if n ~= n or id < -2147483648 or id > 2147483647 then
+        return nil, funcName .. ": item ID as " .. tostring(n)
+            .. " does not seem to be parseable as a positive integer"
+    end
+    return id
+end
+
 -- Mudlet getKeyCode(idOrName) → keyCode, modifiers — or (nil, errorMessage) when
 -- no binding matches. JS returns a 0-indexed [keyCode|nil, modifiers|errMsg]
 -- array (and raises on a non-number/non-string argument, which propagates here).
 function getKeyCode(idOrName)
+    if type(idOrName) == 'number' then
+        local id, err = __mudlet_item_id(idOrName, "getKeyCode")
+        if not id then return nil, err end
+        idOrName = id
+    end
     local t = __getKeyCode(idOrName)
     return t[0], t[1]
 end
@@ -1491,7 +1625,7 @@ do
         if parent ~= 'main' and __windowType(parent) == nil then
             return nil, "window '" .. tostring(parent) .. "' not found"
         end
-        if __windowType(element) == nil then
+        if __windowType(element) == nil and not __isEmbeddedMapper(element) then
             return nil, "element '" .. tostring(element) .. "' not found"
         end
         -- setWindow places the element at its own (x, y) straight in JS, behind
@@ -2394,6 +2528,22 @@ function getMapEnvironmentKit(environmentId)
     return r[0], r[1]
 end
 
+-- Mudlet getMapEnvColor(envID) → r, g, b, a, and whether the map gives the
+-- environment a colour rather than the mapper falling back to its red.
+function getMapEnvColor(environmentId)
+    local c = __getMapEnvColor(environmentId)
+    return c[0], c[1], c[2], c[3], c[4]
+end
+
+-- Mudlet unsetCustomEnvColor(envID) → true, or (nil, errMsg) when the
+-- environment is one of the 16 defaults, has no custom colour, or a room is
+-- still drawn in it.
+function unsetCustomEnvColor(environmentId)
+    local r = __unsetCustomEnvColor(environmentId)
+    if r ~= true then return nil, r end
+    return true
+end
+
 -- Mudlet getMapEnvironmentKits() → { [envID] = kit } for the kits the map
 -- names, keyed by number as desktop's lua_pushnumber keys them.
 function getMapEnvironmentKits()
@@ -2456,7 +2606,53 @@ function deleteCommandLine(name)
     return false, "command line \"" .. tostring(name) .. "\" does not exist"
 end
 
+-- Mudlet setMainCommandLineGeometry([window,] x, y, width, height[, maxHeight]):
+-- takes the main command line out of the footer row and places it in the main
+-- window, a user window or a scroll box. true, or nil and why it was refused.
+-- See MainCommandLinePlacement.ts.
+function setMainCommandLineGeometry(...)
+    local fname = "setMainCommandLineGeometry"
+    local window, x, y, width, height, maxHeight
+    local base = 0
+    if type((...)) == "string" then
+        window, x, y, width, height, maxHeight = ...
+        base = 1
+    else
+        window = "main"
+        x, y, width, height, maxHeight = ...
+    end
+    local function int(v, n, optional)
+        if v == nil and optional then return nil end
+        if type(v) ~= "number" then
+            error("bad argument #" .. (base + n) .. " type (" .. ({"x", "y", "width", "height", "maximum height"})[n]
+                .. " as number expected, got " .. type(v) .. "!)", 3)
+        end
+        return v >= 0 and math.floor(v) or -math.floor(-v)
+    end
+    x, y, width, height = int(x, 1), int(y, 2), int(width, 3), int(height, 4)
+    maxHeight = int(maxHeight, 5, true)
+    local ok = __setMainCommandLineGeometry(window, x, y, width, height, maxHeight)
+    if ok == true then return true end
+    return nil, ok
+end
+
+-- Mudlet getMainCommandLineGeometry() → x, y, width, height, window, maxHeight
+-- (six values, the last nil when there is no maximum), or nil while the line is
+-- in the footer row.
+function getMainCommandLineGeometry()
+    local g = __getMainCommandLineGeometry()
+    if not g then return nil end
+    return g.x, g.y, g.width, g.height, g.window, g.maxHeight
+end
+
+-- Mudlet resetMainCommandLineGeometry() → true: the main command line back in
+-- the footer row.
+function resetMainCommandLineGeometry()
+    return __resetMainCommandLineGeometry()
+end
+
 function deleteScrollBox(name)
+    if name == '' then return false, "a scrollbox cannot have an empty string as its name" end
     __mudlet_forget_geometry(name)
     if __deleteScrollBox(name) then return true end
     return false, "scroll box \"" .. tostring(name) .. "\" does not exist"
@@ -2515,6 +2711,11 @@ do
                     .. " as boolean/number (0/1) expected, got " .. type(v) .. "!)", 2)
             end
         end
+        -- The delete functions refuse the empty name, so a label made under it
+        -- could never go (Host::createLabel refuses it first).
+        if name == '' then
+            return false, "a label cannot have an empty string as its name"
+        end
         -- The parent has to be a window that can hold a label: a user window or
         -- a scroll box. Naming anything else used to put the label in the MAIN
         -- window instead, which is nowhere the caller asked for and left them
@@ -2557,6 +2758,18 @@ do
             local a = { ... }
             local parented = type(a[1]) == 'string' and type(a[2]) == 'string'
             local name = parented and a[2] or a[1]
+            -- Refused as the delete functions refuse it: a widget made under the
+            -- empty name could never be deleted again.
+            if name == '' then
+                return false, "a " .. kind .. " cannot have an empty string as its name"
+            end
+            -- Desktop keeps the main console apart from the sub-consoles it
+            -- names, so it can make one called "main"; here "main" IS the main
+            -- console in every registry a widget is kept in, and a second
+            -- widget under it would be taken for it (e2e/knownDivergences.ts).
+            if name == 'main' then
+                return false, "a " .. kind .. " cannot be named 'main', the main console's name"
+            end
             local found = __windowType(name)
             if refuses and found == refuses then
                 return false, "miniconsole/userwindow '" .. tostring(name) .. "' already exists"
@@ -2852,6 +3065,40 @@ do
             end
         end)
         getLabelLiveRegion = getter(__mudlet_getLabelLiveRegion)
+
+        -- A reading for a screen reader to give, as for a gauge's back label;
+        -- the role becomes "progressbar" while it is set (a button stays one).
+        local function finite(x) return x == x and x ~= math.huge and x ~= -math.huge end
+        function setLabelAccessibleValue(name, value, minimum, maximum)
+            name = __mudlet_str(name) or name
+            if name == "" then return nil, EMPTY end
+            value, minimum, maximum = tonumber(value), tonumber(minimum) or 0, tonumber(maximum) or 100
+            if not (finite(value) and finite(minimum) and finite(maximum)) then
+                return nil, "the value, minimum and maximum must be finite numbers"
+            end
+            if minimum >= maximum then
+                return nil, string.format("the minimum (%s) must be less than the maximum (%s)", minimum, maximum)
+            end
+            local err = lookup(name)
+            if err then return nil, err end
+            __mudlet_setLabelAccessibleValue(name, value, minimum, maximum)
+            return true
+        end
+        function getLabelAccessibleValue(name)
+            name = __mudlet_str(name) or name
+            local err = lookup(name)
+            if err then return nil, err end
+            local reading = __mudlet_getLabelAccessibleValue(name)
+            if not reading then return nil end
+            return reading.value, reading.min, reading.max
+        end
+        function clearLabelAccessibleValue(name)
+            name = __mudlet_str(name) or name
+            local err = lookup(name)
+            if err then return nil, err end
+            __mudlet_clearLabelAccessibleValue(name)
+            return true
+        end
     end
 
     -- getLabelStyleSheet answers "" for a label that exists but has no CSS, so
@@ -2994,7 +3241,8 @@ end
 function __mudlet_check_int(value, funcName, index, what, present)
     __mudlet_check_number(value, funcName, index, what, present)
     local num = __mudlet_int(value)
-    if num < -2147483648 or num > 2147483647 then
+    -- NaN compares false both ways, so it is tested for rather than let through
+    if num ~= num or num < -2147483648 or num > 2147483647 then
         error(funcName .. ": integer over/under-flow in argument #" .. index .. " (" .. what
             .. " as an integer, provided value " .. tostring(value)
             .. " is outside of valid range -2147483648 to 2147483647!)", 3)
@@ -3396,8 +3644,7 @@ function downloadFile(saveTo, url)
     local err = __mudlet_http_url_error(url, "downloadFile")
     if err then return nil, err end
     url = __mudlet_normalize_url(url)
-    __downloadFile(saveTo, url)
-    return true, url
+    return true, url, __downloadFile(saveTo, url)
 end
 
 function getHTTP(url, headers)
@@ -3406,8 +3653,7 @@ function getHTTP(url, headers)
     local err = __mudlet_http_url_error(url, "getHTTP")
     if err then return nil, err end
     url = __mudlet_normalize_url(url)
-    __getHTTP(url, __mudlet_headers_to_string(headers))
-    return true, url
+    return true, url, __getHTTP(url, __mudlet_headers_to_string(headers))
 end
 
 -- Mudlet opens the upload file before issuing the request and reports
@@ -3437,8 +3683,7 @@ function postHTTP(data, url, headers, file)
     url = __mudlet_normalize_url(url)
     local ferr = __mudlet_upload_error(file, "postHTTP")
     if ferr then return nil, ferr end
-    __postHTTP(data, url, __mudlet_headers_to_string(headers), file)
-    return true, url
+    return true, url, __postHTTP(data, url, __mudlet_headers_to_string(headers), file)
 end
 
 function putHTTP(data, url, headers, file)
@@ -3450,8 +3695,7 @@ function putHTTP(data, url, headers, file)
     url = __mudlet_normalize_url(url)
     local ferr = __mudlet_upload_error(file, "putHTTP")
     if ferr then return nil, ferr end
-    __putHTTP(data, url, __mudlet_headers_to_string(headers), file)
-    return true, url
+    return true, url, __putHTTP(data, url, __mudlet_headers_to_string(headers), file)
 end
 
 function deleteHTTP(url, headers)
@@ -3460,8 +3704,7 @@ function deleteHTTP(url, headers)
     local err = __mudlet_http_url_error(url, "deleteHTTP")
     if err then return nil, err end
     url = __mudlet_normalize_url(url)
-    __deleteHTTP(url, __mudlet_headers_to_string(headers))
-    return true, url
+    return true, url, __deleteHTTP(url, __mudlet_headers_to_string(headers))
 end
 
 function customHTTP(method, data, url, headers, file)
@@ -3484,8 +3727,7 @@ function customHTTP(method, data, url, headers, file)
     url = __mudlet_normalize_url(url)
     local ferr = __mudlet_upload_error(file, "customHTTP")
     if ferr then return nil, ferr end
-    __customHTTP(method, data, url, __mudlet_headers_to_string(headers), file)
-    return true, url
+    return true, url, __customHTTP(method, data, url, __mudlet_headers_to_string(headers), file)
 end
 
 -- Mudlet getCustomEnvColorTable() → { [envID] = { r, g, b, a } } with the
@@ -3809,7 +4051,15 @@ local function __profile_call(who, raw, name)
     if err then return nil, err end
     return true
 end
-function loadProfile(name) return __profile_call("loadProfile", __loadProfile, name) end
+-- loadProfile's optional second argument says whether to open it offline; nil
+-- is the same as leaving it out, anything else has to be a boolean.
+function loadProfile(name, offline)
+    if offline ~= nil and type(offline) ~= 'boolean' then
+        error("loadProfile: bad argument #2 type (offline mode as boolean is optional, got "
+            .. type(offline) .. "!)", 2)
+    end
+    return __profile_call("loadProfile", __loadProfile, name)
+end
 function closeProfile(name) return __profile_call("closeProfile", __closeProfile, name) end
 
 -- Mudlet auditAreas() — repair area/room membership consistency. Mudlet Web returns
@@ -4662,13 +4912,54 @@ do
     local function applyHook(t, hook)
         if hook then rawSethook(t, hook[1], hook[2], hook[3]) else rawSethook(t) end
     end
+    -- A hook runs under a filter that leaves out the events of the frames a
+    -- script cannot see (__mudlet_hookVisible): inside Mudlet Web's own Lua,
+    -- which on desktop is C that fires no hook, and whose plumbing would hand
+    -- the hook a stack with nothing at the level it asks for. Count events all
+    -- go through, so a hook set as a watchdog still stops a loop wherever it
+    -- runs. debug.gethook hands back the function the script gave.
+    local filtered = setmetatable({}, { __mode = 'k' })
+    local unfiltered = setmetatable({}, { __mode = 'k' })
+    local makeFilter = loadstring([[
+        local visible = ...
+        return function(f)
+            return function(event, line)
+                if event == 'count' or visible() then f(event, line) end
+            end
+        end
+    ]], __mudlet_HIDDEN)(__mudlet_hookVisible)
+    local function filterHook(f)
+        if type(f) ~= 'function' or unfiltered[f] then return f end
+        local wrapper = filtered[f]
+        if wrapper == nil then
+            wrapper = makeFilter(f)
+            filtered[f] = wrapper
+            unfiltered[wrapper] = f
+        end
+        return wrapper
+    end
+    local function unfilterHook(f, ...)
+        if f ~= nil and unfiltered[f] then return unfiltered[f], ... end
+        return f, ...
+    end
     function debug.sethook(...)
         if type((...)) == 'thread' or not onMainState(rawRunning()) then
-            return rawSethook(...)
+            rawSethook(...)
+            local co = type((...)) == 'thread' and (...) or nil
+            local f, mask, count
+            if co then f, mask, count = rawGethook(co) else f, mask, count = rawGethook() end
+            if type(f) == 'function' and not unfiltered[f] then
+                if co then rawSethook(co, filterHook(f), mask, count) else rawSethook(filterHook(f), mask, count) end
+            end
+            return
         end
         -- The stock function checks the arguments and hooks the running thread.
         rawSethook(...)
         local f, mask, count = rawGethook()
+        if type(f) == 'function' and not unfiltered[f] then
+            f = filterHook(f)
+            rawSethook(f, mask, count)
+        end
         local hook = nil
         if f ~= nil then hook = { f, mask, count } end
         registry['mudlet.hook'] = hook
@@ -4681,11 +4972,11 @@ do
     end
     function debug.gethook(...)
         if type((...)) == 'thread' or not onMainState(rawRunning()) then
-            return rawGethook(...)
+            return unfilterHook(rawGethook(...))
         end
         local hook = registry['mudlet.hook']
-        if hook then return hook[1], hook[2], hook[3] end
-        return rawGethook()
+        if hook then return unfilterHook(hook[1], hook[2], hook[3]) end
+        return unfilterHook(rawGethook())
     end
     local function inheritHook(co)
         local hook = registry['mudlet.hook']
@@ -4834,6 +5125,17 @@ function __mudlet_set_gmcp(key, value)
         for k, v in pairs(value) do node[leaf][k] = v end
     else
         node[leaf] = value
+    end
+end
+
+-- A GMCP message's JSON body, decoded as desktop's parseJSON decodes it
+-- (Yajl.lua's __mudlet_json_decode) and stored when that succeeds; LuaRuntime
+-- reads __mudlet_gmcp_ok to know whether to raise the message's events.
+function __mudlet_set_gmcp_text(key, text)
+    local ok, value = __mudlet_json_decode(text)
+    if ok then
+        __mudlet_set_gmcp(key, value)
+        __mudlet_gmcp_ok = true
     end
 end
 
@@ -5406,6 +5708,16 @@ do
         if keyCode and not __mudlet_valid_key_code(keyCode) then
             return nil, keyCode .. " is not a key code"
         end
+        -- A code string that does not compile is reported as tempTimer's is,
+        -- (-1, why), and no key is left behind: one that can never run would
+        -- only shadow the key for whatever else is bound to it.
+        local code = c == nil and b or c
+        if type(code) == 'string' then
+            local compiled, err = loadstring("function Key() " .. code .. "\nend", "Key: tempKey")
+            if not compiled then
+                return -1, 'unable to compile "' .. code .. '", reason: Lua syntax error:' .. tostring(err)
+            end
+        end
         if c == nil then
             local cb, uncompiled = register(b, 2)
             return _raw(0, a, cb, src, uncompiled)
@@ -5675,6 +5987,10 @@ do
     function tempButtonToolbar(name, location, orientation)
         name = tostring(name or "")
         location = tonumber(location) or 0
+        if location < 0 or location > 3 then
+            return nil, string.format("location %s is not one a toolbar can be shown at,"
+                .. " use 0 (top), 1 (left), 2 (right) or 3 (floating)", tostring(location))
+        end
         if location > 0 then location = location + 1 end
         local id = _raw(name, tonumber(orientation) or 0, location)
         if id == -1 then
@@ -5731,6 +6047,18 @@ end
 -- engine, with the colours resolved as Qt colour names on the JS side. This
 -- wrapper keeps the callback, the sound and the expireAfter count.
 do
+    -- The colour argument 5 or 6 names, as a colour pattern spells it, or nil:
+    -- scripts pass a number for "no colour" and placeholders such as "fg" to
+    -- have the regex read as a colour pattern, so neither names one.
+    local function colorArg(value)
+        if type(value) ~= "string" then return nil end
+        local text = value:match("^%s*(.-)%s*$")
+        if text:lower() == "default" then return "DEFAULT" end
+        if not text:find("^%+?%d+$") then return nil end
+        local ansi = tonumber(text)
+        return ansi <= 255 and string.format("%03d", ansi) or nil
+    end
+
     function tempComplexRegexTrigger(name, regex, code, multiline, fgColor, bgColor,
                                      filter, matchAll, hlFgColor, hlBgColor, soundFile,
                                      fireLength, lineDelta, expireAfter)
@@ -5740,14 +6068,20 @@ do
         local uncompiled = __mudlet_uncompiled[userFn] == true
         local matchAllOn = tonumber(matchAll) == 1
 
-        -- Arguments 5 and 6 decide what KIND of pattern argument 2 is, and
-        -- their own values are then never used. A number in either means an
-        -- ordinary perl pattern; anything else means the pattern text is a
-        -- colour pattern ("ANSI_COLORS_F{002}_B{IGNORE}"), which the trigger
-        -- engine already knows how to match — this used to warn that the case
-        -- had no home and then compile the colour pattern as a regex, which
-        -- matched nothing a game ever sends.
-        local isColorPattern = not (tonumber(fgColor) ~= nil and tonumber(bgColor) ~= nil)
+        -- Without a regex, a string naming an ANSI colour ("0".."255") or
+        -- "default" in argument 5 or 6 makes a pattern for those colours.
+        -- Otherwise the two decide what KIND of pattern argument 2 is, and
+        -- their own values are then never used: a number (or a numeric string)
+        -- in either means an ordinary perl pattern, and anything else means the
+        -- pattern text is a colour pattern ("ANSI_COLORS_F{002}_B{IGNORE}").
+        local isColorPattern = __mudlet_num(fgColor) == nil and __mudlet_num(bgColor) == nil
+        if regex == '' then
+            local fg, bg = colorArg(fgColor), colorArg(bgColor)
+            if fg or bg then
+                isColorPattern = true
+                regex = "ANSI_COLORS_F{" .. (fg or "IGNORE") .. "}_B{" .. (bg or "IGNORE") .. "}"
+            end
+        end
 
         local hasSound = type(soundFile) == 'string' and soundFile ~= ''
         local remaining, id = tonumber(expireAfter)
@@ -5755,18 +6089,29 @@ do
         local wrapper = function()
             if hasSound then playSoundFile(soundFile) end
             if not expiring then return userFn() end
-            -- As TTrigger::execute() and the count after it: a script that
-            -- returns true renews the fire it just spent (callMultiReturnBool,
-            -- callReturnBool), and one that raises spends it all the same.
-            -- Killing by this call's own id is safe after the body: a script
-            -- that re-arms the trigger by name makes a new node with an id of
-            -- its own, and this one is already gone by then.
-            local ok, result = pcall(userFn)
-            if ok and result == true then remaining = remaining + 1 end
-            remaining = remaining - 1
-            if remaining <= 0 and id then killTrigger(id) end
-            if not ok then error(result, 0) end
+            -- As TTrigger::execute(): a script that returns true renews the
+            -- expiry (callMultiReturnBool, callReturnBool).
+            local result = userFn()
+            if result == true then remaining = remaining + 1 end
             return result
+        end
+        -- The count itself is spent once per line the trigger matched, after
+        -- its scripts have run: a match-all trigger runs one per matching
+        -- pattern, and all of them returning true renews it only once too
+        -- (TTrigger::match). Killing by this call's own id is safe after the
+        -- body: a script that re-arms the trigger by name makes a new node with
+        -- an id of its own, and this one is already gone by then.
+        local lineDoneId
+        if expiring then
+            local before = remaining
+            lineDoneId = __mudlet_register_cb(function()
+                if __mudlet_cb_arg then
+                    if remaining - 1 > before then remaining = before + 1 end
+                    remaining = remaining - 1
+                    if remaining <= 0 and id then killTrigger(id) end
+                end
+                before = remaining
+            end)
         end
 
         local patterns = ''
@@ -5787,7 +6132,7 @@ do
             matchAllOn,
             tonumber(fireLength) or 0,
             tonumber(lineDelta) or 0,
-            hlFgColor, hlBgColor, uncompiled, cbId)
+            hlFgColor, hlBgColor, uncompiled, cbId, lineDoneId)
         return id
     end
 end
@@ -5998,6 +6343,51 @@ do
     appendCmdLine = namedGuard(appendCmdLine, 2, "appendCmdLine")
     getCmdLine    = namedGuard(getCmdLine,    1)
     clearCmdLine  = namedGuard(clearCmdLine,  1)
+end
+
+-- ── Command-line placeholder ───────────────────────────────────────────────
+-- set/get/resetCmdLinePlaceholder([name,] ...): the dimmed hint a command line
+-- shows while it is empty. No name, nil, "" and "main" are the main command
+-- line; any other name has to be a command line now — one made with
+-- createCommandLine, or a console's own once enableCommandLine gave it one —
+-- and anything else (a label, a deleted line) answers nil and a message.
+do
+    local function target(who, name)
+        if name == nil or name == '' or name == 'main' then return 'main' end
+        if type(name) ~= 'string' then
+            error(who .. ": bad argument #1 type (command line name as string expected, got "
+                .. type(name) .. "!)", 3)
+        end
+        if __hasCmdLine(name) then return name end
+        return nil, "command-line name '" .. name .. "' not found"
+    end
+
+    function setCmdLinePlaceholder(...)
+        local n = select('#', ...)
+        local name, text
+        if n >= 2 then name, text = ... else text = ... end
+        if type(text) ~= 'string' and type(text) ~= 'number' then
+            error("setCmdLinePlaceholder: bad argument #" .. math.max(n, 1)
+                .. " type (text as string expected, got " .. (n == 0 and "no value" or type(text)) .. "!)", 2)
+        end
+        local line, err = target("setCmdLinePlaceholder", name)
+        if not line then return nil, err end
+        __setCmdLinePlaceholder(line, tostring(text))
+        return true
+    end
+
+    function getCmdLinePlaceholder(name)
+        local line, err = target("getCmdLinePlaceholder", name)
+        if not line then return nil, err end
+        return __getCmdLinePlaceholder(line)
+    end
+
+    function resetCmdLinePlaceholder(name)
+        local line, err = target("resetCmdLinePlaceholder", name)
+        if not line then return nil, err end
+        __resetCmdLinePlaceholder(line)
+        return true
+    end
 end
 
 -- ── Command-line name contracts ────────────────────────────────────────────
@@ -6364,7 +6754,8 @@ do
     end
 
     -- replace([window,] text) — desktop's, which answers true once the
-    -- selection is replaced. GUIUtils.lua wraps it to add the keepcolor argument.
+    -- selection is replaced. GUIUtils.lua wraps it to add the keepcolor argument,
+    -- which it hands on as the third, so that has to reach the binding too.
     local _rawReplace = replace
     function replace(...)
         local n = select('#', ...)
@@ -6373,7 +6764,7 @@ do
             local text = __mudlet_check_string((select(2, ...)), "replace", 2, "with")
             local err = __mudlet_console_refusal(win)
             if err then return nil, err end
-            _rawReplace(__mudlet_console_key(win), text)
+            _rawReplace(__mudlet_console_key(win), text, (select(3, ...)) and true or false)
             return true
         end
         _rawReplace(__mudlet_check_string((...), "replace", 1, "with", n >= 1))
@@ -6500,13 +6891,14 @@ end
 -- the UTF-8 and "é" went out as the one byte e9 rather than c3 a9. Desktop reads
 -- it with lua_tostring into a QByteArray, so the data ends at its first NUL. The
 -- optional flag decodes the same <T_IAC>-style tags feedTelnet does
--- (TLuaInterpreter::parseTelnetCodes); present, it has to be a boolean.
+-- (TLuaInterpreter::parseTelnetCodes); present and not nil, it has to be a
+-- boolean.
 function sendSocket(...)
     local data, parse = ...
     local n = select('#', ...)
     data = __mudlet_check_string(data, "sendSocket", 1, "data", n >= 1)
     local parseCodes = false
-    if n > 1 then
+    if n > 1 and parse ~= nil then
         if type(parse) ~= 'boolean' then
             error("sendSocket: bad argument #2 type (parse telnet codes {default = false} as boolean"
                 .. " is optional, got " .. type(parse) .. "!)", 2)
@@ -6841,19 +7233,24 @@ end
 -- tag picks out to a new volume, pan or direction, gliding over `duration`
 -- milliseconds. Naming nothing to choose them by is (nil, message); finding
 -- nothing to move is not an error, as stopping nothing is not.
-function updateSounds(t)
+--
+-- Mudlet `updateMusic({name|key|tag, volume, duration})`
+-- (TLuaInterpreter::updateMusic) is the same for the script's music. Music is
+-- never placed, so a pan or direction is a key it does not take and is not
+-- checked, and a call with no volume has nothing to change: (nil, message).
+local function __mudlet_update_media(t, funcName, music)
     if type(t) ~= 'table' then
-        error("updateSounds: needs to be a table", 2)
+        error(funcName .. ": needs to be a table", 3)
     end
-    __mudlet_check_media_table_keys(t, "updateSounds")
+    __mudlet_check_media_table_keys(t, funcName)
     local req = {}
     for k, v in pairs(t) do
         local key = tostring(k):lower()
         if key == 'name' or key == 'key' or key == 'tag' then
             local str = __mudlet_str(v)
             if str == nil then
-                error("updateSounds: bad argument #1 type (value for " .. key .. " as string expected, got "
-                    .. type(v) .. "!)", 2)
+                error(funcName .. ": bad argument #1 type (value for " .. key .. " as string expected, got "
+                    .. type(v) .. "!)", 3)
             end
             if str ~= '' then
                 req[key] = key == 'name' and (str:gsub('\\', '/')) or str
@@ -6861,29 +7258,48 @@ function updateSounds(t)
         elseif key == 'volume' or key == 'duration' then
             local n = tonumber(v)
             if n == nil or (type(v) ~= 'number' and type(v) ~= 'string') then
-                error("updateSounds: bad argument #1 type (value for " .. key .. " as number expected, got "
-                    .. type(v) .. "!)", 2)
+                error(funcName .. ": bad argument #1 type (value for " .. key .. " as number expected, got "
+                    .. type(v) .. "!)", 3)
             end
             n = n >= 0 and math.floor(n) or math.ceil(n)
             if key == 'volume' then
                 req.volume = math.max(1, math.min(100, n))
             elseif n < 0 then
-                error("updateSounds: bad argument range for duration (values must be greater than or equal to 0, got value: "
-                    .. string.format("%d", n) .. ")", 2)
+                error(funcName .. ": bad argument range for duration (values must be greater than or equal to 0, got value: "
+                    .. string.format("%d", n) .. ")", 3)
             else
                 req.duration = n
             end
-        elseif key == 'pan' then
-            req.pan = __mudlet_media_pan(v, "updateSounds")
-        elseif key == 'direction' then
-            req.direction = __mudlet_media_direction(v, "updateSounds")
+        elseif not music and key == 'pan' then
+            req.pan = __mudlet_media_pan(v, funcName)
+        elseif not music and key == 'direction' then
+            req.direction = __mudlet_media_direction(v, funcName)
         end
     end
     if not (req.name or req.key or req.tag) then
-        return nil, "no key, name or tag to choose the sounds to update by"
+        return nil, "no key, name or tag to choose the " .. (music and "music" or "sounds") .. " to update by"
     end
-    __updateSounds(req)
+    if music then
+        if req.volume == nil then
+            return nil, "nothing to change (give a volume)"
+        end
+        __updateMusic(req)
+    else
+        __updateSounds(req)
+    end
     return true
+end
+
+function updateSounds(t)
+    -- not a tail call, so the error levels above still reach the caller
+    local ok, err = __mudlet_update_media(t, "updateSounds", false)
+    return ok, err
+end
+
+function updateMusic(t)
+    -- not a tail call, so the error levels above still reach the caller
+    local ok, err = __mudlet_update_media(t, "updateMusic", true)
+    return ok, err
 end
 
 -- Mudlet `setMediaListener({facing = ...})`: the way the player faces, which
@@ -7615,7 +8031,10 @@ end
 -- would still occupy the engine and delay everything queued behind it.
 local function __tts_say(who, raw, text, index)
     text = __tts_check(who, 1, text, "string")
-    if text:match("^%s*$") then
+    -- The engine is handed the text with its angle brackets (and their
+    -- &lt;/&gt; spellings) dropped (TtsManager's sanitize), so text that is
+    -- nothing but those would reach it empty and stall the queue (#4688).
+    if text:gsub("&lt;", ""):gsub("&gt;", ""):gsub("[<>]", ""):match("^%s*$") then
         return nil, who .. ": skipped empty text to speak (TTS)"
     end
     if index ~= nil then
@@ -7745,6 +8164,23 @@ do
                 return "mapExitSize must be a number of at least 1, got " .. qtNumber(n)
             end
         end,
+        mapRoomBorderSize = function(n)
+            if not (n >= 1 and n < math.huge) then
+                return "mapRoomBorderSize must be a number of at least 1, got " .. qtNumber(n)
+            end
+        end,
+        mapPlayerRoomOuterDiameter = function(n)
+            n = int(n)
+            if not (n >= 50 and n <= 200) then
+                return "mapPlayerRoomOuterDiameter must be from 50 to 200, got " .. n
+            end
+        end,
+        mapPlayerRoomInnerDiameter = function(n)
+            n = int(n)
+            if not (n >= 0 and n <= 96) then
+                return "mapPlayerRoomInnerDiameter must be from 0 to 96, got " .. n
+            end
+        end,
         undoServerWrapWidth = function(n)
             n = int(n)
             if not (n >= 20 and n <= 500) then
@@ -7814,6 +8250,18 @@ do
         if kind == 'str' and __mudlet_str(value) == nil then
             error("setConfig: bad argument #2 type (value as string expected, got "
                 .. type(value) .. "!)", 2)
+        end
+        -- A colour is #rrggbb and nothing else, and reads back in lower case
+        if __mudlet_config_is_color(key) then
+            value = __mudlet_str(value)
+            if not value:find("^#%x%x%x%x%x%x$") then
+                return nil, key .. " must be a colour as #rrggbb, got '" .. value .. "'"
+            end
+            value = value:lower()
+        end
+        -- The server encoding is setServerEncoding()'s, refusal and all
+        if key == "serverEncoding" then
+            return setServerEncoding(value)
         end
         -- Mudlet vets the colour component by component, naming the first one
         -- that is missing or out of range; a non-table is a refusal rather
@@ -8030,14 +8478,17 @@ do
             if name:find("~", 1, true) or name:find(",", 1, true) then
                 return nil, "mmcp.chatName: invalid chat name: tilde (~) and comma (,) are not allowed"
             end
-            __mudlet_mmcp_chat_name = name
+            -- An empty name would go out in the handshake and in front of every
+            -- message, so it puts the default back instead.
+            __mudlet_mmcp_chat_name = name ~= "" and name or __MUDLET_MMCP_DEFAULT_CHAT_NAME
             return true
         end,
     }
 end
--- Local chat name backing mmcp.chatName; defaults to the profile name the way
--- Mudlet seeds it from the player's profile.
-__mudlet_mmcp_chat_name = ""
+-- Local chat name backing mmcp.chatName. Never empty: a profile that has had
+-- no name typed into its preferences chats under the default.
+__MUDLET_MMCP_DEFAULT_CHAT_NAME = "Mudlet"
+__mudlet_mmcp_chat_name = __MUDLET_MMCP_DEFAULT_CHAT_NAME
 
 -- ── Reading a package's config.lua ─────────────────────────────────────────
 -- A manifest is a Lua chunk, and Mudlet reads it by RUNNING it in a fresh
@@ -8121,7 +8572,8 @@ do
         local info = {}
         for key, value in next, env do
             local t = type(value)
-            if type(key) == 'string' and key ~= '_VERSION' and (t == 'string' or t == 'number') then
+            -- A boolean as desktop keeps it, so mobile = true declares as mobile = [[true]] does
+            if type(key) == 'string' and key ~= '_VERSION' and (t == 'string' or t == 'number' or t == 'boolean') then
                 info[key] = tostring(value)
             end
         end
@@ -8566,8 +9018,13 @@ do
             if type(itemType) ~= 'string' or not ITEM_TYPES[itemType] then
                 return nil, __mudlet_bad_item_type(itemType)
             end
-            if type(nameOrId) == 'number' and nameOrId < 1 then
-                return nil, funcName .. ": item id " .. tostring(nameOrId) .. " is not a valid id"
+            if type(nameOrId) == 'number' then
+                local id, err = __mudlet_item_id(nameOrId, funcName)
+                if not id then return nil, err end
+                if id < 1 then
+                    return nil, funcName .. ": item id " .. tostring(nameOrId) .. " is not a valid id"
+                end
+                nameOrId = id
             end
             return fn(nameOrId, itemType, ...)
         end
@@ -8646,6 +9103,48 @@ do
         -- the empty string asks for the byte-tag table's version, feeding nothing
         if type(r) == 'table' then return true, "feedTelnet: using table version " .. r.version end
         return true
+    end
+
+    -- setCustomEscapeDelimiters(openSeq, closeSeq [, argSep [, visualCodes]]).
+    -- Every refusal is (nil, message), in TLuaInterpreter's words and order;
+    -- a number is as good as a string anywhere a string is asked for. Everything
+    -- crosses armored, because it is matched against the server's raw bytes.
+    setCustomEscapeDelimiters = function(...)
+        local n = select('#', ...)
+        local openSeq, closeSeq, argSep, visual = ...
+        local function stringy(v) return type(v) == 'string' or type(v) == 'number' end
+        if not stringy(openSeq) then return nil, "openSeq must be a string" end
+        if not stringy(closeSeq) then return nil, "closeSeq must be a string" end
+        if n >= 3 and argSep ~= nil and not stringy(argSep) then return nil, "argSep must be a string or nil" end
+        if n >= 4 and visual ~= nil and type(visual) ~= 'table' then return nil, "visualCodes must be a table or nil" end
+        -- crosses flat: the eight visual codes in order ("" for none), then the
+        -- inline codes, as wasmoon hands a table over as a proxy
+        local codes = {}
+        local inlineList = {}
+        local keys = {"reset", "fg", "bg", "bold", "italic", "underline", "blink", "reset2"}
+        if type(visual) == 'table' then
+            for _, key in ipairs(keys) do
+                local v = visual[key]
+                if v ~= nil and not stringy(v) then return nil, "visualCodes entries must be strings or nil" end
+            end
+            local inline = visual.inlineCodes
+            if inline ~= nil then
+                if type(inline) ~= 'table' then return nil, "visualCodes.inlineCodes must be a table or nil" end
+                for i = 1, #inline do
+                    if not stringy(inline[i]) then return nil, "visualCodes.inlineCodes entries must be strings" end
+                    inlineList[i] = __mudlet_armor(tostring(inline[i]))
+                end
+            end
+        end
+        for i, key in ipairs(keys) do
+            local v = type(visual) == 'table' and visual[key] or nil
+            codes[i] = __mudlet_armor(v ~= nil and tostring(v) or "")
+        end
+        openSeq, closeSeq = tostring(openSeq), tostring(closeSeq)
+        if openSeq == "" or closeSeq == "" then return nil, "openSeq and closeSeq must not be empty" end
+        for _, code in ipairs(inlineList) do codes[#codes + 1] = code end
+        __setCustomEscapeDelimiters(__mudlet_armor(openSeq), __mudlet_armor(closeSeq),
+            __mudlet_armor(argSep ~= nil and tostring(argSep) or ""), unpack(codes))
     end
 
     -- The perm* trigger constructors take a TABLE of patterns; an empty table is
@@ -8939,7 +9438,7 @@ do
     end
 
     -- createRoomID answers with a number, or the refusal message when the
-    -- optional minimum is below one.
+    -- optional minimum is below one or no id is free at or above it.
     do
         local _raw = createRoomID
         function createRoomID(minimum)
@@ -9608,6 +10107,53 @@ do
     end
 end
 
+-- silenceLine([mode]) keeps game text from the screen reader: with no mode, the
+-- line whose triggers are running; "on" every line until "off". nil is the same
+-- as leaving the mode out only in that it changes nothing about continuous
+-- silencing - it returns nothing either way. An unknown mode is refused softly
+-- (nil, reason) and leaves the state alone; a mode that is not a string at all,
+-- or a second argument, is a bug in the script and raises.
+do
+    local _raw = __silenceLine
+    __silenceLine = nil
+    function silenceLine(...)
+        local top = select('#', ...)
+        if top > 1 then
+            error("silenceLine: at most one argument expected, got " .. top .. "!", 2)
+        end
+        local mode = ...
+        if top == 0 then
+            _raw()
+            return
+        end
+        if mode == nil then
+            return
+        end
+        if type(mode) ~= "string" then
+            error("silenceLine: bad argument #1 type (mode as string expected, got " .. type(mode) .. "!)", 2)
+        end
+        if mode ~= "on" and mode ~= "off" then
+            return nil, "silenceLine: bad argument #1 value (expected 'on' or 'off', got '" .. mode .. "')"
+        end
+        _raw(mode)
+    end
+
+    local _rawText = __silenceText
+    __silenceText = nil
+    -- silenceText(text) leaves text out of what is spoken of the current line
+    function silenceText(...)
+        local top = select('#', ...)
+        if top ~= 1 then
+            error("silenceText: exactly one argument expected, got " .. top .. "!", 2)
+        end
+        local text = ...
+        if type(text) ~= "string" then
+            error("silenceText: bad argument #1 type (text as string expected, got " .. type(text) .. "!)", 2)
+        end
+        _rawText(text)
+    end
+end
+
 -- alert([seconds]) flashes for attention. The duration is optional, and zero is
 -- a duration rather than a mistake — the boundary is where the refusal starts,
 -- not "anything falsy". Mudlet raises on a negative one instead of clamping,
@@ -9859,6 +10405,133 @@ do
     function loadJsonMap(...)
         if __mudlet_map_callback_busy() then return nil, MAP_IN_USE end
         return _loadJsonMap(...)
+    end
+end
+
+-- ── Nested areas, and the map's load/delete events ─────────────────────────
+-- setAreaParent / getAreaParent / getAreaChildren (TLuaInterpreterMapper.cpp),
+-- with sysAreaParentChanged(areaID, oldParent, newParent) for every change —
+-- nil for the top level — including the children a deleteArea moves up to the
+-- deleted area's own parent. sysMapLoaded follows a map that loaded (binary,
+-- XML or JSON) and sysMapDeleted a deleteMap(), as TMap raises them. Wrapped
+-- here, after the callback guards above, so that a refused call raises nothing.
+do
+    local function verifiedInt(fn, argno, what, value)
+        local n = __mudlet_int(value)
+        if n == nil then
+            error(("%s: bad argument #%d type (%s as number expected, got %s!)"):format(
+                fn, argno, what, type(value)), 3)
+        end
+        return n
+    end
+
+    local function fromArray(raw)
+        local out = {}
+        if type(raw) ~= 'table' then return out end
+        if raw[0] ~= nil then
+            local i = 0
+            while raw[i] ~= nil do out[#out + 1] = raw[i]; i = i + 1 end
+        else
+            for _, v in ipairs(raw) do out[#out + 1] = v end
+        end
+        return out
+    end
+
+    local function invalidArea(id) return ("number %d is not a valid areaID"):format(id) end
+
+    function setAreaParent(areaId, parentId)
+        areaId = verifiedInt("setAreaParent", 1, "areaID", areaId)
+        if parentId ~= nil then
+            parentId = verifiedInt("setAreaParent", 2, "parent areaID {nil for the top level}", parentId)
+        end
+        local r = __setAreaParent(areaId, parentId)
+        local result = r.result
+        if result == 'changed' then
+            raiseEvent("sysAreaParentChanged", areaId, r.oldParent, parentId)
+            return true
+        elseif result == 'unchanged' then
+            return true
+        elseif result == 'noSuchArea' then
+            return nil, invalidArea(areaId)
+        elseif result == 'noSuchParent' then
+            return nil, "parent " .. invalidArea(parentId)
+        elseif result == 'ownParent' then
+            return nil, "an area cannot be its own parent"
+        elseif result == 'defaultAreaAsParent' then
+            return nil, "the default area cannot have other areas nested in it"
+        elseif result == 'defaultAreaNested' then
+            return nil, "the default area cannot be nested in another area"
+        end
+        return nil, ("area %d is inside area %d, so it cannot be its parent"):format(parentId, areaId)
+    end
+
+    function getAreaParent(areaId)
+        areaId = verifiedInt("getAreaParent", 1, "areaID", areaId)
+        local parent = __getAreaParent(areaId)
+        if parent == false then return nil, invalidArea(areaId) end
+        return parent
+    end
+
+    function getAreaChildren(areaId, recursive)
+        if areaId ~= nil then
+            areaId = verifiedInt("getAreaChildren", 1, "areaID {nil for the top level}", areaId)
+        end
+        if recursive ~= nil and type(recursive) ~= 'boolean' then
+            error(("getAreaChildren: bad argument #2 type (recursive as boolean expected, got %s!)"):format(
+                type(recursive)), 2)
+        end
+        if areaId ~= nil and not __areaExists(areaId) then return nil, invalidArea(areaId) end
+        return fromArray(__getAreaChildren(areaId, recursive == true))
+    end
+
+    -- TRoomDB::afterAreaRemoved: each child moved up is reported once the area
+    -- is gone, unless a handler has since replaced or cleared the map, or moved
+    -- that child on itself (which reported its own move).
+    local _deleteArea = deleteArea
+    function deleteArea(...)
+        __takeAreaReparent()
+        local ok, err = _deleteArea(...)
+        local moved = __takeAreaReparent()
+        if ok and moved then
+            for _, child in ipairs(fromArray(moved.children)) do
+                if __mapGeneration() ~= moved.generation then break end
+                if __getAreaParent(child) == moved.parentId then
+                    raiseEvent("sysAreaParentChanged", child, moved.areaId, moved.parentId)
+                end
+            end
+        end
+        if ok then return ok end
+        return ok, err
+    end
+
+    local _deleteMap = deleteMap
+    function deleteMap(...)
+        local ok, err = _deleteMap(...)
+        if ok then
+            raiseEvent("sysMapDeleted")
+            return ok
+        end
+        return ok, err
+    end
+
+    local _loadMap = loadMap
+    function loadMap(...)
+        local ok, err = _loadMap(...)
+        if ok then
+            raiseEvent("sysMapLoaded")
+            return ok
+        end
+        return ok, err
+    end
+
+    local _loadJsonMap = loadJsonMap
+    function loadJsonMap(...)
+        local ok, err = _loadJsonMap(...)
+        if ok then
+            raiseEvent("sysMapLoaded")
+            return ok
+        end
+        return ok, err
     end
 end
 
@@ -10180,6 +10853,79 @@ do
     end
 end
 
+-- ── Whose windows these are ────────────────────────────────────────────────
+-- Desktop records the packages whose code made each window, or set a border,
+-- the main background image or a style sheet (TWindowRegistry), and the phone
+-- layout leaves out what only packages not made for a phone drew. The stack
+-- goes to JS as it is; ScriptingEngine.packagesOfCaller reads it as desktop's
+-- packagesOfCaller reads its own.
+do
+    local rawGetinfo = __mudlet_rawGetinfo
+
+    -- The stack from the caller of the function calling this, as source, what pairs
+    local function callerFrames()
+        local out, n, level = {}, 0, 3
+        while true do
+            local info = rawGetinfo(level, "S")
+            if info == nil then break end
+            out[n + 1], out[n + 2] = info.source or "", info.what or ""
+            n, level = n + 2, level + 1
+        end
+        return unpack(out, 1, n)
+    end
+
+    local function packed(...) return { n = select('#', ...), ... } end
+
+    -- Two leading strings are the parented form, which names the widget second
+    local function createdName(a, b)
+        if type(a) == 'string' and type(b) == 'string' then return b end
+        return a
+    end
+    local function firstArgument(a) return a end
+
+    -- A window there before the call keeps the makers it had
+    local function notingMaker(raw, kind, nameOf)
+        return function(...)
+            local name = nameOf(...)
+            local existed = type(name) ~= 'string' or __mudlet_madeExists(kind, name)
+            local r = packed(raw(...))
+            if not existed and __mudlet_madeExists(kind, name) then
+                __mudlet_madeBy(kind, name, callerFrames())
+            end
+            return unpack(r, 1, r.n)
+        end
+    end
+    createLabel       = notingMaker(createLabel,       'label',       createdName)
+    createMiniConsole = notingMaker(createMiniConsole, 'window',      createdName)
+    openUserWindow    = notingMaker(openUserWindow,    'window',      firstArgument)
+    createScrollBox   = notingMaker(createScrollBox,   'scrollBox',   createdName)
+    createCommandLine = notingMaker(createCommandLine, 'commandLine', createdName)
+
+    local function notingLook(raw, looks, onMain)
+        return function(...)
+            local r = packed(raw(...))
+            if r[1] and (onMain == nil or onMain(...)) then
+                __mudlet_lookSetBy(looks, callerFrames())
+            end
+            return unpack(r, 1, r.n)
+        end
+    end
+    local function isMain(name) return name == nil or name == '' or name == 'main' end
+    setBorderTop    = notingLook(setBorderTop,    'borderTop')
+    setBorderRight  = notingLook(setBorderRight,  'borderRight')
+    setBorderBottom = notingLook(setBorderBottom, 'borderBottom')
+    setBorderLeft   = notingLook(setBorderLeft,   'borderLeft')
+    setBorderSizes  = notingLook(setBorderSizes,  'borderTop,borderRight,borderBottom,borderLeft')
+    setAppStyleSheet     = notingLook(setAppStyleSheet,     'appStyleSheet')
+    setProfileStyleSheet = notingLook(setProfileStyleSheet, 'profileStyleSheet')
+    setBackgroundImage = notingLook(setBackgroundImage, 'backgroundImage', function(a, b)
+        return type(b) ~= 'string' or isMain(a)
+    end)
+    resetBackgroundImage = notingLook(resetBackgroundImage, 'backgroundImage', function(a)
+        return type(a) ~= 'string' or isMain(a)
+    end)
+end
+
 -- ── Widget state getters ───────────────────────────────────────────────────
 -- The read-back half of setCmdLineStyleSheet / enableScrollBar /
 -- setMapWindowTitle / resizeMapWidget: a script that wants to put a widget back
@@ -10387,8 +11133,9 @@ end
 do
     -- Mudlet registers send() from its C++ sendRaw(), but its complaints are
     -- named "send" (not __func__), so they name the function a script called.
-    -- The second argument, once given, has to be a boolean - even nil is
-    -- refused (getVerifiedBool behind a lua_gettop() > 1 check).
+    -- The second argument, once given, has to be a boolean; an explicit nil
+    -- counts as leaving it out, so a wrapper can pass its own optional
+    -- argument straight on.
     local _rawSend = send
     function send(...)
         local n = select('#', ...)
@@ -10397,7 +11144,10 @@ do
             error("send: bad argument #1 type (command as string expected, got "
                 .. (n < 1 and 'no value' or type(text)) .. "!)", 2)
         end
-        if n > 1 and type(echo) ~= 'boolean' then
+        if echo == nil then
+            return _rawSend(text)
+        end
+        if type(echo) ~= 'boolean' then
             error("send: bad argument #2 type (showOnScreen as boolean is optional, got "
                 .. type(echo) .. "!)", 2)
         end
@@ -10454,7 +11204,14 @@ do
     local function buttonTarget(who, ref, argIndex)
         local t = type(ref)
         if t == 'number' then
-            local id = math.floor(ref + 0.5)
+            -- qRound into an int: NaN, or a number that rounds past int's
+            -- range, matches no item, and is reported as it was given
+            if ref ~= ref or ref >= 2147483647.5 or ref <= -2147483648.5 then
+                local text = ref ~= ref and "nan" or ref == math.huge and "inf"
+                    or ref == -math.huge and "-inf" or tostring(ref)
+                return nil, "no button item with ID " .. text .. " found"
+            end
+            local id = ref >= 0 and math.floor(ref + 0.5) or math.ceil(ref - 0.5)
             if id < 0 then
                 return nil, "item ID (" .. id .. ") invalid, it must be equal or greater than zero"
             end
@@ -11339,11 +12096,18 @@ do
             if not __mudlet_is_console((...)) then return -1 end
             return lastLine(...)
         end
+        -- getCurrentLine([window] [, enableFullErrorReporting]): a boolean
+        -- first argument is the flag, for the main console. With the flag set
+        -- a missing console answers the usual (nil, message) pair.
         local currentLine = guard(getCurrentLine)
-        function getCurrentLine(...)
-            local err = __mudlet_console_missing((...))
-            if err then return "ERROR: mini console does not exist", err end
-            return currentLine(...)
+        function getCurrentLine(name, fullErrors)
+            if type(name) == 'boolean' then name, fullErrors = nil, name end
+            local err = __mudlet_console_missing(name)
+            if err then
+                if fullErrors then return nil, err end
+                return "ERROR: mini console does not exist", err
+            end
+            return currentLine(name)
         end
     end
 
