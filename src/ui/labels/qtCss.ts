@@ -1,4 +1,5 @@
 import type React from 'react';
+import { isSvgUrl } from './backgroundImageSize';
 
 // Qt's QSS dialect overlaps with CSS but isn't identical. This translator
 // converts the subset Mudlet scripts commonly emit (gradients, unitless
@@ -69,6 +70,9 @@ export interface CssParts {
     inline: React.CSSProperties;
     scoped: Array<{ pseudo: string; declarations: string }>;
     margin?: QtMargin;
+    /** Some rule, in any state, sets Qt's `image`: the label needs the layer
+     *  that draws it (see {@link qtImageToCss}). */
+    hasImage: boolean;
 }
 
 const PARTS_CACHE = new Map<string, CssParts>();
@@ -79,7 +83,7 @@ export function cssTextToParts(css: string): CssParts {
 function cssTextToPartsUncached(css: string): CssParts {
     if (css.indexOf('{') < 0) {
         const { style, margin } = declarationsToStyleWithMargin(css);
-        return { inline: style, scoped: [], margin };
+        return { inline: style, scoped: [], margin, hasImage: QT_IMAGE_VAR in style };
     }
     const inlineDecls: string[] = [];
     const scoped: Array<{ pseudo: string; declarations: string }> = [];
@@ -91,7 +95,9 @@ function cssTextToPartsUncached(css: string): CssParts {
         // they wouldn't have applied to a QLabel in Mudlet either.
     }
     const { style, margin } = declarationsToStyleWithMargin(inlineDecls.join(';'));
-    return { inline: style, scoped, margin };
+    const hasImage = QT_IMAGE_VAR in style
+        || scoped.some(r => parseQtDeclarations(r.declarations).some(d => d.key === 'image'));
+    return { inline: style, scoped, margin, hasImage };
 }
 
 // Translate a Qt selector ("QLabel", "QLabel:hover", "QLabel::hover",
@@ -139,6 +145,11 @@ function declarationsToStyleWithMargin(css: string): {
     for (const { key, val } of applyBorderColorDefault(applyBorderImageBlockTransform(parseQtDeclarations(css)))) {
         if (key === 'qproperty-alignment') {
             Object.assign(out, qtAlignmentToFlex(val));
+            continue;
+        }
+        const image = qtImageToCss(key, val);
+        if (image) {
+            Object.assign(out, image);
             continue;
         }
         // qproperty-scaledContents is a Qt widget property, captured separately
@@ -980,6 +991,11 @@ export function qtDeclarationsToCss(css: string, important = false): string {
             }
             continue;
         }
+        const image = qtImageToCss(key, val);
+        if (image) {
+            for (const [k, v] of Object.entries(image)) out.push(`${k}: ${v}${bang}`);
+            continue;
+        }
         // Widget property applied to the background image at render, not a CSS
         // declaration — see extractQtScaledContents / declarationsToStyleWithMargin.
         if (key === 'qproperty-scaledcontents') continue;
@@ -990,6 +1006,59 @@ export function qtDeclarationsToCss(css: string, important = false): string {
         out.push(`${outKey}: ${outVal}${bang}`);
     }
     return out.join('; ');
+}
+
+// ── Qt image ──────────────────────────────────────────────────────────────────
+//
+// Qt draws a stylesheet's `image` inside the contents rect (within border and
+// padding), over the background *and* the border-image and under the text
+// (QRenderRule::drawRule → QIcon::paint). It never crops or distorts it: a
+// bitmap is shrunk to fit but not enlarged, an SVG scales both ways.
+//
+// A CSS background can do little of that — it can't stop at the natural size,
+// a sliced border-image paints over it, and a `:hover` rule setting only
+// `background` would wipe it, where Qt cascades the two separately. So the
+// declarations become custom properties, which cascade on their own just like
+// Qt's, and LabelOverlay draws them on a layer of its own (`.label-image` in
+// LabelOverlay.css). Only labels have that layer; elsewhere they do nothing.
+
+const QT_IMAGE_VAR = '--mudlet-qt-image';
+
+/** The custom properties for a Qt `image` / `image-position` declaration, or
+ *  null for any other property. */
+function qtImageToCss(key: string, val: string): Record<string, string> | null {
+    if (key === 'image-position') return { [`${QT_IMAGE_VAR}-position`]: qtImagePosition(val) };
+    if (key !== 'image') return null;
+    // Anything but a leading url() is no picture in Qt, `none` included.
+    const url = val.match(/^url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/i);
+    const ref = (url?.[1] ?? url?.[2] ?? url?.[3] ?? '').trim();
+    if (!url || !ref) return { [QT_IMAGE_VAR]: 'none' };
+    return {
+        [QT_IMAGE_VAR]: url[0],
+        // Qt picks its SVG icon engine by file suffix too.
+        [`${QT_IMAGE_VAR}-fit`]: isSvgUrl(ref) ? 'contain' : 'scale-down',
+    };
+}
+
+// Qt's parseAlignment: up to two of left/right/top/bottom/center in any order, a
+// lone one centring the other axis. Lengths and percentages aren't understood.
+// Forms CSS would reject outright still land somewhere in Qt: an axis nobody
+// named falls to left or top, right beats left and bottom beats top — so
+// resolve to an explicit `<x> <y>` rather than pass them through.
+function qtImagePosition(val: string): string {
+    const tokens = val.toLowerCase().split(/\s+/);
+    if (tokens.length > 2) return 'left top';
+    const known = tokens.map(t => /^(left|right|top|bottom|center)$/.test(t));
+    const a = known[0] ? tokens[0] : '';
+    const b = known[0] && known[1] ? tokens[1] : '';
+    const isX = (t: string) => t === 'left' || t === 'right';
+    if (a === 'center' && (b === '' || b === 'center')) return 'center center';
+    // The keyword a `center` (or a missing second value) stands for.
+    const other = (t: string) => (isX(t) ? 'vcenter' : 'hcenter');
+    const flags = [a === 'center' ? other(b) : a, b === '' || b === 'center' ? other(a) : b];
+    const x = flags.includes('right') ? 'right' : flags.includes('hcenter') ? 'center' : 'left';
+    const y = flags.includes('vcenter') ? 'center' : flags.includes('bottom') ? 'bottom' : 'top';
+    return `${x} ${y}`;
 }
 
 // ── Qt border-image ───────────────────────────────────────────────────────────

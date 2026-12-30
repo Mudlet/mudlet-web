@@ -57,6 +57,26 @@
     -webkit-user-select: none;
 }
 
+/* The picture a label's stylesheet sets with Qt's `image`, from the custom
+   properties qtCss.ts translates it into. `content: url()` makes the element a
+   replaced one, so `object-fit: scale-down` can stop at the picture's natural
+   size as Qt does; `content: none` leaves it an empty box. The inherited padding
+   makes its content box the label's contents rect. Negative z-index: over the
+   label's background and border-image, under its text. */
+.label-image {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    padding: inherit;
+    box-sizing: border-box;
+    z-index: -1;
+    pointer-events: none;
+    content: var(--mudlet-qt-image, none);
+    object-fit: var(--mudlet-qt-image-fit, scale-down);
+    object-position: var(--mudlet-qt-image-position, center);
+}
+
 /* Wrapper around a label's echoed HTML. No inset of its own: QLabel lays its
    rich text out in a QTextDocument whose root frame margin it sets to 0
    (QLabelPrivate::ensureTextLayouted, qtbase qlabel.cpp), so QTextDocument's

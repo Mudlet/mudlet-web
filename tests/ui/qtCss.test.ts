@@ -1,4 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { LabelManager } from '../../src/ui/labels/LabelManager';
+import { LabelOverlay } from '../../src/ui/labels/LabelOverlay';
+import { rewriteVfsUrlsInCss } from '../../src/scripting/vfs/cssRewrite';
+import type { ProfileVFS } from '../../src/scripting/vfs/ProfileVFS';
 import {
     cssTextToStyle,
     cssTextToParts,
@@ -408,6 +414,105 @@ describe('qtCss Qt border-image translation', () => {
         expect(css).toContain('background-image: url("/__vfs/abc/EleUI2/imgs/FF7Cursor.png") !important');
         expect(css).toContain('background-repeat: no-repeat !important');
         expect(css).toContain('background-position: left center !important');
+    });
+});
+
+describe('qtCss Qt image translation', () => {
+    const IMG = '--mudlet-qt-image';
+    const inline = (qss: string) => cssTextToParts(qss).inline as Record<string, string>;
+    const URL_A = 'url("/__vfs/c1/a.png")';
+
+    it('hands the picture to the label image layer, keeping the background (issue #512)', () => {
+        const qss = `background-color: white; image: ${URL_A};`;
+        expect(inline(qss)).toEqual({ backgroundColor: 'white', [IMG]: URL_A, [`${IMG}-fit`]: 'scale-down' });
+        expect(qtDeclarationsToCss(qss)).toBe(
+            `background-color: white; ${IMG}: ${URL_A}; ${IMG}-fit: scale-down`);
+        expect(cssTextToParts(qss).hasImage).toBe(true);
+    });
+
+    it('enlarges an SVG but not a bitmap, as QIcon does', () => {
+        expect(inline('image: url(/x/a.svg)')[`${IMG}-fit`]).toBe('contain');
+        expect(inline("image: url('/x/A.SVG?v=2')")[`${IMG}-fit`]).toBe('contain');
+        expect(inline('image: url(/x/a.svg.png)')[`${IMG}-fit`]).toBe('scale-down');
+    });
+
+    it('keeps picture and background apart, in either order', () => {
+        for (const bg of ['background-color: red', 'background: red', 'background-image: url(/b.png)']) {
+            const [k, v] = bg.split(': ');
+            const camel = k.replace(/-(.)/, (_, c: string) => c.toUpperCase());
+            for (const qss of [`${bg}; image: ${URL_A}`, `image: ${URL_A}; ${bg}`]) {
+                expect(inline(qss)).toMatchObject({ [camel]: v, [IMG]: URL_A });
+                expect(qtDeclarationsToCss(qss)).toContain(bg);
+                expect(qtDeclarationsToCss(qss)).toContain(`${IMG}: ${URL_A}`);
+            }
+        }
+    });
+
+    it('draws both image and border-image', () => {
+        const stretched = inline(`border-image: url(/f.png); image: ${URL_A}`);
+        expect(stretched).toMatchObject({ backgroundImage: 'url(/f.png)', backgroundSize: '100% 100%', [IMG]: URL_A });
+        const sliced = qtDeclarationsToCss(`image: ${URL_A}; border-image: url(/f.png) 4`);
+        expect(sliced).toContain('border-image: url(/f.png) 4 4 4 4 fill');
+        expect(sliced).toContain(`${IMG}: ${URL_A}`);
+    });
+
+    it('lets the last image win, none included', () => {
+        expect(inline(`image: url(/b.svg); image: ${URL_A}`))
+            .toEqual({ [IMG]: URL_A, [`${IMG}-fit`]: 'scale-down' });
+        expect(inline(`image: ${URL_A}; image: none`)[IMG]).toBe('none');
+        expect(inline(`image: none; image: ${URL_A}`)[IMG]).toBe(URL_A);
+        expect(qtDeclarationsToCss('image: none')).toBe(`${IMG}: none`);
+    });
+
+    it('resolves image-position the way Qt does', () => {
+        const pos = (v: string) => inline(`image-position: ${v}`)[`${IMG}-position`];
+        expect(pos('left')).toBe('left center');
+        expect(pos('top')).toBe('center top');
+        expect(pos('center')).toBe('center center');
+        expect(pos('Bottom Right')).toBe('right bottom');
+        expect(pos('center left')).toBe('left center');
+        expect(pos('bottom center')).toBe('center bottom');
+        // Valid to Qt, not to CSS — and the other way round.
+        expect(pos('left right')).toBe('right top');
+        expect(pos('top bottom')).toBe('left bottom');
+        expect(pos('10px 50%')).toBe('center top');
+        expect(pos('right 10px bottom')).toBe('left top');
+    });
+
+    it('lets a hover rule set or change the picture', () => {
+        const parts = cssTextToParts(`QLabel { background: red; } QLabel::hover { image: ${URL_A}; image-position: top; }`);
+        expect(parts.hasImage).toBe(true);
+        expect(parts.inline).toEqual({ background: 'red' });
+        expect(qtDeclarationsToCss(parts.scoped[0].declarations, true)).toBe(
+            `${IMG}: ${URL_A} !important; ${IMG}-fit: scale-down !important; ${IMG}-position: center top !important`);
+        // A hover rule that only recolours leaves the base picture alone.
+        const recolour = cssTextToParts(`QLabel { image: ${URL_A}; } QLabel:hover { background: red; }`);
+        expect(qtDeclarationsToCss(recolour.scoped[0].declarations, true)).toBe('background: red !important');
+    });
+
+    it('still has its VFS path rewritten', () => {
+        const vfs = { profilePath: '/profiles/c1', resolvePath: (p: string) => p } as unknown as ProfileVFS;
+        const css = rewriteVfsUrlsInCss('image: url(/profiles/c1/icon.png);', 'c1', vfs);
+        expect(inline(css)[IMG]).toMatch(/^url\(".*__vfs\/c1\/icon\.png"\)$/);
+    });
+
+    it('reports no image for a sheet without one', () => {
+        expect(cssTextToParts('border-image: url(/f.png)').hasImage).toBe(false);
+        expect(cssTextToParts('QLabel:hover { background-image: url(/f.png) }').hasImage).toBe(false);
+    });
+
+    it('gives the label an image layer only when its stylesheet has an image', () => {
+        const markup = (qss: string) => {
+            const m = new LabelManager();
+            m.create('test', { x: 10, y: 10, width: 64, height: 64, fillBackground: true });
+            m.setStyleSheet('test', qss);
+            return renderToStaticMarkup(createElement(LabelOverlay, { manager: m, parent: 'main' }));
+        };
+        const html = markup(`background-color: white; image: ${URL_A}`);
+        expect(html).toContain('class="label-image"');
+        expect(html).toContain(`${IMG}:url(`);
+        expect(markup(`QLabel:hover { image: ${URL_A} }`)).toContain('class="label-image"');
+        expect(markup('background-color: white')).not.toContain('label-image');
     });
 });
 

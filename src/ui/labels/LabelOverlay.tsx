@@ -244,9 +244,11 @@ function Label({ l, manager, zIndex }: { l: LabelState; manager: LabelManager; z
     // (e.g. `border: 0`) would leave a stale white fill hiding the parent
     // label's texture (matches Mudlet's QLabel + QSS behaviour).
     let inlineFromStylesheet: React.CSSProperties | undefined;
+    let hasQtImage = false;
     if (l.styleSheet) {
         const parts = cssTextToParts(l.styleSheet);
         inlineFromStylesheet = parts.inline;
+        hasQtImage = parts.hasImage;
         // Qt's margin insets the visible widget area within its geometry; on
         // absolutely-positioned DOM elements, CSS margin instead offsets the
         // box, collapsing gaps between adjacent labels (e.g. gauges that share
@@ -509,6 +511,9 @@ function Label({ l, manager, zIndex }: { l: LabelState; manager: LabelManager; z
             onMouseLeave={l.onMouseLeave && (e => ref.current.onMouseLeave?.(buildMouseEvent(e)))}
             onWheel={l.onWheel && (e => ref.current.onWheel?.(buildWheelEvent(e)))}
         >
+            {/* The stylesheet's Qt `image`; the label's own custom properties say
+                what it shows, so `:hover` rules can change it (see qtCss.ts). */}
+            {hasQtImage && <div className="label-image" aria-hidden="true" />}
             {l.backgroundImage?.svg && <SvgLayer l={l} />}
             {movie
                 ? <MovieCanvas player={movie} />
