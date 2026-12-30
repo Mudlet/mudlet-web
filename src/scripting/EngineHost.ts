@@ -1,5 +1,6 @@
 import type { KeyNode, TriggerPattern } from '../storage/schema';
 import type { InstallOutcome } from './ScriptingAPI';
+import type { CallerFrame } from './packagesOfCaller';
 
 /**
  * The item families the tree-walking APIs accept, lowercased — Mudlet's
@@ -46,6 +47,9 @@ export interface TempComplexTriggerSpec {
     /** Called once when the trigger is killed or expires, so the callback it
      *  dispatches to can be let go of. */
     onFree?: () => void;
+    /** Called once per line the trigger has fired for: see TriggerEngine's
+     *  TempEntryBase.onLineDone. */
+    onLineDone?: (matched: boolean) => void;
 }
 
 export interface EngineHost {
@@ -75,8 +79,10 @@ export interface EngineHost {
     /** Run a synthetic batch of lines through the same pipeline as network
      *  output, so `feedTriggers` shares ordering semantics with real data. */
     /** `fromServer` distinguishes a batch that came off the socket from one a
-     *  script synthesised (feedTriggers). Absent means the socket. */
-    processFlushBatch(groups: { text: string; type: string; fromServer?: boolean }[]): void;
+     *  script synthesised (feedTriggers). Absent means the socket. `unended`
+     *  marks text whose last line has not ended yet — the game's unfinished
+     *  line, which the next line carries on. */
+    processFlushBatch(groups: { text: string; type: string; fromServer?: boolean; unended?: boolean }[]): void;
 
     /** Apply any coalesced trigger/alias reloads immediately instead of on the
      *  scheduled microtask. The Mudlet `perm…`, `enableTrigger` and
@@ -99,6 +105,8 @@ export interface EngineHost {
     /** Which package or module owns the code a Lua frame is running ('' for
      *  the profile's own), from the frame's chunk source. */
     packageOfCaller(source: string, isMain: boolean, calledFromMain: boolean): string;
+    /** The packages that made what the Lua code on these frames asked for. */
+    packagesOfCaller(frames: readonly CallerFrame[]): string[];
     /** Lua `uninstallPackage()`: the refusal, or null once it is uninstalled. */
     uninstallPackageFromScript(name: string): string | null;
     getPackageNames(): string[];
@@ -277,6 +285,7 @@ export const NULL_ENGINE_HOST: EngineHost = Object.freeze({
     installPackageFromVfsPath: () => ({ ok: false, error: 'no package installer available' }),
     uninstallPackageByName: () => false,
     packageOfCaller: () => '',
+    packagesOfCaller: () => [],
     uninstallPackageFromScript: (name: string) => `package '${name}' is not installed`,
     getPackageNames: () => [],
     getPackageInfo: () => ({}),

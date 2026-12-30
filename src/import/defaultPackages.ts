@@ -2,7 +2,7 @@ import type { ProfileVFS } from '../scripting/vfs/ProfileVFS';
 import { useAppStore } from '../storage/appStore';
 import { getBrand } from '../branding';
 import { installPackageFromBytes } from './packageInstaller';
-import { gameOwnUi } from '../mud/games/bundledGames';
+import { findBundledGame, gameOwnUi } from '../mud/games/bundledGames';
 // `./defaults/` is a vendored mirror of Mudlet's `src/packages/` — every package
 // it preinstalls, one directory each, holding the `.mpackage` archive and the
 // sources it was built from (see scripts/sync-mudlet-lua.mjs). Vendoring is not
@@ -39,6 +39,7 @@ import cfLoaderUrl from './defaults/CF-loader/CF-loader.mpackage?url';
 import icesusLoaderUrl from './defaults/icesus-loader/icesus-loader.mpackage?url';
 import mgLoaderUrl from './defaults/mg-loader/mg-loader.mpackage?url';
 import medBootstrapUrl from './defaults/MedBootstrap/MedBootstrap.mpackage?url';
+import retroBootstrapUrl from './defaults/RetroBootstrap/RetroBootstrap.mpackage?url';
 
 interface DefaultPackage {
     /** Must match the manifest name produced by installPackageFromBytes. */
@@ -53,7 +54,8 @@ interface DefaultPackage {
     /** For a loader that fetches a game's interface and then uninstalls itself:
      *  that interface's package name. A profile that already has it is skipped,
      *  so backfilling the loader into an existing profile can't re-download and
-     *  reinstall an interface the player set up by hand. */
+     *  reinstall an interface the player set up by hand. Also keeps a second
+     *  mapper out of a profile that already has one. */
     replacedBy?: string;
 }
 
@@ -77,14 +79,14 @@ const DELETE_OLD_PROFILES: DefaultPackage = {
 };
 /** Mudlet's IRE/`mmp` mapper. Drives the map from `gmcp.Room.Info` with no setup. */
 const MUDLET_MAPPER: DefaultPackage = {
-    name: 'mudlet-mapper', filename: 'mudlet-mapper.xml', url: mudletMapperUrl,
+    name: 'mudlet-mapper', filename: 'mudlet-mapper.xml', url: mudletMapperUrl, replacedBy: 'generic_mapper',
 };
 /** Mudlet's fallback mapper: works anywhere, but needs `map basics` configuring.
  *  `version` is declared so bumping the vendored archive reinstalls it into
  *  profiles that already have the old one — safe because the mapper keeps its
  *  state in `<profile>/map downloads/`, outside the package dir a reinstall wipes. */
 const GENERIC_MAPPER: DefaultPackage = {
-    name: 'generic_mapper', filename: 'generic_mapper.mpackage', url: genericMapperUrl, version: '2.1.24',
+    name: 'generic_mapper', filename: 'generic_mapper.mpackage', url: genericMapperUrl, version: '2.1.34',
 };
 
 /** Mudlet's starter interface: an adjustable dock with the map, tabbed chat and
@@ -94,7 +96,7 @@ const GENERIC_MAPPER: DefaultPackage = {
  *  pushes a GUI via `Client.GUI`. `version` is declared for the same reason the
  *  mapper's is: so a bumped archive reaches profiles that have the old one. */
 const BASE_UI: DefaultPackage = {
-    name: 'mudlet-base-ui', filename: 'mudlet-base-ui.mpackage', url: baseUiUrl, version: '1.9.3',
+    name: 'mudlet-base-ui', filename: 'mudlet-base-ui.mpackage', url: baseUiUrl, version: '1.9.16',
 };
 
 /** Drop an image file onto a console and it becomes a Geyser label inside an
@@ -104,7 +106,7 @@ const BASE_UI: DefaultPackage = {
  *  reason the mapper's is — and here it also carries the fixed archive to
  *  profiles still holding the versionless loose-XML install. */
 const GUI_DROP: DefaultPackage = {
-    name: 'gui-drop', filename: 'gui-drop.mpackage', url: guiDropUrl, version: '1.5',
+    name: 'gui-drop', filename: 'gui-drop.mpackage', url: guiDropUrl, version: '1.6',
 };
 
 /** Mudlet's package manager: `mpkg install/remove/search/show/list/update`
@@ -131,7 +133,9 @@ const MPKG: DefaultPackage = {
  * leaving the game's own package (CFGUI, Icesus, MorgenGrauen) in the list.
  * Downloads go through `downloadFile`, which falls back to the proxy when the
  * host answers no CORS. MedBootstrap stays installed: it installs MedUI through
- * mpkg and upgrades it on later opens.
+ * mpkg and upgrades it on later opens. RetroBootstrap stays installed too: on
+ * every open it installs retromud-mapper and retromud-gui from the package
+ * repository if either is missing.
  */
 const CF_LOADER: DefaultPackage = {
     name: 'CF_Loader', filename: 'CF-loader.mpackage', url: cfLoaderUrl, replacedBy: 'CFGUI',
@@ -145,18 +149,31 @@ const MG_LOADER: DefaultPackage = {
 const MED_BOOTSTRAP: DefaultPackage = {
     name: 'MedBootstrap', filename: 'MedBootstrap.mpackage', url: medBootstrapUrl,
 };
+const RETRO_BOOTSTRAP: DefaultPackage = {
+    name: 'RetroBootstrap', filename: 'RetroBootstrap.mpackage', url: retroBootstrapUrl,
+};
 
 /**
  * Each game's loader and the hosts it is installed for — verbatim from the loader
  * rows of `defaultScripts` in mudlet.cpp, MorgenGrauen by every name. Matched
  * exactly (`QStringList::contains` on the lowercased url), not by suffix.
  */
-const GAME_LOADERS: { pkg: DefaultPackage; hosts: string[] }[] = [
+const GAME_LOADERS: { pkg: DefaultPackage; hosts: string[]; bringsMapper?: boolean }[] = [
     { pkg: CF_LOADER, hosts: ['carrionfields.net'] },
     { pkg: ICESUS_LOADER, hosts: ['icesus.org'] },
     { pkg: MG_LOADER, hosts: ['mg.mud.de', 'mud.morgengrauen.info', 'mg.morgengrauen.info', 'morgengrauen.info'] },
     { pkg: MED_BOOTSTRAP, hosts: ['medievia.com'] },
+    // HostManager::defaultPackages gives RetroMUD no generic_mapper: the
+    // retromud-mapper RetroBootstrap installs would remove it, but only after
+    // it had greeted the player.
+    { pkg: RETRO_BOOTSTRAP, hosts: ['retromud.org'], bringsMapper: true },
 ];
+
+/** Whether the game at `host` has a loader that brings its own mapper, so it gets no generic_mapper. */
+function loaderBringsMapper(host: string | undefined): boolean {
+    if (!host) return false;
+    return !!GAME_LOADERS.find(l => l.hosts.includes(host.toLowerCase()))?.bringsMapper;
+}
 
 /** The loader Mudlet preinstalls for the game at `host`, if it has one. */
 export function gameLoader(host: string | undefined): DefaultPackage | undefined {
@@ -215,7 +232,7 @@ export function setupIreDriverBugfix(connectionId: string): void {
     const state = useAppStore.getState();
     const conn = state.connections.find(c => c.id === connectionId);
     if (!conn || conn.mudletImported || conn.mudletLinked) return;
-    const host = connectionHost(conn);
+    const host = gameHost(conn);
     if (!host || !IRE_DRIVER_BUGFIX_GAMES.includes(host)) return;
     const config = state.connectionProfile[connectionId]?.config;
     if (config?.fixUnnecessaryLinebreaks !== undefined) return;
@@ -241,7 +258,9 @@ export const ALL_DEFAULTS: DefaultPackage[] = [
  * the player — and two mappers would both fire on the same movement. That holds
  * for the loader games too: Mudlet gives them generic_mapper like everyone else,
  * and the Icesus and MorgenGrauen packages their loaders fetch uninstall it
- * themselves, since each brings a mapper of its own.
+ * themselves, since each brings a mapper of its own. RetroMUD is the exception,
+ * as on desktop: its loader installs the game's mapper itself, so it gets no
+ * generic_mapper at all.
  *
  * A game with a bundled loader gets it ({@link gameLoader}), as Mudlet does.
  *
@@ -267,10 +286,9 @@ export function stockDefaults(
     const isIreMapperGame = !!host && IRE_MAPPER_GAMES.some(g => g.toLowerCase() === host);
     // run-lua-code, echo, enable-accessibility and deleteOldProfiles are `*` in
     // defaultScripts: every game gets them.
-    const packages = [
-        RUN_LUA_CODE, ECHO, ENABLE_ACCESSIBILITY, DELETE_OLD_PROFILES,
-        isIreMapperGame ? MUDLET_MAPPER : GENERIC_MAPPER,
-    ];
+    const packages = [RUN_LUA_CODE, ECHO, ENABLE_ACCESSIBILITY, DELETE_OLD_PROFILES];
+    if (isIreMapperGame) packages.push(MUDLET_MAPPER);
+    else if (!loaderBringsMapper(host)) packages.push(GENERIC_MAPPER);
     // Every host gets the package manager, except under the spec corpus — see TEST_BUILD.
     if (!TEST_BUILD) packages.push(MPKG);
     packages.push(GUI_DROP);
@@ -350,7 +368,10 @@ export function resolveDefaultPackages(
     return brandPackages ?? stockDefaults(host, conn, serverGuiAccepted);
 }
 
-/** Hostname `stockDefaults` matches its game lists against, lowercased. */
+/** The host a connection dials, as the game lists spell it: lowercased, and for a
+ *  websocket URL without a leading `www.`, since that address is on the game's web
+ *  server (`wss://www.stickmud.com/ws`). A telnet host is matched as it is, as
+ *  desktop does. */
 export function connectionHost(conn: { mode?: string; host?: string; url?: string } | undefined): string | undefined {
     if (!conn) return undefined;
     // 'mud' mode stores host/port directly; 'websocket' mode only has a URL, so
@@ -358,10 +379,18 @@ export function connectionHost(conn: { mode?: string; host?: string; url?: strin
     if (conn.host) return conn.host.trim().toLowerCase() || undefined;
     if (!conn.url) return undefined;
     try {
-        return new URL(conn.url).hostname.toLowerCase() || undefined;
+        return new URL(conn.url).hostname.toLowerCase().replace(/^www\./, '') || undefined;
     } catch {
         return undefined;
     }
+}
+
+/** Hostname `stockDefaults` matches its game lists against. A profile named after a
+ *  catalogue game is that game whatever address it dials, as in desktop's
+ *  `HostManager::defaultPackages`; any other goes by its address. */
+export function gameHost(conn: { name?: string; mode?: string; host?: string; url?: string } | undefined): string | undefined {
+    const game = conn?.name ? findBundledGame(conn.name) : null;
+    return game ? game.hostUrl.toLowerCase() : connectionHost(conn);
 }
 
 /**
@@ -405,7 +434,7 @@ export async function ensureDefaultPackages(connectionId: string, vfs: ProfileVF
     const installedPackages = state.connectionPackages[connectionId] ?? [];
     const removedByUser = new Set(state.connectionProfile[connectionId]?.uninstalledPackages ?? []);
     // BrandPackage is shape-compatible with DefaultPackage, plus `removable`.
-    const host = connectionHost(conn);
+    const host = gameHost(conn);
     // Same undefined-means-true as the Client.GUI handler that reads it.
     const serverGuiAccepted = state.connectionProfile[connectionId]?.allowMudPackageInstall !== false;
     const defaults = resolveDefaultPackages(getBrand().packages, host, conn, serverGuiAccepted);
@@ -418,6 +447,9 @@ export async function ensureDefaultPackages(connectionId: string, vfs: ProfileVF
         if (current && (!def.version || current.version === def.version)) continue;
         if (def.replacedBy && installedPackages.some(p => p.name === def.replacedBy)) continue;
         if (!current && def.removable !== false && removedByUser.has(def.name)) continue;
+        // A player who uninstalled the generic mapper may use one of their own.
+        // Not for every `replacedBy`: a loader's names the game's interface.
+        if (!current && def.removable !== false && def.name === MUDLET_MAPPER.name && removedByUser.has(GENERIC_MAPPER.name)) continue;
         try {
             const res = await fetch(def.url);
             if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${def.url}`);

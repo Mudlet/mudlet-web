@@ -59,10 +59,11 @@ describe('Lua API drift vs desktop (#365)', () => {
     it('raises for a parse flag that is not a boolean, and names a missing argument', () => {
       expect(() => env.run('sendSocket("x", "yes")'))
         .toThrow('sendSocket: bad argument #2 type (parse telnet codes {default = false} as boolean is optional, got string!)');
-      expect(() => env.run('sendSocket("x", nil)')).toThrow(/as boolean is optional, got nil!/);
+      // an explicit nil is the flag left out (Networking_spec)
+      expect(() => env.run('sendSocket("x", nil)')).not.toThrow();
       expect(() => env.run('sendSocket()'))
         .toThrow('sendSocket: bad argument #1 type (data as string expected, got no value!)');
-      expect(sent).toEqual([]);
+      expect(sent.map(hex)).toEqual(['78']);
     });
   });
 

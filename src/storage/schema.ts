@@ -243,9 +243,8 @@ export interface ProfileSettings {
      *  (TBuffer::decodeOSC and cTelnet::getNewEnvironOSCHyperlinks*). A
      *  *closing* sequence is always honoured, or a link open when the toggle
      *  flipped would never end. On by default: only an explicit `false`
-     *  disables it, matching Mudlet's `= true` default. Unlike most of these,
-     *  Mudlet exposes no `setConfig` key for it — preferences and the profile
-     *  XML only — so Mudlet Web doesn't invent one either. */
+     *  disables it, matching Mudlet's `= true` default. Also readable and
+     *  writable from Lua as `getConfig`/`setConfig("enableOSC8Hyperlinks", …)`. */
     osc8Hyperlinks?: boolean;
     /** Mudlet 5.0's `Host::mUndoServerWrap` ("Undo the game's own wrapping",
      *  experimental). Rejoins the lines a game hard-wrapped itself before
@@ -367,6 +366,11 @@ export interface ProfileSettings {
      *  enabled so existing profiles opt in without a migration; set to `false`
      *  to stop recording for this profile. */
     loggingEnabled?: boolean;
+    /** Packages and modules whose interface the phone layout draws although
+     *  they do not declare that it fits a phone: the package manager's "Show
+     *  its interface anyway". Kept by the client, never in the package's
+     *  config.lua, which an update overwrites. */
+    packageUiShown?: string[];
     /** The Notepad's send controls (Send all / line / selection, Prepend,
      *  Stop) are shown. Hidden unless set, as desktop keeps them
      *  (`Notepad/SendControlsVisible` in the profile's ini). */
@@ -420,6 +424,10 @@ export interface ProfileSettings {
      *  package is (re)installed. Recorded for every uninstall — non-default
      *  names are inert. */
     uninstalledPackages?: string[];
+    /** Set once the game's first `Client.Map` offer has been acted on: its map
+     *  downloaded by itself, or was left alone because the profile's map had
+     *  rooms (Mudlet's `offeredMapDecided` profile item). */
+    offeredMapDecided?: boolean;
     /** Catch-all bag for Mudlet `setConfig`/`getConfig` option keys that have no
      *  dedicated structured home above (accessibility, input-line, and other
      *  preferences Mudlet Web persists for round-trip fidelity but does not yet act
@@ -1027,6 +1035,16 @@ export type ButtonRotation = 0 | 1 | 2;
  *  box offers; anything else means upright, as `qMax(0, currentIndex())` does. */
 export function asButtonRotation(n: number): ButtonRotation {
     return n === 1 || n === 2 ? n : 0;
+}
+
+/** The editor's spinbox range for a toolbar's `<buttonColumn>` (desktop's
+ *  spinBox_action_bar_columns runs 0..99). A package can ask for anything, so
+ *  the value is tamed as it is read and again as it is written: tamed only
+ *  while laying the bar out, an impossible count would come back on every load. */
+export const MAX_BUTTON_COLUMNS = 99;
+export function clampButtonColumns(n: number): number {
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(MAX_BUTTON_COLUMNS, Math.trunc(n)));
 }
 
 /**

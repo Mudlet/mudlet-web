@@ -56,6 +56,38 @@ const TORN_DOWN_REASON =
     + 'loop for one profile\'s teardown to happen underneath another\'s script.';
 
 export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
+    AProfileStyleSheetReach: [
+        {
+            name: 'Application and profile style sheets reach what is inside / reaches a widget by its properties',
+            reason:
+                'Everything this it() asks of the cascade is implemented (ui/qss/qssCascade.ts over the widget tree '
+                + 'in scripting/qssWidgetTree.ts), and every assertion passes but one: '
+                + '`QDockWidget[floating="false"] QLabel` reaching the label in a window the spec opened with '
+                + 'openUserWindow(name, false, false). On desktop that window is docked on the right (the default '
+                + 'docking area) and autoDock=false only stops it docking again once dragged off, so its dock reports '
+                + 'floating false. Mudlet Web opens an autoDock=false window floating and locked there '
+                + '(WindowManager.open, lockFloating) — its layout has no right-hand dock a script\'s window is put in '
+                + 'unasked — and the [floating] property answers what is on screen: true. Reporting "false" for a '
+                + 'window the player sees floating would make a sheet written for docked windows restyle a floating '
+                + 'one; docking every autoDock=false window would rearrange every existing profile\'s layout. Either '
+                + 'is worse than this selector missing.',
+        },
+    ],
+    ConsoleEdges: [
+        {
+            name: 'Console edges / refuses names it cannot use / a miniconsole or a scroll box named main keeps its name with or without a parent window given',
+            reason:
+                'Desktop keeps the main console apart from the map of sub-consoles it looks names up in, so a '
+                + 'miniconsole or scroll box can be called "main" there (and is then unreachable by most by-name '
+                + 'calls, which take "main" to mean the main console). In Mudlet Web "main" is the main console\'s key '
+                + 'in every registry a widget lives in — WindowManager\'s elements, overlay hosts and resize '
+                + 'observers, the session\'s console map, the parent every overlay names — so a second widget under '
+                + 'that name was taken for the main console: it overwrote main\'s element registration and could '
+                + 'never be deleted. Giving it its own key would mean renaming the main console\'s key through every '
+                + 'one of those, for a name no script can address anyway. createMiniConsole/createScrollBox refuse '
+                + '"main" instead (Bridge.lua), with a message, and leave the main console untouched.',
+        },
+    ],
     Mapper: [
         {
             name: 'Tests saveMap and loadMap / Tests the saveMap argument contract / resolves a relative location against the profile directory',
@@ -99,38 +131,37 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
                 + 'is its own tab, and closing one takes its whole page with it.',
         },
     ],
-    Media: (() => {
-        // Three specs that need an utterance to FINISH. Everything up to that
-        // point works and is asserted by the specs around these — the state goes
-        // to speaking, the text is reported, the queue advances on demand.
-        //
-        // What cannot happen is the ending. Web Speech reports completion by
-        // firing `end` on the utterance, and a browser delivers that through the
-        // event loop — which a busted run, being one synchronous call, is
-        // sitting on top of. Every other queue a spec waits on turned out to be
-        // one Mudlet Web owns and could therefore pump by hand: its own timers, its
-        // own replay scheduler, its own unzip. This one belongs to the platform,
-        // and no amount of pumping reaches it.
-        //
-        // Recorded rather than worked around because the alternative is inventing
-        // an ending: a watchdog that declares the utterance over after an
-        // estimated duration would make these pass while telling every script a
-        // time that has nothing to do with when the speech actually stopped.
-        // (There is a real argument for such a watchdog — Chrome is known to drop
-        // `end` for long utterances, which leaves the queue wedged for good — but
-        // that is a fix for that bug, not for this, and it should be built and
-        // judged as one.)
-        const reason =
-            'Needs the utterance to finish. Web Speech reports that by firing `end` through the '
-            + "browser's event loop, which a synchronous busted run is sitting on top of — unlike the "
-            + 'timer, replay and unzip queues, it is not one mudlet owns and can pump by hand. Everything '
-            + 'before the ending is implemented and is asserted by the neighbouring specs.';
-        return [
-            'Tests the text-to-speech Lua API / Tests the text-to-speech family / ttsSpeak speaks the text and reports it until the engine goes ready again',
-            'Tests the text-to-speech Lua API / Tests the text-to-speech family / ttsPause holds the utterance and ttsResume runs it to the end',
-            'Tests the text-to-speech Lua API / Tests the text-to-speech family / a queued line starts speaking when the current one ends',
-        ].map(name => ({ name, reason }));
-    })(),
+    GMCP: [
+        {
+            name: 'Tests that GMCP data decodes as json_to_value decodes it / keeps the previous value when a Lua error is raised while decoding',
+            reason:
+                'The behaviour is implemented: GMCP is decoded under a protected call (__mudlet_cpcall in '
+                + 'Bridge.lua), so an error raised while decoding leaves the previous value and raises no event — '
+                + 'tests/scripting/gmcpJsonToValue.test.ts pins it with a decoder that raises. What cannot happen here '
+                + 'is the spec\'s way of raising one: a finaliser that throws only once it sees, through '
+                + 'debug.getinfo, a C decoder called straight from feedTelnet. On desktop every script entry runs '
+                + 'on the one main Lua state, so the GMCP a feedTelnet() call delivers is decoded on the stack of '
+                + 'the script that called it. Here each JS→Lua entry runs on a Lua thread of its own (LuaRuntime\'s '
+                + 'runChunk), and feedTelnet reaches the decoder through JS, which cannot tell which Lua thread '
+                + 'called it — so the decoder\'s stack ends at that entry and feedTelnet is never its caller, the '
+                + 'finaliser never raises, and the spec reports "raised" false. Closing it means stitching each '
+                + 'entry thread\'s stack onto the thread that called into JS for every debug.getinfo and traceback '
+                + 'in the client, tracked through every coroutine resume, which is a change to how every nested '
+                + 'callback\'s stack reads rather than to GMCP.',
+        },
+    ],
+    Media: [
+        {
+            name: 'FFmpeg\'s hardware device types / are named on Linux and Windows, unless already set, so Qt does not try each one when the first sound plays',
+            reason:
+                'The spec checks that desktop set QT_FFMPEG_DECODING_HW_DEVICE_TYPES and its encoding twin in its own '
+                + 'process environment at startup, so Qt Multimedia\'s FFmpeg backend does not probe every hardware '
+                + 'decoder when the first sound plays. Nothing here has that backend or that environment: sound is '
+                + 'decoded by the browser\'s own media stack, which picks its decoders itself, and a page has no '
+                + 'process environment for os.getenv to read (only MUDLET_TEST_MODE is answered, in the busted build). '
+                + 'Answering these two names with desktop\'s strings would report a setting that configures nothing.',
+        },
+    ],
     MXPTags: [
         {
             name: 'Tests the tags MXP handles / Tests what MXP tells the game about the client / answers a VERSION tag with the client name and its version',
@@ -220,8 +251,51 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
             name: 'Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / closes after resetProfile() then closeProfile()',
             reason: TORN_DOWN_REASON,
         },
+        {
+            name: 'Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / does not reuse an http request id after resetProfile()',
+            reason:
+                TORN_DOWN_REASON
+                + ' What this one adds holds within one profile here: request ids come from a counter kept for '
+                + 'the life of the page (HttpService), not of the runtime, so the fresh runtime a resetProfile() '
+                + 'builds goes on counting where the old one stopped and a reply still in flight from before the '
+                + 'reset never shares an id with a request made after it.',
+        },
+        {
+            name: 'Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / puts back the usual escape sequences on resetProfile()',
+            reason:
+                TORN_DOWN_REASON
+                + ' What this one adds holds within one profile here: a reset turns off the delimiters '
+                + 'setCustomEscapeDelimiters() set (ScriptingEngine.performReset; '
+                + 'tests/scripting/resetCustomEscape.test.ts).',
+        },
+        ...[
+            'keeps the saved variables through resetProfile(), with the values they had',
+            'keeps saved lists and nested tables through resetProfile()',
+            'keeps a left-out member and a saved table holding a function out through resetProfile()',
+        ].map(it => ({
+            name: `Tests C++ functions in the Miscallaneous category / Tests a profile torn down while its script spins the event loop / ${it}`,
+            reason:
+                TORN_DOWN_REASON
+                + ' What this one adds holds within one profile here: resetProfile() takes the saved variables '
+                + 'out of _G as the reset begins and restores them into the fresh runtime with the values they had '
+                + '(ScriptingEngine.performReset; tests/scripting/savedVariableDrift360.test.ts), rather than the '
+                + 'values the last debounced profile-data flush happened to capture.',
+        })),
     ],
     Networking: [
+        {
+            name: 'a connection attempt after disconnect() found nothing to disconnect / still reports the attempt failing',
+            reason:
+                'Needs the refused connection to come back while the spec waits in pumpEvents(). Here a dial is '
+                + 'a WebSocket to the telnet proxy, and its open, close and error events are delivered through the '
+                + 'browser\'s event loop, which a synchronous busted run is sitting on top of — pumpEvents drives '
+                + 'the queues Mudlet Web owns (its timers), not the network, so the attempt neither fails nor '
+                + 'connects before the spec gives up. What it guards holds: the flags a Disconnect raises are '
+                + 'cleared by the next dial rather than by a disconnection, so the attempt is still reported as '
+                + '"Unable to connect" and raises sysDisconnectionEvent — pinned by '
+                + 'tests/mud/connectionNotices.test.ts ("still reports an attempt made after a disconnect() that '
+                + 'found nothing to end").',
+        },
         {
             name: 'MMCP chat with a profile that closes / should hang up its calls when the profile running the server closes',
             reason:
@@ -251,6 +325,18 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
         },
     ],
     Package: [
+        {
+            name: 'Tests the functionality of uninstallPackage / frees the compiled scripts of the package\'s trigger, alias, key and button',
+            reason:
+                'Desktop compiles each item\'s code into a global function named after the item\'s ID (Trigger208, '
+                + 'Alias12, Key7, Action3 — TTrigger::compileScript and kin), so an uninstall that forgot to nil them '
+                + 'would leak one set per reinstall; the spec first looks those globals up, then checks they are gone. '
+                + 'Mudlet Web never puts item code in _G: it compiles an item\'s code from the item itself when it runs, '
+                + 'so there is no Trigger<ID> to find before the uninstall, and nothing that could outlive the item '
+                + 'after it. Publishing one global per item only so it can be freed again would put thousands of '
+                + 'names into every profile\'s _G that a script could collide with or clobber, to reproduce a leak '
+                + 'this design cannot have.',
+        },
         ...[
             'Tests opening a profile whose script fails as it loads / names the scripts that failed on that profile\'s console, once',
             'Tests opening a profile whose script fails as it loads / names them again after a reset, leaving out those fixed or disabled since',
@@ -290,15 +376,57 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
                 + 'instead (tests/import/packageConfigRename.test.ts), which can assert it directly.',
         },
     ],
+    LuaErrorObjects: [
+        {
+            name: 'Tests reporting errors raised with something other than a string / should report each one with the type of what was raised',
+            reason:
+                SECOND_PROFILE_FROM_A_FOLDER
+                + 'It needs the second profile only to read back an error console with echoing to the main '
+                + 'console switched on, which nothing in Lua can do for the profile running the spec. What it '
+                + 'guards — an error raised with a table, a boolean, a function or nothing at all is reported '
+                + 'with the type of what was raised rather than dropped — is covered in this profile by Other_spec '
+                + '"still runs the handlers after one that raises a table, and reports it".',
+        },
+    ],
+    ProfileFocus: [
+        'setActiveProfile / tells the profile it leaves and the one it brings forward, and neither when nothing changes',
+        'setActiveProfile / switches once when the profile it leaves asks for the same switch again',
+    ].map(name => ({
+        name,
+        reason:
+            SECOND_PROFILE_FROM_A_FOLDER
+            + 'What the spec guards is sysProfileFocusChangeEvent reaching both profiles of one window as '
+            + 'setActiveProfile() moves the front between them. A page cannot bring another browser tab forward, '
+            + 'so here setActiveProfile() of the profile this tab runs is answered true with no event, and of a '
+            + 'profile open in another tab is answered false with a message while that tab flashes its title '
+            + '(ScriptingAPI.setActiveProfile) — there is no second profile in this window for focus to move to.',
+    })),
+    Regex: [
+        {
+            name: 'PCRE regex cases with tempRegexTrigger / fixed text a match has to contain / does not take a non-atomic lookbehind for a named group',
+            reason:
+                'The patterns are (?<*ab)… and (?<*[>]xy)…: a non-atomic positive lookbehind, syntax PCRE2 added in '
+                + '10.43. The pcre2-wasm-universal build every trigger, alias and rex pattern compiles with here is '
+                + 'PCRE2 10.34, which reads (?< as the start of a named group and refuses the * with "subpattern '
+                + 'name expected" — so the triggers never exist, rather than (as the spec guards against on '
+                + 'desktop) Mudlet\'s own fixed-text pre-scan mistaking the lookbehind for a group name. Closing '
+                + 'it means a newer PCRE2 wasm build: rewriting (?<* to the atomic (?<= would compile, but '
+                + 'changes what the pattern matches whenever the lookbehind could backtrack into another '
+                + 'alternative, which is the one thing the non-atomic form exists for. Bumping the package also '
+                + 'means re-deriving the wasm patch in vite-plugin/pcre2Wasm.ts; this entry turns red the day the '
+                + 'bundled engine understands the syntax.',
+        },
+    ],
     Telnet: (() => {
         // Each of these specs offers a package at a URL nothing serves, checks
         // the offer reached the downloader, and then waits - pumping events for up to three
         // seconds - for the download to fail, so its notice cannot land in a later
         // test. The first two steps pass: the offer reaches the downloader - the
         // raw telnet form, a JSON one numbering its version, and only an offer
-        // carrying both a version and a URL - the "Downloading and installing
-        // package" notice is on the main console where getLines() reads it, and a
-        // raw telnet offer is kept out of the gmcp table. The wait cannot: the download is a fetch, and a fetch settles
+        // carrying both a version and a URL, with {"upgrade": false} too when
+        // nothing is installed - the "Downloading and installing package" notice
+        // is on the main console where getLines() reads it, and a raw telnet
+        // offer fills gmcp.Client.GUI as the JSON it stands for. The wait cannot: the download is a fetch, and a fetch settles
         // through the browser's event loop, which the synchronous busted run is
         // sitting on top of. That is the same wall as Networking's HTTP specs
         // (UNSUPPORTED_AREAS below), and the answer is the same: a synchronous XHR
@@ -309,7 +437,7 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
             + 'event loop that a synchronous busted run is sitting on top of - pumpEvents drives the '
             + 'queues mudlet owns, not the network. Everything before the ending is matched here: the '
             + 'offer reaches the downloader (an incomplete one does not), its notice is on the main console, '
-            + 'and a raw telnet offer leaves the gmcp table alone. The failure notice Mudlet posts ("Package download failed from ...") '
+            + 'and a raw telnet offer fills gmcp.Client.GUI as JSON would. The failure notice Mudlet posts ("Package download failed from ...") '
             + 'is implemented and is asserted instead by tests/scripting/clientGuiNotices.test.ts.';
         // These serve the package themselves, from a file:// url inside the
         // profile, and need the install to have finished when the offer
@@ -336,10 +464,25 @@ export const KNOWN_DIVERGENCES: Record<string, KnownDivergence[]> = {
             'Tests the Client.GUI package offer / announces a Client.GUI package only once it is installed when a save was running',
             'Tests the Client.GUI package offer / records the Client.GUI package that installed, not an offer made while it installed',
             'Tests the Client.GUI package offer / records no version for a Client.GUI download that installed nothing',
+            // {"upgrade": false} and true: matched, and asserted instead by
+            // tests/scripting/clientGuiUpgrade438.test.ts
+            'Tests the Client.GUI package offer / leaves an installed Client.GUI package alone when it is offered at another version with upgrade set to false',
+            'Tests the Client.GUI package offer / leaves a Client.GUI package that reinstalled itself alone when it is offered with upgrade set to false',
+            'Tests the Client.GUI package offer / leaves an installed Client.GUI package alone when it is offered with upgrade set to the string false',
+            'Tests the Client.GUI package offer / upgrades an installed Client.GUI package when it is offered at another version with upgrade set to true',
+            // Several offers at once, and offers beside a running save: queued
+            // as desktop queues them (ScriptingEngine.startNextGuiInstall), an
+            // install held back until the save ends included, and each asserted
+            // instead by tests/scripting/clientGuiQueue.test.ts
+            'Tests the Client.GUI package offer / installs every Client.GUI package a game offers at once, past one that fails',
+            'Tests the Client.GUI package offer / keeps an installed Client.GUI package until its upgrade\'s turn to download comes',
+            'Tests the Client.GUI package offer / starts no other Client.GUI download while a save holds back an install',
+            'Tests the Client.GUI package offer / upgrades a Client.GUI package once the save running when it was offered ends',
         ].map(name => ({ name, reason: servedReason }));
         return [...served, ...[
             'Tests the Client.GUI package offer / acts on a Client.GUI offer sent as raw telnet rather than JSON (#7704)',
-            'Tests the Client.GUI package offer / keeps a raw telnet Client.GUI out of the gmcp table (#7034)',
+            'Tests the Client.GUI package offer / gives a raw telnet Client.GUI offer to gmcp.Client.GUI as JSON would',
+            'Tests the Client.GUI package offer / downloads a Client.GUI package that is not installed when it is offered with upgrade set to false',
             'Tests the Client.GUI package offer / acts on a JSON Client.GUI offer whose version is a number',
             'Tests the Client.GUI package offer / ignores a Client.GUI offer that is missing its version or its URL',
         ].map(name => ({ name, reason }))];

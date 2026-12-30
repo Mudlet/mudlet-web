@@ -122,6 +122,44 @@ describe('Client.GUI version upgrade', () => {
         expect(raised).toContain('sysUninstallPackage:MedUI');
         expect(packages().map(p => [p.name, p.sourceUrl, p.sourceVersion])).toEqual([['MedUI', URL, '3']]);
     });
+
+    // A game whose interface updates itself from Lua offers it with
+    // {"upgrade": false} (cTelnet::parseGUIUpgradeDeclinedFromJSON): installed
+    // when missing, otherwise left alone at whatever version is offered.
+    describe('{"upgrade": false}', () => {
+        const offerWith = (version: string, upgrade: unknown) =>
+            (engine as unknown as EngineInternals).handleClientGuiInstall({ url: URL, version, upgrade });
+
+        it('still installs a package that is not installed', async () => {
+            await offerWith('1', false);
+            expect(mainText()).toContain("Downloading and installing package 'MedUI'");
+            expect(packages().map(p => [p.name, p.sourceVersion])).toEqual([['MedUI', '1']]);
+        });
+
+        it.each([false, 'false', ' False '])('leaves an installed copy alone at another version (upgrade %j)', async (upgrade) => {
+            await offer('1');
+            raised.length = 0;
+            await offerWith('2', upgrade);
+            expect(raised).toEqual([]);
+            expect(mainText()).not.toContain('Upgrading the GUI');
+            expect(packages().map(p => [p.name, p.sourceVersion])).toEqual([['MedUI', '1']]);
+        });
+
+        it('leaves a copy that reinstalled itself alone, though no version is recorded for it', async () => {
+            useAppStore.getState().installPackage(CONN, { name: 'MedUI', version: '1.0', installedAt: '' },
+                { scripts: [], aliases: [], triggers: [], timers: [], keys: [], buttons: [], warnings: [] });
+            await offerWith('3', false);
+            expect(raised).toEqual([]);
+            expect(mainText()).not.toContain('Upgrading the GUI');
+        });
+
+        it.each([true, 'true', 'no'])('upgrades as usual for upgrade %j', async (upgrade) => {
+            await offer('1');
+            await offerWith('2', upgrade);
+            expect(mainText()).toContain("Upgrading the GUI to new version '2' from version '1'");
+            expect(packages().map(p => [p.name, p.sourceVersion])).toEqual([['MedUI', '2']]);
+        });
+    });
 });
 
 describe('clientGuiPackageName', () => {

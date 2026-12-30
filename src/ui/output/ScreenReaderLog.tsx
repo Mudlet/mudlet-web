@@ -95,7 +95,16 @@ export function ScreenReaderLog({ session }: { session: MudSession }) {
         };
 
         const unsubscribe = session.events.on('message', (text, type) => {
-            const plain = screenReaderPlainText(text, type);
+            // silenceLine()/silenceText() from a trigger keep a game line, or
+            // part of it, from being spoken; the line still shows.
+            if (type === 'mud' && (session.lineSilencing || session.currentLineSilenced)) return;
+            let plain = screenReaderPlainText(text, type);
+            if (plain !== null && type === 'mud') {
+                for (const t of session.currentLineSilencedTexts) {
+                    if (t) plain = plain.split(t).join('');
+                }
+                if (!plain.trim()) plain = null;
+            }
             if (plain === null) return;
             pending.push(plain);
             if (!scheduled) { scheduled = true; queueMicrotask(flush); }

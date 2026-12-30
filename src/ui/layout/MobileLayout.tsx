@@ -4,6 +4,7 @@ import type { ScriptWindowRenderData } from '../windows/types';
 import type { WindowManager } from '../windows/WindowManager';
 import { ViewportSlot } from './ContentLayout';
 import { FloatingWindowLayer } from './FloatingWindowLayer';
+import { usePackageUi } from '../PackageUiContext';
 
 interface MobileLayoutProps {
     session: MudSession;
@@ -39,10 +40,15 @@ export function MobileLayout({ manager, windows, outputHost, commandBar }: Mobil
     // embedded mapper becomes a "Mapper" tab and its geometry is discarded.
     const overlays = windows.filter(w => manager.isMiniConsole(w.id));
 
+    // A package's window left out of the phone layout gets no tab, as a closed
+    // one has none; a mini-console left out keeps its box, undrawn.
+    const packageUi = usePackageUi();
+    const leftOut = (id: string) => packageUi?.hidden({ kind: 'window', name: id }) ?? false;
+
     // Selectable panels: visible, top-level, and not one of those overlays
     // (child miniconsoles render inside their parent panel either way).
     const panels = windows.filter(w =>
-        w.visible && !manager.isMiniConsole(w.id) && (!w.parent || w.parent === 'main'));
+        w.visible && !manager.isMiniConsole(w.id) && (!w.parent || w.parent === 'main') && !leftOut(w.id));
 
     const [activeView, setActiveView] = useState<string>(MAIN_VIEW);
 
@@ -110,6 +116,7 @@ export function MobileLayout({ manager, windows, outputHost, commandBar }: Mobil
                     manager={manager}
                     onDragStateChange={NOOP}
                     onTitlebarContextMenu={NOOP}
+                    concealed={leftOut}
                 />
             )}
         </div>

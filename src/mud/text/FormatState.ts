@@ -16,11 +16,13 @@ import {
     type LinkStateStyle,
     type UnderlineStyle,
 } from "./hyperlinkConfig";
-import { applyVisibility } from "./hyperlinkVisibility";
+import { applyVisibility, revealSpoiler, spoilerHidden } from "./hyperlinkVisibility";
 import { detachRow, detachRows } from "../../ui/output/outputRows";
+import { openMenuOnLongPress } from "../../ui/output/linkLongPress";
 import { appendCells, cellsToHtml, columnAfter } from "./cellRender";
 import { getControlCharacterMode } from "./controlCharacterMode";
 import { getExpectColorSpaceId } from "./colorSpaceId";
+import { isMacPlatform } from "../keybindings/qtKeys";
 
 /** Obey a Linux-console palette OSC (`ESC]P…` / `ESC]R`, see
  *  {@link parseOscPalette}) against the global colour tables. Palette changes
@@ -323,6 +325,16 @@ export class FormatState {
      *  for a 256-colour or 24-bit one. It decides one thing here: whether SGR 1
      *  makes the characters written bold (see {@link toCellSnapshot}). */
     private ansiColored = false;
+    /** Which of the sixteen ANSI colours the two foreground variants and the
+     *  background were taken from, if that is how they were chosen. A server's
+     *  `ESC]P`/`ESC]R` changes what those colours are, and desktop draws the
+     *  rest of the text in the colour as redefined — so a run already under way
+     *  is re-read from the palette (see {@link refreshPaletteColors}). The
+     *  background is remembered with the very object it was set to, so any other
+     *  write to the public field leaves it alone. */
+    private fgNormalIndex?: number;
+    private fgLightIndex?: number;
+    private bgIndexed?: { color: FormatColor; index: number };
 
     /** The foreground in force, both variants already resolved. */
     get foreground(): FormatColor | undefined {
@@ -339,6 +351,8 @@ export class FormatState {
         this.fgNormal = cloneColor(color);
         this.fgLight = cloneColor(color);
         this.fgIsDefault = color === undefined;
+        this.fgNormalIndex = undefined;
+        this.fgLightIndex = undefined;
     }
 
     constructor(initial?: FormatStateSnapshot) {
@@ -524,6 +538,8 @@ export class FormatState {
                     // merely covered over.
                     this.fgNormal = undefined;
                     this.fgLight = undefined;
+                    this.fgNormalIndex = undefined;
+                    this.fgLightIndex = undefined;
                     this.fgIsDefault = true;
                     this.ansiColored = false;
                     this.resolveForeground();
@@ -532,8 +548,14 @@ export class FormatState {
                     this.background = undefined;
                     break;
                 case 38:
-                case 48: {
+                case 48:
+                case 58: {
                     const isForeground = code === 38;
+                    // 58 is the underline colour, which Mudlet does not draw —
+                    // but it is spelled like the other two, and its arguments
+                    // must be stepped over the same way or `58;5;9` reads the 5
+                    // as blink.
+                    const draw = code !== 58;
                     // The `38;5;n` spelling puts each piece in its own
                     // parameter, so this reads the ones that follow — and only
                     // plain numbers count, since a sub-parameter group belongs
@@ -569,15 +591,16 @@ export class FormatState {
                         // is a zero — the same as writing `38;5;0`.
                         const index = present(2) ? at(2) : 0;
                         const color = index === undefined ? undefined : xtermColor(index);
-                        if (color) {
+                        if (color && draw) {
                             // decodeSGR38 and decodeSGR48 both clear
                             // mIsDefaultColor for an index below 16.
                             if (index! < 16) this.ansiColored = true;
                             // A colour chosen out of the 256-colour cube names
                             // itself exactly; there is no brighter twin to pick,
                             // so bold leaves it alone. Same for 24-bit below.
-                            if (isForeground) this.setForeground(color, color);
-                            else this.background = color;
+                            const ansi = index! < 16 ? index : undefined;
+                            if (isForeground) this.setForeground(color, color, ansi, ansi);
+                            else this.setBackground(color, ansi);
                         }
                         i += 2;
                     } else if (mode === 2) {
@@ -591,7 +614,8 @@ export class FormatState {
                             g: channel(3 + shift),
                             b: channel(4 + shift),
                         };
-                        if (isForeground) this.setForeground(color, color);
+                        if (!draw) { /* underline colour: not drawn */ }
+                        else if (isForeground) this.setForeground(color, color);
                         else this.background = color;
                         i += 4 + shift;
                     } else if (mode === 3 || mode === 4) {
@@ -624,17 +648,18 @@ export class FormatState {
                         this.setForeground(
                             {space: "hex", color: colorCodes.ansi.dark[code - 30]},
                             {space: "hex", color: colorCodes.ansi.bright[code - 30]},
+                            code - 30, code - 30 + 8,
                         );
                         this.ansiColored = true;
                     } else if (code >= 90 && code <= 97) {
                         // Already bright — bold has nothing brighter to reach for.
                         const bright: HexColor = {space: "hex", color: colorCodes.ansi.bright[code - 90]};
-                        this.setForeground(bright, bright);
+                        this.setForeground(bright, bright, code - 90 + 8, code - 90 + 8);
                         this.ansiColored = true;
                     } else if (code >= 40 && code <= 47) {
-                        this.background = {space: "hex", color: colorCodes.ansi.dark[code - 40]};
+                        this.setBackground({space: "hex", color: colorCodes.ansi.dark[code - 40]}, code - 40);
                     } else if (code >= 100 && code <= 107) {
-                        this.background = {space: "hex", color: colorCodes.ansi.bright[code - 100]};
+                        this.setBackground({space: "hex", color: colorCodes.ansi.bright[code - 100]}, code - 100 + 8);
                     }
                     break;
             }
@@ -710,9 +735,9 @@ export class FormatState {
      */
     private applyExtendedColorGroup(group: number[]): void {
         const isForeground = group[0] === 38;
-        const put = (color: FormatColor) => {
-            if (isForeground) this.setForeground(color, color);
-            else this.background = color;
+        const put = (color: FormatColor, ansi?: number) => {
+            if (isForeground) this.setForeground(color, color, ansi, ansi);
+            else this.setBackground(color, ansi);
         };
         if (group[1] === 5) {
             // A left-off index is a zero, one past the palette changes nothing.
@@ -720,7 +745,7 @@ export class FormatState {
             const color = xtermColor(index);
             if (!color) return;
             if (index < 16) this.ansiColored = true;
-            put(color);
+            put(color, index < 16 ? index : undefined);
         } else if (group[1] === 2) {
             put({space: "rgb", r: group[3] ?? 0, g: group[4] ?? 0, b: group[5] ?? 0});
         }
@@ -729,11 +754,39 @@ export class FormatState {
     /** Record a foreground and the colour bold should show instead of it, then
      *  resolve which of the two is in force. Pass the same colour twice when it
      *  has no brighter twin. */
-    private setForeground(normal: FormatColor, light: FormatColor): void {
+    private setForeground(normal: FormatColor, light: FormatColor, normalIndex?: number, lightIndex?: number): void {
         this.fgNormal = cloneColor(normal);
         this.fgLight = cloneColor(light);
+        this.fgNormalIndex = normalIndex;
+        this.fgLightIndex = lightIndex;
         this.fgIsDefault = false;
         this.resolveForeground();
+    }
+
+    /** Set the background, noting which ANSI colour it is when it is one. */
+    private setBackground(color: FormatColor, index?: number): void {
+        this.background = color;
+        this.bgIndexed = index === undefined ? undefined : { color, index };
+    }
+
+    /** Re-read the colours in force that were taken from the sixteen ANSI ones,
+     *  after a server's `ESC]P`/`ESC]R` has changed the palette: the rest of the
+     *  text is drawn in the colour as it now is (TBuffer::decodeOSC). Colours
+     *  named outright — 256-colour cube, 24-bit, a script's — are left as they
+     *  are, as is a default one. */
+    refreshPaletteColors(): void {
+        const ansi = (index: number): FormatColor =>
+            ({space: "hex", color: index < 8 ? colorCodes.ansi.dark[index] : colorCodes.ansi.bright[index - 8]});
+        if (!this.fgIsDefault) {
+            if (this.fgNormalIndex !== undefined) this.fgNormal = ansi(this.fgNormalIndex);
+            if (this.fgLightIndex !== undefined) this.fgLight = ansi(this.fgLightIndex);
+            this.resolveForeground();
+        }
+        if (this.bgIndexed && this.background === this.bgIndexed.color) {
+            const color = ansi(this.bgIndexed.index);
+            this.background = color;
+            this.bgIndexed = { color, index: this.bgIndexed.index };
+        }
     }
 
     /** Pick the variant the current bold state calls for. Mudlet writes each
@@ -922,9 +975,12 @@ function parseAnsiSegments(
                     }
                 } else {
                     // `ESC]P`/`ESC]R`: server-driven colour palette
-                    // redefinition. No text or state change — it retargets the
-                    // colour tables for the SGR runs that follow.
+                    // redefinition. It retargets the colour tables for the SGR
+                    // runs that follow, and the ANSI colour already in force:
+                    // the text after it is drawn in that colour as redefined.
+                    flush();
                     applyOscPalette(esc.oscPayload);
+                    state.refreshPaletteColors();
                 }
             }
             // Every other recognized sequence (non-OSC-8 OSC commands, cursor
@@ -1298,6 +1354,38 @@ export class AnsiAwareBuffer {
     /** Whether any segment carries an OSC 8 link with `visibility` settings.
      *  A cheap pre-check (no cloning, no grouping) for the concealment pass,
      *  which every stored line goes through. */
+    /** Whether any character carries an OSC 8 spoiler link. */
+    hasSpoilerLink(): boolean {
+        return this.segments.some(s => s.state?.hyperlink?.config?.spoiler === true);
+    }
+
+    /** Write `text` over the characters from `start` on, one for one, each
+     *  keeping the format it had — TBuffer masking a spoiler space for space
+     *  and putting its text back. Nothing past the end of the line is written. */
+    overwrite(start: number, text: string): this {
+        let pos = 0;
+        let changed = false;
+        for (let k = 0; k < this.segments.length; k++) {
+            const segment = this.segments[k];
+            const segEnd = pos + segment.text.length;
+            const from = Math.max(start, pos);
+            const to = Math.min(start + text.length, segEnd);
+            if (from < to) {
+                // A fresh segment: another buffer may share this one's object.
+                this.segments[k] = {
+                    ...segment,
+                    text: segment.text.slice(0, from - pos) + text.slice(from - start, to - start)
+                        + segment.text.slice(to - pos),
+                };
+                changed = true;
+            }
+            pos = segEnd;
+            if (pos >= start + text.length) break;
+        }
+        if (changed) this._textCache = null;
+        return this;
+    }
+
     hasVisibilityLink(): boolean {
         return this.segments.some(s => s.state?.hyperlink?.config?.visibility !== undefined);
     }
@@ -1789,6 +1877,9 @@ export class AnsiAwareBuffer {
                         element.addEventListener('mousedown', (e) => {
                             if (e.button !== 0) return;
                             e.preventDefault();
+                            // A Mac's Control-click is a right-click: the
+                            // browser sends this press, then contextmenu.
+                            if (e.ctrlKey && isMacPlatform()) return;
                             if (e.detail >= 2 && e.detail % 2 === 0) return;
                             link.onClick!(e);
                         });
@@ -1813,6 +1904,7 @@ export class AnsiAwareBuffer {
                     e.stopPropagation();
                     link.onContextMenu?.(e);
                 });
+                if (link.onContextMenu) openMenuOnLongPress(element);
                 if (link.onMouseEnter) {
                     element.addEventListener('mouseenter', (e) => { link.onMouseEnter!(e); });
                 }
@@ -1879,7 +1971,11 @@ export class AnsiAwareBuffer {
                 // interaction reveals it. The reveal click is swallowed (capture
                 // phase, before the activate handler); once revealed, clicks fall
                 // through to the link's primary action. Keyboard-safe via Enter/Space.
-                if (link.config?.spoiler) {
+                // A stored line holds a spoiler's text as spaces until then
+                // (maskSpoilers); the reveal writes it back and redraws the
+                // line, which then finds the spoiler revealed.
+                const spoilerConfig = link.config;
+                if (spoilerConfig?.spoiler && spoilerHidden(spoilerConfig)) {
                     const fgSrc = linkStyle?.foreground ?? (state.inverse ? state.background : state.foreground);
                     const block = fgSrc ? this.colorToHex(fgSrc) : "#888888";
                     initialCss = `${baseCss}; color: transparent; background-color: ${block}`;
@@ -1889,6 +1985,7 @@ export class AnsiAwareBuffer {
                         revealed = true;
                         element.style.cssText = baseCss;
                         element.dataset.spoiler = "shown";
+                        revealSpoiler(spoilerConfig);
                     };
                     element.addEventListener("click", (e) => {
                         if (!revealed) { e.preventDefault(); e.stopImmediatePropagation(); reveal(); }

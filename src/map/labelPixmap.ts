@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer';
-import { zlibSync } from 'fflate';
+import { unzlibSync, zlibSync } from 'fflate';
 import type { MudletLabel, MudletMap } from 'mudlet-map-binary-reader';
 
 /**
@@ -142,7 +142,8 @@ function imageLabelSize(width: number, height: number, zoom: number): { w: numbe
  * saveJsonMap carry the picture and never the path.
  *
  * Built synchronously, since createMapImageLabel answers at once:
- *  - a PNG file is that data already and is kept as it is;
+ *  - a PNG is decoded and scaled here, and kept byte for byte when it is
+ *    already the pixmap's size (or is one this reader cannot decode);
  *  - an XPM (text, so a script can write one) is read and scaled here;
  *  - a missing or empty file is the bare transparent pixmap, as on desktop.
  * Any other format needs the browser to decode it, which is asynchronous:
@@ -152,8 +153,14 @@ function imageLabelSize(width: number, height: number, zoom: number): { w: numbe
 export function imageLabelPixmap(
     bytes: Uint8Array | null, width: number, height: number, zoom: number,
 ): { pixmap: string; pending?: Promise<string | null> } {
-    if (bytes && isPng(bytes)) return { pixmap: Buffer.from(bytes).toString('base64') };
     const { w, h } = imageLabelSize(width, height, zoom);
+    if (bytes && isPng(bytes)) {
+        // Desktop paints the image scaled into the label's pixmap; a PNG this
+        // reader cannot decode (interlaced, an odd bit depth) is kept as it is.
+        const png = w >= 1 && h >= 1 ? readPng(bytes) : null;
+        if (!png || (png.width === w && png.height === h)) return { pixmap: Buffer.from(bytes).toString('base64') };
+        return { pixmap: encodePngBase64(scaleRgba(png, w, h), w, h) };
+    }
     // A null QPixmap: nothing to draw into, and nothing written for it.
     if (!(w >= 1 && h >= 1)) return { pixmap: '' };
     const xpm = bytes ? readXpm(bytes) : null;
@@ -184,6 +191,97 @@ async function decodeImageLabelPixmap(bytes: Uint8Array, w: number, h: number): 
 }
 
 interface Rgba { width: number; height: number; data: Uint8Array }
+
+/**
+ * A non-interlaced PNG of 8 or 16 bits per sample (or a palette of 1-8 bits)
+ * as RGBA, decoded synchronously; null for anything else, which the caller
+ * then keeps as it is.
+ */
+export function readPng(bytes: Uint8Array): Rgba | null {
+    if (!isPng(bytes)) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let width = 0, height = 0, depth = 0, colorType = -1, interlace = 0;
+    let palette: Uint8Array | null = null;
+    let trns: Uint8Array | null = null;
+    const idat: Uint8Array[] = [];
+    for (let at = 8; at + 8 <= bytes.length;) {
+        const length = view.getUint32(at);
+        const type = String.fromCharCode(bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]);
+        const data = bytes.subarray(at + 8, at + 8 + length);
+        if (type === 'IHDR' && data.length >= 13) {
+            width = view.getUint32(at + 8);
+            height = view.getUint32(at + 12);
+            depth = data[8];
+            colorType = data[9];
+            interlace = data[12];
+        } else if (type === 'PLTE') palette = data;
+        else if (type === 'tRNS') trns = data;
+        else if (type === 'IDAT') idat.push(data);
+        else if (type === 'IEND') break;
+        at += 12 + length;
+    }
+    const channels = ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[colorType];
+    const depthOk = colorType === 3 ? [1, 2, 4, 8].includes(depth) : depth === 8 || depth === 16;
+    if (!channels || !depthOk || interlace !== 0 || width < 1 || height < 1 || width * height > 4096 * 4096) return null;
+    if (colorType === 3 && !palette) return null;
+    let raw: Uint8Array;
+    try {
+        raw = unzlibSync(idat.length === 1 ? idat[0] : Uint8Array.from(Buffer.concat(idat)));
+    } catch {
+        return null;
+    }
+    const bitsPerPixel = channels * depth;
+    const stride = Math.ceil(width * bitsPerPixel / 8);
+    const bpp = Math.max(1, bitsPerPixel >> 3);
+    if (raw.length < (stride + 1) * height) return null;
+    const out = new Uint8Array(width * height * 4);
+    let prev = new Uint8Array(stride);
+    const sample = (line: Uint8Array, x: number, c: number): number => {
+        if (depth === 16) return line[(x * channels + c) * 2];
+        if (depth === 8) return line[x * channels + c];
+        const bit = x * depth;
+        return (line[bit >> 3] >> (8 - depth - (bit & 7))) & ((1 << depth) - 1);
+    };
+    for (let y = 0; y < height; y++) {
+        const filter = raw[y * (stride + 1)];
+        const line = raw.slice(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+        for (let i = 0; i < stride; i++) {
+            const a = i >= bpp ? line[i - bpp] : 0;
+            const b = prev[i];
+            const c = i >= bpp ? prev[i - bpp] : 0;
+            let add = 0;
+            if (filter === 1) add = a;
+            else if (filter === 2) add = b;
+            else if (filter === 3) add = (a + b) >> 1;
+            else if (filter === 4) {
+                const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+                add = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+            } else if (filter !== 0) return null;
+            line[i] = (line[i] + add) & 0xff;
+        }
+        for (let x = 0; x < width; x++) {
+            const o = (y * width + x) * 4;
+            if (colorType === 3) {
+                const index = sample(line, x, 0);
+                out[o] = palette![index * 3] ?? 0;
+                out[o + 1] = palette![index * 3 + 1] ?? 0;
+                out[o + 2] = palette![index * 3 + 2] ?? 0;
+                out[o + 3] = trns && index < trns.length ? trns[index] : 255;
+            } else if (colorType === 0 || colorType === 4) {
+                const g = sample(line, x, 0);
+                out[o] = out[o + 1] = out[o + 2] = g;
+                out[o + 3] = colorType === 4 ? sample(line, x, 1) : 255;
+            } else {
+                out[o] = sample(line, x, 0);
+                out[o + 1] = sample(line, x, 1);
+                out[o + 2] = sample(line, x, 2);
+                out[o + 3] = colorType === 6 ? sample(line, x, 3) : 255;
+            }
+        }
+        prev = line;
+    }
+    return { width, height, data: out };
+}
 
 /** Nearest-neighbour scale, as QPixmap::scaled does by default (Qt::FastTransformation). */
 function scaleRgba(src: Rgba, w: number, h: number): Uint8Array {

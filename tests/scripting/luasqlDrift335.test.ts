@@ -63,10 +63,13 @@ class StubVFS {
         this.observer?.(a, 'remove');
         this.observer?.(b, 'remove');
     }
-    stat(p: string): { type: 'file' | 'dir'; size: number } | null {
+    // The times matter once anything reaches lfs.attributes (io.exists does, and
+    // DB.lua calls it on every open since it learned the 4.18 file names).
+    stat(p: string): { type: 'file' | 'dir'; size: number; mtime: Date; atime: Date; ctime: Date } | null {
         const abs = this.read(this.resolvePath(p));
-        if (this.files.has(abs)) return { type: 'file', size: this.files.get(abs)!.byteLength };
-        return this.dirs.has(abs) ? { type: 'dir', size: 0 } : null;
+        const t = new Date(0);
+        if (this.files.has(abs)) return { type: 'file', size: this.files.get(abs)!.byteLength, mtime: t, atime: t, ctime: t };
+        return this.dirs.has(abs) ? { type: 'dir', size: 0, mtime: t, atime: t, ctime: t } : null;
     }
 }
 

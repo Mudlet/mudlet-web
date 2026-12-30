@@ -20,7 +20,7 @@ import {AnsiAwareBuffer, computeTrailingState} from '../mud/text/FormatState';
 import {HyperlinkPresetRegistry} from '../mud/text/hyperlinkConfig';
 import {HyperlinkVisibilityController} from '../mud/text/hyperlinkVisibility';
 import type {MspCommand, MxpLink} from '../mud/protocol';
-import {MxpParser, splitMxpResultLines} from '../mud/protocol';
+import {MxpParser, splitMxpResultLines, type MxpLineEnd} from '../mud/protocol';
 import {ScriptingAPI, type InstallOutcome} from './ScriptingAPI';
 import { KNOWN_ITEM_TYPES, type EngineHost, type TempComplexTriggerSpec } from './EngineHost';
 import { ItemIdSequence } from '../mud/ItemIdSequence';
@@ -99,9 +99,9 @@ import {rewriteVfsUrlsInCss} from './vfs/cssRewrite';
 import {rewriteVfsUrlsInHtml} from './vfs/htmlRewrite';
 import {MapOpenNotifier} from './MapOpenNotifier';
 import {installPackageFonts, refreshPackageFonts} from '../import/packageFonts';
-import {installPackageFromBytes, moduleXmlAbsolutePath, prepareModuleInstallFromVfsPath, preparePackageInstall, reloadModuleFromVfs, uninstallPackageFiles} from '../import/packageInstaller';
+import {installPackageFromBytes, moduleXmlAbsolutePath, packageConfigSource, prepareModuleInstallFromVfsPath, preparePackageInstall, profileKeepsItsOwnDataIn, reloadModuleFromVfs, uninstallPackageFiles} from '../import/packageInstaller';
 import type {MudletImportResult} from '../import/mudletXmlImport';
-import {clientGuiDeclinesBaseUi, clientGuiPackageName, downloadFromUrl, filenameFromUrl, isClientGuiRedelivery, parseClientGuiPayload, parseClientMapPayload} from '../import/remotePackageInstall';
+import {clientGuiDeclinesBaseUi, clientGuiDeclinesUpgrade, clientGuiPackageName, downloadFromUrl, filenameFromUrl, isClientGuiRedelivery, parseClientGuiPayload, parseClientMapPayload} from '../import/remotePackageInstall';
 import {ensureDefaultPackages} from '../import/defaultPackages';
 import {serializeMudletXml, type SerializeInput} from '../import/mudletXmlExport';
 import {desktopProfileFileUpdates, isMudletProfileVfs, linkedConnectionFilesChanged, readNewestParseableXml} from '../import/mudletLink';
@@ -126,11 +126,26 @@ const EMPTY_PROFILE_XML =
     + '<MudletPackage version="1.001"><HostPackage><Host></Host></HostPackage></MudletPackage>';
 import type {PackageManifest} from '../storage/schema';
 import {DEFAULT_CMD_LINE_HOST, type CmdLineHost} from '../ui/cmdline/subCommandLine';
+import {packagesOfCaller, type CallerFrame} from './packagesOfCaller';
+import {declaresMobile} from '../ui/PackageUi';
 
 /** Mirrors `debugMspEnabled` in MudClient.ts — same `mudlet.debugMsp`
  *  localStorage gate, duplicated here because the engine and the client
  *  don't share a debug-flags module. Toggle in the browser console:
  *  `localStorage.setItem('mudlet.debugMsp', '1')`. */
+/** A `Client.GUI` offer the profile has taken up. */
+interface GuiOffer {
+    url: string;
+    version: string;
+    /** The download's file name, which is what tells two offers of the same
+     *  package from offers of two packages. */
+    fileName: string;
+    /** `{"upgrade": false}`: install it only when it is missing. */
+    upgradeDeclined: boolean;
+    /** Called once the offer is dealt with, whichever way it went. */
+    settle: () => void;
+}
+
 /** A Client.Media.Play still fetching its file, and what Updates sent
  *  meanwhile changed about it. */
 class PendingGmcpPlay {
@@ -461,6 +476,11 @@ export class ScriptingEngine implements EngineHost {
     // subsequent lines inherit that colour until the next SGR — without a
     // persistent carry, a blank line or frame boundary drops the colour.
     private mudCarryState: FormatStateSnapshot | undefined = undefined;
+    /** The game's line still being written: the last visual line of a line
+     *  whose newline a `<NOBR>` had ignored, or the unfinished line text fed
+     *  locally carries on — TBuffer's mMudLine. The next MUD line is appended
+     *  to it before its triggers run. */
+    private openMudLine: { buffer: AnsiAwareBuffer; plain: string } | null = null;
     // The protocols negotiated on the live connection, by the name Mudlet
     // gives them in sysProtocolEnabled/sysProtocolDisabled. The negotiator
     // announces each one coming and going; this set is what the symmetric
@@ -726,6 +746,18 @@ export class ScriptingEngine implements EngineHost {
         // exists, …) have no engine behind them. Every field those methods read
         // is assigned above, and nothing calls them synchronously from here.
         this.api.setHost(this);
+        session.packageUi.setPolicy({
+            declaresMobile: pkg => declaresMobile(this.packageOrModuleInfo(pkg).mobile),
+            shownAnyway: pkg =>
+                selectProfileField(useAppStore.getState(), connectionId, 'packageUiShown')?.includes(pkg) ?? false,
+        });
+        this.unsubs.push(useAppStore.subscribe((state, prev) => {
+            if (state.connectionPackages[connectionId] !== prev.connectionPackages[connectionId]
+                || state.connectionProfile[connectionId]?.packageUiShown
+                    !== prev.connectionProfile[connectionId]?.packageUiShown) {
+                session.packageUi.policyChanged();
+            }
+        }));
         // A trigger pattern that fails to compile is reported the way Mudlet
         // reports it (TTrigger::setRegexCodeList, src/TTrigger.cpp:144-153):
         // into the error log, tagged with the owning trigger so the Errors tab
@@ -790,6 +822,7 @@ export class ScriptingEngine implements EngineHost {
         // stage its bytes in the profile VFS and then raise sysDropEvent with a
         // path the bundled packageDrop handler can read.
         session.windows.onFileDrop = (file, x, y, id) => { void this.stageDroppedFile(file, x, y, id); };
+        session.windows.onMxpFrameResized = (id, width, height) => this.api.mxpFrameResized(id, width, height);
         // Mudlet's media events all carry the same five arguments (TMedia.cpp,
         // mediaStarted/mediaFinished): the source URL's filename, its path, the
         // media type, and the key and tag the playback was given. Scripts index
@@ -1723,10 +1756,11 @@ export class ScriptingEngine implements EngineHost {
     }
 
     /**
-     * In-memory custom info fields set via setPackageInfo / setModuleInfo. These
-     * mirror Mudlet's mPackageInfo / mModuleInfo — volatile string→string maps
-     * that overlay the manifest-derived fields, repopulated by scripts as
-     * needed (Mudlet itself loses them on restart too).
+     * In-memory custom info fields set via setModuleInfo, and via
+     * setPackageInfo for a package still being installed. These mirror
+     * Mudlet's mModuleInfo — volatile string→string maps that overlay the
+     * manifest-derived fields. An installed package's details are saved to its
+     * config.lua instead (see setInfoField).
      */
     private packageInfoOverrides = new Map<string, Map<string, string>>();
     private moduleInfoOverrides = new Map<string, Map<string, string>>();
@@ -1791,9 +1825,31 @@ export class ScriptingEngine implements EngineHost {
         if (key === 'mpackage' && value !== name) {
             return `'mpackage' is the name ${kind} '${name}' is installed under and cannot be changed`;
         }
+        // An installed package keeps its details in its config.lua, which is
+        // what a profile reads them back from as it loads, so a detail is set
+        // by saving it there — and is not set at all when it cannot be saved.
+        // A package from a plain XML file has no config.lua, and gets one
+        // naming it. (A module's details, and those set while a package is
+        // still being installed, stay in memory, as desktop's do.)
+        if (kind === 'package' && manifest !== undefined && manifest.kind !== 'module') {
+            const details = { ...(manifest.declaredInfo ?? { mpackage: name }), [key]: value };
+            const vfs = this.vfs;
+            if (vfs && !profileKeepsItsOwnDataIn(name)) {
+                try {
+                    vfs.writeFile(`${vfs.profilePath}/${name}/config.lua`, packageConfigSource(name, details));
+                } catch (err) {
+                    const reason = err instanceof Error ? err.message : String(err);
+                    return `could not save the details of package '${name}': ${reason}`;
+                }
+            }
+            useAppStore.getState().updatePackageManifest(this.connectionId, name, { declaredInfo: details });
+            overrides.get(name)?.delete(key);
+            return null;
+        }
         let ov = overrides.get(name);
         if (!ov) { ov = new Map(); overrides.set(name, ov); }
         ov.set(key, value);
+        if (key === 'mobile') this.session.packageUi.policyChanged();
         return null;
     }
 
@@ -3061,10 +3117,13 @@ export class ScriptingEngine implements EngineHost {
         if (!baseUrl && debug) console.debug(`${logPrefix} no announced base URL — guessing ${effectiveBase}`);
         let downloadUrl: string;
         try {
-            // URL() treats `base` as a file when it has no trailing slash, so
-            // normalise: `http://x/sounds` + `zap.wav` → `http://x/sounds/zap.wav`.
+            // Appended, as TMedia::parseUrl appends it, rather than resolved
+            // against the base: `http://x/sounds` + `zap.wav` is
+            // `http://x/sounds/zap.wav`, and a base with a query keeps it in
+            // front of the name (`.../query?set=1/zap.wav`), where URL
+            // resolution would drop the query and the last path segment.
             const base = effectiveBase.endsWith('/') ? effectiveBase : `${effectiveBase}/`;
-            downloadUrl = new URL(cleanFile, base).toString();
+            downloadUrl = new URL(base + cleanFile).toString();
         } catch {
             if (debug) console.debug(`${logPrefix} invalid base URL "${baseUrl}"`);
             return null;
@@ -3361,33 +3420,147 @@ export class ScriptingEngine implements EngineHost {
         }
     }
 
+    /** Raise gmcp.Char, gmcp.Char.Items, gmcp.Char.Items.List for an incoming
+     *  "Char.Items.List", each with the leaf's full key (parseJSON's events). */
+    private emitGmcpEvents(path: string): void {
+        const fullKey = `gmcp.${path}`;
+        let token = 'gmcp';
+        for (const segment of path.split('.')) {
+            token += `.${segment}`;
+            this.emit(token, [fullKey]);
+        }
+    }
+
     /** Mudlet's `mAcceptServerGUI` — the profile's `allowMudPackageInstall`,
      *  where undefined means allowed. */
     private serverGuiAccepted(): boolean {
         return useAppStore.getState().connectionProfile[this.connectionId]?.allowMudPackageInstall !== false;
     }
 
-    private async handleClientGuiInstall(value: unknown): Promise<void> {
+    /** The `Client.GUI` package being downloaded and installed. */
+    private guiInstall: { offer: GuiOffer; downloading: boolean; abort: AbortController } | null = null;
+    /** `Client.GUI` offers made while another package was on its way, so they
+     *  install one after the other in the order offered: a game may offer
+     *  several at once, say its interface and a mapper
+     *  (cTelnet::mWaitingGUIPackages). */
+    private waitingGuiOffers: GuiOffer[] = [];
+
+    /**
+     * Act on a `Client.GUI` offer (cTelnet::handleGUIPackageOffer). Resolves
+     * once the offer is dealt with: installed, failed, not wanted, or replaced
+     * by a later offer of the same package.
+     */
+    private handleClientGuiInstall(value: unknown): Promise<void> {
         const parsed = parseClientGuiPayload(value);
-        if (!parsed) return;
-        const { url, version } = parsed;
+        if (!parsed) return Promise.resolve();
 
         // Per-profile opt-out. handleClientGui already dropped the offer, as
         // Mudlet does without a word; this keeps the install itself honest.
-        if (!this.serverGuiAccepted()) return;
+        if (!this.serverGuiAccepted()) return Promise.resolve();
 
-        // Already installed, and the server names no newer delivery revision →
-        // no-op. Compared against sourceVersion (what the server said last
-        // time), never the package's own version — see isClientGuiRedelivery.
+        return new Promise(settle => {
+            const offer: GuiOffer = {
+                ...parsed,
+                fileName: filenameFromUrl(parsed.url),
+                upgradeDeclined: clientGuiDeclinesUpgrade(value),
+                settle,
+            };
+            // Whatever the game offered before for this package, the latest
+            // offer stands.
+            this.waitingGuiOffers = this.waitingGuiOffers.filter(waiting => {
+                if (waiting.fileName !== offer.fileName) return true;
+                waiting.settle();
+                return false;
+            });
+            if (!this.guiOfferWanted(offer)) {
+                settle();
+                return;
+            }
+            const running = this.guiInstall;
+            if (running?.downloading && running.offer.fileName === offer.fileName) {
+                // The package being downloaded, offered again: start over.
+                this.guiInstall = null;
+                running.abort.abort();
+                running.offer.settle();
+                this.waitingGuiOffers.unshift(offer);
+            } else {
+                this.waitingGuiOffers.push(offer);
+            }
+            this.startNextGuiInstall();
+        });
+    }
+
+    /** The installed copy of the package an offer is for, if any. */
+    private installedGui(offer: GuiOffer): PackageManifest | undefined {
         // Found by its URL, or else by the name desktop derives from that URL,
         // which is how desktop finds it: a package the player installed by hand
         // is then upgraded (from version -1, nothing having been recorded)
         // rather than installed over.
         const installed = useAppStore.getState().connectionPackages[this.connectionId] ?? [];
-        const urlName = clientGuiPackageName(url);
-        const existing = installed.find(p => p.sourceUrl === url)
+        const urlName = clientGuiPackageName(offer.url);
+        return installed.find(p => p.sourceUrl === offer.url)
             ?? installed.find(p => p.kind !== 'module' && p.name === urlName);
-        if (isClientGuiRedelivery(existing, version)) return;
+    }
+
+    private guiOfferWanted(offer: GuiOffer): boolean {
+        // Already installed, and the server names no newer delivery revision →
+        // no-op. Compared against sourceVersion (what the server said last
+        // time), never the package's own version — see isClientGuiRedelivery.
+        const existing = this.installedGui(offer);
+        if (isClientGuiRedelivery(existing, offer.version)) return false;
+        // {"upgrade": false}: a game whose interface updates itself from Lua
+        // wants it installed when missing and otherwise left alone — the
+        // package's own reinstall resets the recorded version, so without
+        // this the next offer would replace the updated copy
+        // (cTelnet::parseGUIUpgradeDeclinedFromJSON).
+        return !(existing && offer.upgradeDeclined);
+    }
+
+    /** Lets the downloaded package a profile save is holding back go ahead
+     *  (cTelnet::mGUIPackageAwaitsInstall). */
+    private heldGuiInstall: (() => void) | null = null;
+
+    /** Carry on with what a profile save held up: the package waiting to be
+     *  installed, or an upgrade waiting to start. */
+    private resumeGuiInstalls(): void {
+        const held = this.heldGuiInstall;
+        this.heldGuiInstall = null;
+        held?.();
+        this.startNextGuiInstall();
+    }
+
+    /** Take up the next waiting `Client.GUI` offer, unless one is still on its
+     *  way (cTelnet::startNextGUIPackageDownload). */
+    private startNextGuiInstall(): void {
+        if (this.disposed || !this.serverGuiAccepted()) {
+            for (const offer of this.waitingGuiOffers) offer.settle();
+            this.waitingGuiOffers = [];
+        }
+        while (!this.guiInstall && this.waitingGuiOffers.length > 0) {
+            // The old copy of an upgraded package cannot be removed while the
+            // profile is being saved, as it is after an install. The end of the
+            // save comes back here (profileSaveEnded).
+            if (this.profileSaveInFlight && this.installedGui(this.waitingGuiOffers[0])) return;
+            const offer = this.waitingGuiOffers.shift()!;
+            // It may have been installed some other way while it waited.
+            if (!this.guiOfferWanted(offer)) {
+                offer.settle();
+                continue;
+            }
+            const run = { offer, downloading: true, abort: new AbortController() };
+            this.guiInstall = run;
+            void this.installGuiOffer(run).finally(() => {
+                offer.settle();
+                if (this.guiInstall !== run) return;
+                this.guiInstall = null;
+                this.startNextGuiInstall();
+            });
+        }
+    }
+
+    private async installGuiOffer(run: NonNullable<ScriptingEngine['guiInstall']>): Promise<void> {
+        const { url, version, fileName } = run.offer;
+        const existing = this.installedGui(run.offer);
 
         const vfs = this.vfs;
         if (!vfs) {
@@ -3410,23 +3583,35 @@ export class ScriptingEngine implements EngineHost {
             }
         }
 
-        const displayName = filenameFromUrl(url).replace(/\.[^.]+$/, '') || 'package';
+        const displayName = fileName.replace(/\.[^.]+$/, '') || 'package';
         this.postMainMessage(`[ INFO ]  - Downloading and installing package '${displayName}' (url='${url}').`);
 
         let bytes: Uint8Array;
         try {
-            bytes = await downloadFromUrl(url, this.proxyUrlGetter());
+            bytes = await downloadFromUrl(url, this.proxyUrlGetter(), run.abort.signal);
         } catch (err) {
+            // Called off for a newer offer of the same package.
+            if (this.guiInstall !== run) return;
             // cTelnet::slot_replyFinished posts this whether or not the profile
             // shows script errors in main: the game's offer failed, not a script.
             const msg = err instanceof Error ? err.message : String(err);
             this.postMainMessage(`[ WARN ]  - Package download failed from '${url}', reason: ${msg}`);
             return;
         }
+        if (this.guiInstall !== run || this.disposed) return;
+        run.downloading = false;
+
+        // A package that arrives while the profile is being saved is installed
+        // once the save is over, and holds up the offers behind it until then
+        // (cTelnet::installDownloadedGUIPackage). Another save may have started
+        // by the time this runs again.
+        while (this.profileSaveInFlight) {
+            await new Promise<void>(resolve => { this.heldGuiInstall = resolve; });
+            if (this.disposed) return;
+        }
 
         try {
-            const filename = filenameFromUrl(url);
-            const { manifest, data } = installPackageFromBytes(filename, bytes, vfs);
+            const { manifest, data } = installPackageFromBytes(fileName, bytes, vfs);
             const finalManifest: PackageManifest = {
                 ...manifest,
                 sourceUrl: url,
@@ -3480,8 +3665,9 @@ export class ScriptingEngine implements EngineHost {
      * into the map store, and raise `sysMapDownloadEvent` once it has parsed
      * successfully. Like Mudlet, `.xml` locations go through the XML map
      * importer and everything else through the binary `.dat` reader.
+     * `onlyIfEmpty` leaves a map that gained rooms during the download alone.
      */
-    async downloadMap(remoteUrl?: string): Promise<boolean> {
+    async downloadMap(remoteUrl?: string, onlyIfEmpty = false): Promise<boolean> {
         if (this.mapDownloadRunning) {
             this.session.events.emit('message',
                 mudletWarn('a map download is already in progress — wait for it to complete before retrying'),
@@ -3506,6 +3692,11 @@ export class ScriptingEngine implements EngineHost {
             } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
                 this.api.printError(`[downloadMap] download failed: ${msg}`);
+                return false;
+            }
+            if (onlyIfEmpty && !this.session.windows.mapStore.isEmpty()) {
+                this.session.events.emit('message',
+                    mudletInfo('... map downloaded but not used, as your map has rooms now.'), 'info', Date.now());
                 return false;
             }
             this.session.events.emit('message',
@@ -3533,6 +3724,24 @@ export class ScriptingEngine implements EngineHost {
         }
     }
 
+    /**
+     * Mudlet Host::downloadOfferedMapOnce: the first map the game offers downloads
+     * by itself, if the profile's map has no rooms. Decided once per profile,
+     * whichever way it goes; the map panel's Download button stays for later.
+     */
+    private downloadOfferedMapOnce(): void {
+        const { windows } = this.session;
+        const state = useAppStore.getState();
+        if (!windows.mmpMapLocation || state.connectionProfile[this.connectionId]?.offeredMapDecided) return;
+        // Left undecided, for a later offer.
+        if (this.mapDownloadRunning || windows.getMapLoadProgress()) return;
+        // A stored map that could not be read looks empty, and a download would
+        // overwrite the only copy.
+        if (windows.lastMapLoadError) return;
+        state.patchConnectionProfile(this.connectionId, { offeredMapDecided: true });
+        if (windows.mapStore.isEmpty()) void this.downloadMap(undefined, true);
+    }
+
     /** The script whose body is running right now (Host's mRunningScript): its
      *  chunk name and the package or module it came with ('' for the profile). */
     private runningScript: { chunk: string; owner: string } | null = null;
@@ -3551,14 +3760,38 @@ export class ScriptingEngine implements EngineHost {
      * for someone else is theirs.
      */
     packageOfCaller(source: string, isMain: boolean, calledFromMain: boolean): string {
+        const owners = this.ownersOfFrame(source, isMain, calledFromMain);
+        return owners.size === 1 ? [...owners][0] : '';
+    }
+
+    /** Every package or module that could own a frame's code, desktop's
+     *  ownersOfFrame: of same-named items, the running script owns its body
+     *  and what that body calls directly. */
+    private ownersOfFrame(source: string, isMain: boolean, calledFromMain: boolean): Set<string> {
         const running = this.runningScript;
-        if (running && source === running.chunk && isMain) return running.owner;
+        if (running && source === running.chunk && isMain) return new Set([running.owner]);
         const owners = this.ownersOfChunk(source);
-        if (owners.size === 1) return [...owners][0];
         if (owners.size > 1 && running && source === running.chunk && owners.has(running.owner) && calledFromMain) {
-            return running.owner;
+            return new Set([running.owner]);
         }
-        return '';
+        return owners;
+    }
+
+    /** The packages that made what the Lua code on `frames` asked for; see packagesOfCaller.ts. */
+    packagesOfCaller(frames: readonly CallerFrame[]): string[] {
+        return packagesOfCaller(frames, {
+            ownersOfFrame: (source, isMain, calledFromMain) => this.ownersOfFrame(source, isMain, calledFromMain),
+            dependenciesOf: pkg => (this.packageOrModuleInfo(pkg).dependencies ?? '')
+                .split(',').map(d => d.trim()).filter(d => d !== ''),
+        });
+    }
+
+    /** A name's details as getPackageInfo has them, else getModuleInfo's, as
+     *  desktop's package exporter reads them for a name that is both. */
+    private packageOrModuleInfo(name: string): Record<string, string> {
+        const pkg = this.getPackageInfo(name);
+        if (Object.keys(pkg).length > 0) return pkg;
+        return (this.getModuleInfoRecord(name) ?? {}) as Record<string, string>;
     }
 
     /**
@@ -3635,15 +3868,14 @@ export class ScriptingEngine implements EngineHost {
     /**
      * Lua `uninstallPackage(name)`: why it would not, or null once it has
      * (TLuaInterpreter::uninstallPackage). Whether the package is installed is
-     * asked first — retrying one that is not never works, so a running save is
-     * not the reason to give for it — and an installed one is refused only
-     * while a profile save is running. A save a handler starts once the
-     * uninstall is under way is no reason to abandon it.
+     * asked first. A profile save that is running is waited out first
+     * (Host::waitForProfileSave), as an install waits one out, and a save a
+     * handler starts once the uninstall is under way is no reason to abandon it.
      */
     uninstallPackageFromScript(packageName: string): string | null {
         const manifest = this.findManifest(packageName);
         if (!manifest || manifest.kind === 'module') return `package '${packageName}' is not installed`;
-        if (this.profileSaveInFlight) return 'a profile save is in progress, try again once it has finished';
+        this.waitOutProfileSave();
         return this.uninstallPackageByName(packageName) ? null : `package '${packageName}' cannot be uninstalled`;
     }
 
@@ -3808,7 +4040,7 @@ export class ScriptingEngine implements EngineHost {
         this.timerEngine.addTemp(0, () => {
             if (generation !== this.profileSaveGeneration) return;
             this.profileSaveInFlight = false;
-            this.runPostponedReloads();
+            this.profileSaveEnded();
         });
     }
 
@@ -3827,7 +4059,17 @@ export class ScriptingEngine implements EngineHost {
         this.profileSaveGeneration++;
         // The save's own completions are delivered by the wait, and the
         // reloads it held up are among them (Host::profileSaveFinished).
+        this.profileSaveEnded();
+    }
+
+    /** What a running profile save held up goes ahead now (Host::profileSaveFinished). */
+    private profileSaveEnded(): void {
         this.runPostponedReloads();
+        // On a later pass, as desktop's queued connection is: a script may be
+        // waiting this save out, and an upgrade removes a package.
+        if (this.heldGuiInstall || this.waitingGuiOffers.length > 0) {
+            this.timerEngine.addTemp(0, () => this.resumeGuiInstalls());
+        }
     }
 
     private saveAfterPackageChangePending = false;
@@ -4713,7 +4955,7 @@ export class ScriptingEngine implements EngineHost {
             delta: spec.delta,
             isFilter: spec.isFilter,
             highlight: spec.highlight,
-        }, { id: this.allocateItemId(), uncompiled: spec.uncompiled, onFree: spec.onFree });
+        }, { id: this.allocateItemId(), uncompiled: spec.uncompiled, onFree: spec.onFree, onLineDone: spec.onLineDone });
     }
 
     /**
@@ -5537,7 +5779,7 @@ export class ScriptingEngine implements EngineHost {
 
     /** Hand the API a startLogging hook. Wired by ProfileSession, which owns
      *  the actual SessionLogger lifecycle. */
-    setLoggingToggler(fn: ((enabled: boolean, format: LogFormat) => boolean) | null): void {
+    setLoggingToggler(fn: ((enabled: boolean, format: LogFormat) => boolean | string) | null): void {
         this.api.setLoggingToggler(fn);
     }
 
@@ -5654,6 +5896,10 @@ export class ScriptingEngine implements EngineHost {
     private async performReset(): Promise<void> {
         if (this.disposed) { this.resetting = false; return; }
         try {
+            // 0. The saved variables come back with the values they have now,
+            //    as on desktop, not with whatever the last debounced profile-data
+            //    flush happened to capture: take them out of `_G` before it goes.
+            this.captureSavedVariables();
             // 1. Stop autonomous Lua callers, then tear down the runtime + the
             //    automation engines (NOT the VFS — unlike destroy(); we reopen
             //    against the same mount). The engines are reusable after
@@ -5678,6 +5924,10 @@ export class ScriptingEngine implements EngineHost {
             // persistent (removeAllNonPersistentStopWatches); the persistent
             // ones keep running across the reset, as across a reload.
             this.api.stopwatches.removeNonPersistent();
+            // No script is left to turn off escape delimiters one had set, so
+            // they would go on swallowing game text. The scripts that want
+            // them set them again as they reload.
+            this.api.clearCustomEscapeDelimiters();
             // 3. Recreate the Lua runtime against the same mounted VFS. This
             //    re-wires every api.* callback, reloads the bundled Lua, and
             //    gives a clean global table + empty event-handler registry.
@@ -5715,6 +5965,13 @@ export class ScriptingEngine implements EngineHost {
             this.api.printError(`[resetProfile] ${err instanceof Error ? err.message : String(err)}`);
         } finally {
             this.resetting = false;
+            // The timers went with the old runtime, and with them the end of a
+            // save that was running and of anything it held up.
+            if (!this.disposed) {
+                this.profileSaveInFlight = false;
+                this.profileSaveGeneration++;
+                this.profileSaveEnded();
+            }
         }
     }
 
@@ -5834,6 +6091,8 @@ export class ScriptingEngine implements EngineHost {
         // ── Phase 4: tear down ───────────────────────────────────────────────
         for (const t of this.moduleSyncTimers.values()) clearTimeout(t);
         this.moduleSyncTimers.clear();
+        // Lets go of the Client.GUI offers still waiting; none is installed now.
+        this.resumeGuiInstalls();
         // Cancel a still-pending deferred mapOpenEvent so it can't fire mid/post
         // teardown (the emit would no-op anyway, but don't leave a stray timer).
         this.mapOpen.dispose();
@@ -5852,6 +6111,7 @@ export class ScriptingEngine implements EngineHost {
         this.session.cmdLines.cmdLineHost = DEFAULT_CMD_LINE_HOST;
         this.session.windows.onStartSpeedWalk = undefined;
         this.session.windows.onFileDrop = undefined;
+        this.session.windows.onMxpFrameResized = undefined;
         this.session.sounds.onMediaStarted = undefined;
         this.session.sounds.onMediaFinished = undefined;
         this.session.sounds.onMediaPaused = undefined;
@@ -6405,8 +6665,18 @@ export class ScriptingEngine implements EngineHost {
     /** Part of {@link EngineHost} — also reached directly from the flushLines
      *  subscription, and by feedTriggers via the host so synthetic batches share
      *  ordering semantics with network output. */
-    processFlushBatch(groups: { text: string; type: string; fromServer?: boolean }[]): void {
-        for (const { text, type, fromServer } of groups) {
+    processFlushBatch(groups: { text: string; type: string; fromServer?: boolean; unended?: boolean }[]): void {
+        // The main console's view holds still until the whole batch is handled.
+        this.api.holdMainScroll();
+        try {
+            this.processFlushGroups(groups);
+        } finally {
+            this.api.releaseMainScroll();
+        }
+    }
+
+    private processFlushGroups(groups: { text: string; type: string; fromServer?: boolean; unended?: boolean }[]): void {
+        for (const { text, type, fromServer, unended } of groups) {
             try {
                 const lines = text.split('\n');
                 if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
@@ -6429,8 +6699,24 @@ export class ScriptingEngine implements EngineHost {
                             const held = this.api.takeHeldFeedText();
                             if (held) line = held + line;
                         }
-                        const lineIsPrompt = this.promptPending && i === lines.length - 1;
+                        const isLast = i === lines.length - 1;
+                        const lineIsPrompt = !unended && this.promptPending && isLast;
                         if (lineIsPrompt) this.promptPending = false;
+                        // What ended the line, which decides whether a <NOBR>
+                        // joins it to the next: a newline, the prompt marker,
+                        // the idle flush of a line the game left unfinished —
+                        // or nothing yet, for the game's unfinished line a feed
+                        // carries on.
+                        const lineEnd: MxpLineEnd = unended && isLast ? 'none'
+                            : lineIsPrompt ? 'prompt'
+                            : !isLast || text.endsWith('\n') ? 'newline'
+                            : 'flush';
+                        // The last unit of this line is not complete yet: the
+                        // next line carries it on.
+                        let holdLast = lineEnd === 'none';
+                        // Units after the line's own parts: text a <DEST> could
+                        // not redirect, which is not the line being carried on.
+                        let unitsAfterParts = 0;
 
                         // Build the render units for this network line. Normally one
                         // unit per line, but when MXP is active a single line can carry
@@ -6447,7 +6733,8 @@ export class ScriptingEngine implements EngineHost {
                             // wire any <SEND>/<A> links into clickable hyperlinks.
                             // The parser owns SGR carry on these lines (it walked
                             // every byte), so computeTrailingState is bypassed.
-                            const r = this.mxp.parseLine(line, carryState, fromServer !== false);
+                            const r = this.mxp.parseLine(line, carryState, fromServer !== false, lineEnd);
+                            if (r.joined) holdLast = true;
                             if (debugMxpEnabled()) logMxpLine(line, r.segments);
                             carryState = r.trailingSnapshot;
                             const parts = splitMxpResultLines(r);
@@ -6478,6 +6765,7 @@ export class ScriptingEngine implements EngineHost {
                                 this.wireOsc8Links(fbuf);
                                 if (!this.api.mxpWriteToFrame(rd.frame, fbuf, rd.eof, rd.eol)) {
                                     units.push({ plain: rd.plain, buffer: fbuf, blankRenders: rd.plain === '' });
+                                    unitsAfterParts++;
                                 }
                             }
                             // MXP <SOUND>/<MUSIC> are the same server-driven audio
@@ -6503,6 +6791,21 @@ export class ScriptingEngine implements EngineHost {
                             // sees the last text segment's state.
                             carryState = computeTrailingState(line, carryState, buffer.openHyperlink);
                             units.push({ plain, buffer, blankRenders: line === '' });
+                        }
+
+                        if (type === 'mud') {
+                            // A line the game left open is carried on by this one.
+                            const open = this.openMudLine;
+                            if (open && units.length > 0) {
+                                this.openMudLine = null;
+                                const first = units[0];
+                                first.buffer.insertBuffer(0, open.buffer);
+                                first.plain = open.plain + first.plain;
+                            }
+                            if (holdLast && units.length > unitsAfterParts) {
+                                const [held] = units.splice(units.length - 1 - unitsAfterParts, 1);
+                                this.openMudLine = { buffer: held.buffer, plain: held.plain };
+                            }
                         }
 
                         for (let u = 0; u < units.length; u++) {
@@ -6541,6 +6844,8 @@ export class ScriptingEngine implements EngineHost {
                             // (mudlet-web#159). Skipping them here also shortened
                             // every fire-length and line-delta window by however many
                             // blanks the server sent.
+                            this.session.currentLineSilenced = false;
+                            this.session.currentLineSilencedTexts = [];
                             this.processLineTriggers(plain, buffer, isPrompt);
 
                             const shouldRender =
@@ -6923,6 +7228,7 @@ export class ScriptingEngine implements EngineHost {
                 // Drop any colour carry from a prior session — the new server
                 // starts at default SGR.
                 this.mudCarryState = undefined;
+                this.openMudLine = null;
                 // MXP renegotiates per connection; drop any leftover definitions/
                 // open tags/modes and wait for the new session's mxp.negotiated.
                 this.mxp.reset();
@@ -6963,13 +7269,13 @@ export class ScriptingEngine implements EngineHost {
             }),
             // Built-in Client.GUI handler — Mudlet semantics. One entry point
             // for both wire formats: the client emits this after the gmcp.*
-            // event chain for the JSON shape (so scripts observe the payload
-            // before we act on it) and instead of it for the legacy shape,
-            // which Mudlet keeps out of the GMCP table entirely.
+            // event chain (so scripts observe the payload before we act on
+            // it); the legacy raw shape reaches the gmcp table as the
+            // {version, url} object desktop rebuilds it into.
             session.events.on('clientGui', (payload) => {
                 this.handleClientGui(payload);
             }),
-            session.events.on('gmcp', ({ path, value }) => {
+            session.events.on('gmcp', ({ path, value, text }) => {
                 // Mirrors Mudlet TLuaInterpreter::parseJSON: write into the
                 // Lua `gmcp` global first (additively — only the leaf is
                 // replaced, siblings survive), then raise gmcp.Char,
@@ -6991,20 +7297,17 @@ export class ScriptingEngine implements EngineHost {
                             body.length > 200 ? body.slice(0, 200) + '…' : body);
                     }
                 }
-                this.runtimes.lua?.setGmcpValue(path, value);
-                const fullKey = `gmcp.${path}`;
-                let token = 'gmcp';
-                for (const segment of path.split('.')) {
-                    token += `.${segment}`;
-                    this.emit(token, [fullKey]);
-                }
+                // Desktop raises the events only once json_to_value has
+                // decoded the body; a decoder that raises leaves the table as
+                // it was and the message unannounced.
+                if (this.runtimes.lua?.setGmcpValue(path, value, text) !== false) this.emitGmcpEvents(path);
                 // Built-in Client.Map handler — Mudlet Host::setMmpMapLocation.
-                // Records the game's published map URL; the actual download is
-                // user-triggered from the map panel (Mudlet parity: dlgMapper's
-                // Download button only enables once this location is known).
+                // Records the game's published map URL, which the map panel's
+                // Download button needs, and downloads a new profile's first one.
                 if (path.toLowerCase() === 'client.map') {
                     const url = parseClientMapPayload(value);
                     if (url) this.session.windows.setMmpMapLocation(url);
+                    this.downloadOfferedMapOnce();
                 }
                 // Built-in Client.Media handler — Mudlet's GMCP media protocol
                 // (TMedia MediaProtocolGMCP). `Client.Media.Play/Load/Stop/
@@ -7015,6 +7318,14 @@ export class ScriptingEngine implements EngineHost {
                     const action = lowerPath.slice('client.media'.length).replace(/^\./, '');
                     void this.handleClientMedia(action || 'default', value);
                 }
+            }),
+            // A body JSON.parse rejected: no JS consumer can use it, but the
+            // Lua `gmcp` table is json_to_value's to fill, and a script's own
+            // decoder may take what the stock one refuses.
+            session.events.on('gmcpUndecoded', ({ path, text }) => {
+                if (!path) return;
+                if (path.toLowerCase().startsWith('client.gui') && !this.serverGuiAccepted()) return;
+                if (this.runtimes.lua?.setGmcpValue(path, undefined, text)) this.emitGmcpEvents(path);
             }),
             session.events.on('msdp', ({ path, value }) => {
                 // Mirror Mudlet: write the decoded value into the Lua `msdp`

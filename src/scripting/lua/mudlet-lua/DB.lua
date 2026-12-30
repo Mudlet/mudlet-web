@@ -11,6 +11,10 @@ db = {}
 db.__autocommit = {}
 db.__schema = {}
 db.__conn = {}
+db.__path = {}
+-- Files this code creates carry this id. A 4.18 file does not, which is how a
+-- digit-stripped file made for its own name stays distinct from a 4.18 fallback.
+db._new_naming_id = 0x4D444C54
 
 db.debug_sql = false
 
@@ -192,19 +196,129 @@ end
 --   "mydatabase", and "../../../../etc/passwd" becomes "etcpasswd". This prevents any possible
 --   security issues with database names.
 function db:safe_name(name)
-  name = name:gsub("[^%ad]", "")
+  name = name:gsub("[^%a%d]", "")
   name = name:lower()
   return name
+end
+
+
+function db:_database_path(safe_name)
+  return getMudletHomeDir() .. "/Database_" .. safe_name .. ".db"
+end
+
+
+-- [^%ad] is letters plus a literal d, so the previous safe_name dropped every
+-- digit and Database_stats.db is where "stats1" and "stats2" were both stored.
+-- A name that was only digits landed in Database_.db, so an empty legacy name
+-- is that file, not "no file".
+function db:_legacy_safe_name(safe_name)
+  return (safe_name:gsub("%d", ""))
+end
+
+
+function db:_application_id(path)
+  local file = io.open(path, "rb")
+  if not file then
+    return nil
+  end
+  file:seek("set", 68)
+  local bytes = file:read(4)
+  file:close()
+  if not bytes or #bytes < 4 then
+    return nil
+  end
+  local b1, b2, b3, b4 = bytes:byte(1, 4)
+  return b1 * 16777216 + b2 * 65536 + b3 * 256 + b4
+end
+
+
+function db:_has_new_naming_mark(path)
+  return db:_application_id(path) == db._new_naming_id
+end
+
+
+function db:_clear_new_naming_mark(path)
+  local file = io.open(path, "r+b")
+  if not file then
+    return false
+  end
+  file:seek("set", 68)
+  file:write(string.char(0, 0, 0, 0))
+  file:close()
+  return true
+end
+
+
+function db:_mark_new_naming(conn)
+  local cur = conn:execute("PRAGMA application_id = " .. db._new_naming_id)
+  if type(cur) == "userdata" or (type(cur) == "table" and cur.close) then
+    cur:close()
+  end
+end
+
+
+function db:_resolve_database_path(safe_name)
+  local current = db:_database_path(safe_name)
+  local legacy_name = db:_legacy_safe_name(safe_name)
+  -- 4.18.2 wrote the digit-stripped file and did not set this id. 4.18.0 and
+  -- 4.18.1 wrote the file that keeps the digits. An unmarked stripped file is
+  -- that later copy, so it wins. A stripped file this code created for a
+  -- digit-free name has the id, and a digit-named database must not open it.
+  -- A name that is only digits strips to Database_.db, and an empty legacy
+  -- name is that file, not "no file".
+  if legacy_name ~= safe_name then
+    local legacy = db:_database_path(legacy_name)
+    if io.exists(legacy) and not db:_has_new_naming_mark(legacy) then
+      return legacy
+    end
+  end
+
+  return current
+end
+
+
+-- lk1 and lk2 both fall back to Database_lk.db. A second SQLite connection to
+-- that file drops the other name's writes and then reports the file locked.
+-- Compare the path the other connection opened. Resolving again would follow
+-- a digit-free file created later and hand back the wrong connection.
+function db:_shared_connection(db_name)
+  local path = db:_resolve_database_path(db_name)
+  for other_name, other_conn in pairs(db.__conn) do
+    -- A deleted file leaves a connection in __conn, this name's or another
+    -- name's. Matching it reuses that handle, and the next add hears
+    -- "readonly database" instead of creating the file again.
+    if other_name ~= db_name
+        and other_conn and other_conn ~= "SQLite3 connection (closed)"
+        and db.__path[other_name] == path
+        and io.exists(path) then
+      return other_conn
+    end
+  end
+end
+
+
+-- One file is one transaction. _begin on either name has to hold writes made
+-- through the other name, or the second add commits the first name's work.
+function db:_commits_after_write(db_name)
+  local conn = db.__conn[db_name]
+  for other_name, other_conn in pairs(db.__conn) do
+    if other_conn == conn and not db.__autocommit[other_name] then
+      return false
+    end
+  end
+  return true
 end
 
 
 function db:_isActiveDBName(db_name)
   db_name = db:safe_name(db_name)
 
+  local path = db.__path[db_name] or db:_resolve_database_path(db_name)
+
   return (
     db.__conn[db_name]
     and db.__conn[db_name] ~= 'SQLite3 connection (closed)'
-    and io.exists(getMudletHomeDir() .. "/Database_" .. db_name .. ".db")
+    and io.exists(path)
   )
 end
 
@@ -462,7 +576,11 @@ end
 --- reads them as before. <br/><br/>
 ---
 --- The database will be called Database_<sanitized database name>.db and will be stored in the
---- Mudlet configuration directory. <br/><br/>
+--- Mudlet configuration directory. If an older Mudlet stored the same name with its digits removed
+--- (Database_stats.db for "stats1", Database_.db for "2024"), that file is opened, including when
+--- a Database_stats1.db from 4.18.0 or 4.18.1 is also present. A name gets its own file only when
+--- the digit-stripped file is absent. Two names that used to share the stripped file still open it
+--- on one connection. <br/><br/>
 ---
 --- Database 'tables' are called 'sheets' consistently throughout this documentation, to avoid confusion
 --- with Lua tables. <br/><br/>
@@ -840,13 +958,28 @@ function db:create(db_name, sheets, force)
     -- the driver answers nil plus a reason for a file it can not open, which a
     -- read-only profile directory or a full disk both produce: without this the
     -- setautocommit below is the nil index instead
-    local conn, err = db.__env:connect(getMudletHomeDir() .. "/Database_" .. db_name .. ".db")
+    local path = db:_resolve_database_path(db_name)
+    local conn = db:_shared_connection(db_name)
+    local err
     if not conn then
-      error("db:create could not open the database file for "..db_name..": "..tostring(err), 2)
+      -- connect creates a missing file, so the existence check has to come
+      -- first. A released Mudlet file opened under its own name must keep
+      -- the id it already has, or a digit name can no longer find it.
+      local created_file = not io.exists(path)
+      conn, err = db.__env:connect(path)
+      if not conn then
+        error("db:create could not open the database file for "..db_name..": "..tostring(err), 2)
+      end
+      -- Autocommit is still on, so the header write lands before the first
+      -- transaction. A legacy file we only fell back to keeps its old id.
+      if created_file and path == db:_database_path(db_name) then
+        db:_mark_new_naming(conn)
+      end
+      conn:setautocommit(false)
     end
 
     db.__conn[db_name] = conn
-    conn:setautocommit(false)
+    db.__path[db_name] = path
     db.__autocommit[db_name] = true
   end
 
@@ -1816,6 +1949,7 @@ end
 ---
 --- Each table is a series of key-value pairs to set the values of the sheet, but if any keys do not exist
 --- then they will be set to nil or the default value. As you can see, all fields are optional.
+--- A datetime field takes a db:Timestamp or a plain epoch number such as os.time().
 ---
 --- @usage Adding one record.
 ---   <pre>
@@ -1860,16 +1994,29 @@ function db:add(sheet, ...)
     end
   end
 
+  local columns = db.__schema[db_name][s_name].columns
+
   for _, t in ipairs(rows) do
     if t._row_id then
       -- You are not permitted to change a _row_id
       t._row_id = nil
     end
 
+    -- stored as datetime text like a db:Timestamp: sqlite sorts a raw number below all text, so db:gt
+    -- and db:eq would never match it and db:lt always would. Converted in a copy so the caller's table keeps its number
+    local row = {}
+    for k, v in pairs(t) do
+      local column = columns[k]
+      if type(column) == "table" and column._timestamp ~= nil and db:_datetime_epoch(v) then
+        v = db:Timestamp(v)
+      end
+      row[k] = v
+    end
+
     local sql = sql_insert:format(
       s_name,
-      db:_sql_fields(t),
-      db:_sql_values(t)
+      db:_sql_fields(row),
+      db:_sql_values(row)
     )
     db:echo_sql(sql)
 
@@ -1879,7 +2026,7 @@ function db:add(sheet, ...)
       return nil, msg
     end
   end
-  if db.__autocommit[db_name] then
+  if db:_commits_after_write(db_name) then
     conn:commit()
   end
   return true
@@ -1938,7 +2085,9 @@ end
 --- db:AND, and such. You may pass a SQL WHERE clause here if you wish, but doing so is very dangerous.
 --- If you don't know SQL well, its best to build the expression.<br/><br/>
 ---
---- Query may also be a table array of such expressions, if so they will be AND'd together implicitly.<br/><br/>
+--- Query may also be a table array of such expressions, if so they will be AND'd together implicitly.
+--- An empty table returns every row, the same as a nil query. A table keyed by field name, such as
+--- {name = "Bob"}, is not a query: it makes db:fetch return nil.<br/><br/>
 ---
 --- The results that are returned are not in any guaranteed order, though they are usually the same order
 --- as the records were inserted. If you want to rely on the order in any way, you must pass a value to the
@@ -1982,7 +2131,10 @@ function db:fetch(sheet, query, order_by, descending)
 
   if query then
     if type(query) == "table" and not query._isExp then
-      sql = sql .. " WHERE " .. db:AND(unpack(query))
+      -- next(), not #: a hash-style table such as {name = x} must not mean "no filter" and match every row
+      if next(query) ~= nil then
+        sql = sql .. " WHERE " .. db:AND(unpack(query))
+      end
     else
       sql = sql .. " WHERE " .. tostring(query)
     end
@@ -2008,6 +2160,17 @@ end
 
 
 
+-- Quoted so a field named like an SQL keyword ("group") works. Backticks, not double quotes:
+-- sqlite reads a double-quoted name it has no column for as a string, so a filter on a column
+-- db:create failed to add would match every row. A table a script built itself keeps its raw
+-- name, which may be an expression such as "a.kills"
+local function quoted_column(field)
+  if getmetatable(field) ~= db.__FieldMT then
+    return field.name
+  end
+  return "`" .. (field.name:gsub("`", "``")) .. "`"
+end
+
 --- Returns the result of calling the specified aggregate function on the field and its sheet. <br/><br/>
 ---
 --- The supported aggregate functions are:
@@ -2019,7 +2182,8 @@ end
 ---   TOTAL - Returns the value of adding all the contents of the specified field.
 ---   </pre>
 ---
---- @param query optional
+--- @param query optional, as for db:fetch; an empty table aggregates over every row, and a table keyed
+--- by field name, such as {name = "Bob"}, raises an error rather than returning nil
 ---
 --- @usage Example:
 ---   <pre>
@@ -2036,13 +2200,23 @@ function db:aggregate(field, fn, query, distinct)
   local conn = db.__conn[db_name]
   if not conn then error(db_no_connection_message("aggregate over", db_name, A_FIELD), 2) end
 
-  local sql_chunks = { "SELECT", fn, "(", distinct and "DISTINCT" or "", field.name, ")", "AS", fn, "FROM", s_name }
+  local column = quoted_column(field)
+  local upper_fn = fn:upper()
+  if field.type == "datetime" and (upper_fn == "MIN" or upper_fn == "MAX") then
+    -- sqlite sorts every number below every text, so a plain epoch db:add stored next to datetime
+    -- text would never be the MAX nor lose the MIN; compare both as datetime text
+    column = string.format("CASE WHEN typeof(%s) IN ('integer', 'real') THEN datetime(%s, 'unixepoch') ELSE %s END", column, column, column)
+  end
+  local sql_chunks = { "SELECT", fn, "(", distinct and "DISTINCT" or "", column, ")", "AS", fn, "FROM", s_name }
 
   if query then
-    sql_chunks[#sql_chunks + 1] = "WHERE"
     if type(query) == "table" and not query._isExp then
-      sql_chunks[#sql_chunks + 1] = db:AND(unpack(query))
+      if next(query) ~= nil then
+        sql_chunks[#sql_chunks + 1] = "WHERE"
+        sql_chunks[#sql_chunks + 1] = db:AND(unpack(query))
+      end
     else
+      sql_chunks[#sql_chunks + 1] = "WHERE"
       sql_chunks[#sql_chunks + 1] = tostring(query)
     end
   end
@@ -2058,7 +2232,7 @@ function db:aggregate(field, fn, query, distinct)
     cur:close()
 
     -- give back the correct data type. see http://www.sqlite.org/lang_aggfunc.html
-    if (fn:upper() ~= "MIN" and fn:upper() ~= "MAX") or field.type == "number" then
+    if (upper_fn ~= "MIN" and upper_fn ~= "MAX") or field.type == "number" then
       return tonumber(count)
     end
     if field.type == "string" then
@@ -2126,7 +2300,7 @@ function db:delete(sheet, query)
 
   db:echo_sql(sql)
   assert(conn:execute(sql))
-  if db.__autocommit[db_name] then
+  if db:_commits_after_write(db_name) then
     conn:commit()
   end
 end
@@ -2286,7 +2460,7 @@ function db:update(sheet, tbl)
   local sql = table.concat(sql_chunks, " ")
   db:echo_sql(sql)
   assert(conn:execute(sql))
-  if db.__autocommit[db_name] then
+  if db:_commits_after_write(db_name) then
     conn:commit()
   end
 end
@@ -2360,7 +2534,7 @@ function db:set(field, value, query)
 
   db:echo_sql(sql)
   assert(conn:execute(sql))
-  if db.__autocommit[db_name] then
+  if db:_commits_after_write(db_name) then
     conn:commit()
   end
 end
@@ -2384,9 +2558,13 @@ end
 
 -- NOT LUADOC
 -- Converts a UTC "YYYY-MM-DD HH:MM:SS" string, as sqlite's datetime() stores it, to an
--- epoch. Done arithmetically (Howard Hinnant's days_from_civil) rather than through
--- os.time, which can only read local time and is slow enough to dominate a db:fetch.
+-- epoch; a plain number, which db:add or raw SQL can store in a datetime field, already is one.
+-- Done arithmetically (Howard Hinnant's days_from_civil) rather than through os.time, which
+-- can only read local time and is slow enough to dominate a db:fetch.
 function db:_epoch_from_utc(value)
+  if type(value) == "number" then
+    return value
+  end
   local year, month, day, hour, min, sec = value:match("^(%d%d%d%d)%-(%d%d)%-(%d%d) (%d%d):(%d%d):(%d%d)$")
   if not year then
     local utc_epoch = datetime:parse(value, nil, true)
@@ -2439,6 +2617,12 @@ end
 
 
 
+-- sqlite's datetime() silently gives NULL past 9999 (and for NaN and inf), and before year 0000 it gives a
+-- negative year that db:_epoch_from_utc cannot read back
+function db:_datetime_epoch(value)
+  return type(value) == "number" and value >= -62167219200 and value <= 253402300799
+end
+
 -- NOT LUADOC
 -- The function converts a Lua value into its SQL representation, depending on the
 -- type of the specified field. Strings will be single-quoted (and single-quotes
@@ -2451,12 +2635,17 @@ function db:_coerce(field, value)
   elseif field.type == "number" then
     return tonumber(value) or ("'" .. value .. "'")
   elseif field.type == "datetime" then
-    if value._timestamp == false then
+    if type(value) == "number" then
+      if not db:_datetime_epoch(value) then
+        error(string.format("db: %s is outside the epoch range a datetime field can hold (seconds, not milliseconds?)", tostring(value)), 3)
+      end
+      return "datetime('" .. value .. "', 'unixepoch')"
+    elseif value._timestamp == false then
       return "NULL"
     elseif value._timestamp == "CURRENT_TIMESTAMP" then
       return "datetime('now')"
     else
-      return "datetime('" .. value._timestamp .. "', 'unixepoch')" or "'" .. value .. "'"
+      return "datetime('" .. value._timestamp .. "', 'unixepoch')"
     end
   else
     return "'" .. tostring(value):gsub("'", "''") .. "'"
@@ -2489,10 +2678,10 @@ end
 function db:not_eq(field, value, case_insensitive)
   if case_insensitive then
     local v = db:_coerce(field, value):lower()
-    return "lower(" .. field.name .. ") != " .. v
+    return "lower(" .. quoted_column(field) .. ") != " .. v
   else
     local v = db:_coerce(field, value)
-    return field.name .. " != " .. v
+    return quoted_column(field) .. " != " .. v
   end
 end
 
@@ -2503,7 +2692,7 @@ end
 --- @see db:fetch
 function db:lt(field, value)
   local v = db:_coerce(field, value)
-  return field.name .. " < " .. v
+  return quoted_column(field) .. " < " .. v
 end
 
 
@@ -2513,7 +2702,7 @@ end
 --- @see db:fetch
 function db:lte(field, value)
   local v = db:_coerce(field, value)
-  return field.name .. " <= " .. v
+  return quoted_column(field) .. " <= " .. v
 end
 
 
@@ -2523,7 +2712,7 @@ end
 --- @see db:fetch
 function db:gt(field, value)
   local v = db:_coerce(field, value)
-  return field.name .. " > " .. v
+  return quoted_column(field) .. " > " .. v
 end
 
 
@@ -2533,7 +2722,7 @@ end
 --- @see db:fetch
 function db:gte(field, value)
   local v = db:_coerce(field, value)
-  return field.name .. " >= " .. v
+  return quoted_column(field) .. " >= " .. v
 end
 
 
@@ -2542,7 +2731,7 @@ end
 ---
 --- @see db:fetch
 function db:is_nil(field)
-  return field.name .. " IS NULL"
+  return quoted_column(field) .. " IS NULL"
 end
 
 
@@ -2551,7 +2740,7 @@ end
 ---
 --- @see db:fetch
 function db:is_not_nil(field)
-  return field.name .. " IS NOT NULL"
+  return quoted_column(field) .. " IS NOT NULL"
 end
 
 
@@ -2569,7 +2758,7 @@ end
 --- @see db:fetch
 function db:like(field, value)
   local v = db:_coerce(field, value)
-  return field.name .. " LIKE " .. v
+  return quoted_column(field) .. " LIKE " .. v
 end
 
 
@@ -2587,7 +2776,7 @@ end
 --- @see db:fetch
 function db:not_like(field, value)
   local v = db:_coerce(field, value)
-  return field.name .. " NOT LIKE " .. v
+  return quoted_column(field) .. " NOT LIKE " .. v
 end
 
 
@@ -2600,7 +2789,7 @@ end
 function db:between(field, left_bound, right_bound)
   local x = db:_coerce(field, left_bound)
   local y = db:_coerce(field, right_bound)
-  return field.name .. " BETWEEN " .. x .. " AND " .. y
+  return quoted_column(field) .. " BETWEEN " .. x .. " AND " .. y
 end
 
 
@@ -2613,7 +2802,7 @@ end
 function db:not_between(field, left_bound, right_bound)
   local x = db:_coerce(field, left_bound)
   local y = db:_coerce(field, right_bound)
-  return field.name .. " NOT BETWEEN " .. x .. " AND " .. y
+  return quoted_column(field) .. " NOT BETWEEN " .. x .. " AND " .. y
 end
 
 
@@ -2638,7 +2827,7 @@ function db:in_(field, tbl)
     parts[#parts + 1] = db:_coerce(field, v)
   end
 
-  return field.name .. " IN (" .. table.concat(parts, ",") .. ")"
+  return quoted_column(field) .. " IN (" .. table.concat(parts, ",") .. ")"
 end
 
 
@@ -2653,7 +2842,7 @@ function db:not_in(field, tbl)
     parts[#parts + 1] = db:_coerce(field, v)
   end
 
-  return field.name .. " NOT IN (" .. table.concat(parts, ",") .. ")"
+  return quoted_column(field) .. " NOT IN (" .. table.concat(parts, ",") .. ")"
 end
 
 
@@ -2717,26 +2906,27 @@ end
 
 
 
---- Returns a compound database expression that combines both of the simple expressions passed into it.
+--- Returns a compound database expression that combines all of the simple expressions passed into it.
 --- These expressions should be generated with other db: functions such as db:eq, db:like, db:lt and the like. <br/><br/>
 ---
---- This compound expression will find any item that matches either the first or the second sub-expression.
+--- This compound expression will find any item that matches at least one of the sub-expressions.
 ---
 --- @see db:fetch
-function db:OR(left, right)
-  -- coerce to strings so db:exp sentinels work here as well as plain expressions
-  left = tostring(left)
-  right = tostring(right)
+function db:OR(...)
+  local parts = {}
 
-  if not string.starts(left, "(") then
-    left = "(" .. left .. ")"
+  -- counted rather than ipairs, which would drop a nil and every condition after it; the "(nil)"
+  -- kept here makes sqlite reject the query, so db:fetch returns nil rather than missing rows
+  for i = 1, select("#", ...) do
+    -- coerce to strings so db:exp sentinels work here as well as plain expressions
+    local expression = tostring((select(i, ...)))
+    if not string.starts(expression, "(") then
+      expression = "(" .. expression .. ")"
+    end
+    parts[#parts + 1] = expression
   end
 
-  if not string.starts(right, "(") then
-    right = "(" .. right .. ")"
-  end
-
-  return left .. " OR " .. right
+  return table.concat(parts, " OR ")
 end
 
 
@@ -2749,14 +2939,19 @@ function db:_closeAll()
   end
 
   local result, msgs = true, {}
+  local closed = {}
   for db_name, conn in pairs(db.__conn) do
-    if not conn:close() then
-      result = false
-      table.insert(msgs, "database object for "..db_name.." is already closed.")
+    if not closed[conn] then
+      closed[conn] = true
+      if not conn:close() then
+        result = false
+        table.insert(msgs, "database object for "..db_name.." is already closed.")
+      end
     end
   end
 
   db.__conn = {}
+  db.__path = {}
   db.__env:close()
   db.__env = nil
 
@@ -2787,9 +2982,25 @@ function db:close(db_name)
     return false, "can not close "..db_name.." because it does not exist.  Did you forget to call db:create?"
   end
 
-  if db.__conn[db_name]:close() then
-    db.__conn[db_name] = nil
+  local conn = db.__conn[db_name]
+  local still_open = false
+  for other_name, other_conn in pairs(db.__conn) do
+    if other_name ~= db_name and other_conn == conn then
+      still_open = true
+      break
+    end
+  end
 
+  db.__conn[db_name] = nil
+  db.__path[db_name] = nil
+  -- Drop the connection only. _begin on a closed database must not change
+  -- __autocommit, and the spec reads the flag create stored. The name is
+  -- already out of __conn, so it no longer holds a shared transaction.
+  if still_open then
+    return true, ""
+  end
+
+  if conn:close() then
     return true, ""
   else
 

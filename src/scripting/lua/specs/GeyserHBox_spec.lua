@@ -113,6 +113,27 @@ describe("Tests functionality of Geyser.HBox", function()
       assert.are.same({x = 300, y = 0, width = 100, height = 100}, geometry("ghbStretchB"))
     end)
 
+    it("keeps a lone child with a stretch factor inside the box", function()
+      local box = track(Geyser.HBox:new({name = "ghbLoneStretch", x = 0, y = 0, width = 400, height = 100}))
+      track(Geyser.Label:new({name = "ghbLoneStretchA", h_stretch_factor = 3}, box))
+      assert.are.same({x = 0, y = 0, width = 400, height = 100}, geometry("ghbLoneStretchA"))
+    end)
+
+    it("fills the box with a lone child whose stretch factor is below one", function()
+      -- stretch factors are shares of the box, so a lone child holds all of them
+      local box = track(Geyser.HBox:new({name = "ghbLoneHalf", x = 0, y = 0, width = 400, height = 100}))
+      track(Geyser.Label:new({name = "ghbLoneHalfA", h_stretch_factor = 0.5}, box))
+      assert.are.same({x = 0, y = 0, width = 400, height = 100}, geometry("ghbLoneHalfA"))
+    end)
+
+    it("gives the survivor the whole box when its stretched sibling is removed", function()
+      local box = track(Geyser.HBox:new({name = "ghbLoneLeft", x = 0, y = 0, width = 300, height = 50}))
+      local plain = track(Geyser.Label:new({name = "ghbLoneLeftA"}, box))
+      track(Geyser.Label:new({name = "ghbLoneLeftB", h_stretch_factor = 2}, box))
+      plain:delete()
+      assert.are.same({x = 0, y = 0, width = 300, height = 50}, geometry("ghbLoneLeftB"))
+    end)
+
     it("tiles children edge to edge when the box does not divide into whole pixels", function()
       local box = track(Geyser.HBox:new({name = "ghbTile", x = 20, y = 20, width = 100, height = 100}))
       for index = 1, 3 do
@@ -331,6 +352,82 @@ describe("Tests functionality of Geyser.HBox", function()
       fixedBox:resize(250, 60)
       assert.are.same({x = 0, y = 0, width = 50, height = 60}, geometry("ghbFixedMoveA"))
       assert.are.same({x = 50, y = 0, width = 200, height = 60}, geometry("ghbFixedMoveB"))
+    end)
+  end)
+
+  describe("Geyser.HBox raise/lower", function()
+    local box, a, c
+
+    before_each(function()
+      box = track(Geyser.HBox:new({name = "ghbRaise", x = 0, y = 0, width = 300, height = 100}))
+      a = track(Geyser.Label:new({name = "ghbRaiseA"}, box))
+      track(Geyser.Label:new({name = "ghbRaiseB"}, box))
+      c = track(Geyser.Label:new({name = "ghbRaiseC"}, box))
+    end)
+
+    it("keeps a raised child in its place when the box lays out again", function()
+      a:raise()
+      track(Geyser.Label:new({name = "ghbRaiseD"}, box))
+      assert.are.same({"ghbRaiseA", "ghbRaiseB", "ghbRaiseC", "ghbRaiseD"}, box.windows)
+      assert.are.same({x = 0, y = 0, width = 75, height = 100}, geometry("ghbRaiseA"))
+      assert.are.same({x = 75, y = 0, width = 75, height = 100}, geometry("ghbRaiseB"))
+      assert.are.same({x = 150, y = 0, width = 75, height = 100}, geometry("ghbRaiseC"))
+      assert.are.same({x = 225, y = 0, width = 75, height = 100}, geometry("ghbRaiseD"))
+    end)
+
+    it("keeps a lowered child in its place when the box lays out again", function()
+      c:lower()
+      box:organize()
+      assert.are.same({"ghbRaiseA", "ghbRaiseB", "ghbRaiseC"}, box.windows)
+      assert.are.same({x = 0, y = 0, width = 100, height = 100}, geometry("ghbRaiseA"))
+      assert.are.same({x = 100, y = 0, width = 100, height = 100}, geometry("ghbRaiseB"))
+      assert.are.same({x = 200, y = 0, width = 100, height = 100}, geometry("ghbRaiseC"))
+    end)
+
+    -- the children in the order raiseAll()/lowerAll() restack them
+    local function restackOrder(apiName, restack)
+      local calls = {}
+      local original = _G[apiName]
+      _G[apiName] = function(name, ...)
+        if name:find("^ghbRaise[ABCD]$") then
+          calls[#calls + 1] = name
+        end
+        return original(name, ...)
+      end
+      local ok, err = pcall(restack)
+      _G[apiName] = original
+      assert(ok, err)
+      return calls
+    end
+
+    it("keeps a raised child on top when the box raises all its children", function()
+      a:raise()
+      local order = restackOrder("raiseWindow", function() box:raiseAll() end)
+      assert.are.same({"ghbRaiseB", "ghbRaiseC", "ghbRaiseA"}, order)
+    end)
+
+    it("keeps a lowered child at the bottom when the box lowers all its children", function()
+      c:lower()
+      local order = restackOrder("lowerWindow", function() box:lowerAll() end)
+      -- lowerAll() lowers from the top down, so the bottom child is lowered last
+      assert.are.same({"ghbRaiseB", "ghbRaiseA", "ghbRaiseC"}, order)
+    end)
+
+    it("stacks a child added after a raise on top", function()
+      a:raise()
+      track(Geyser.Label:new({name = "ghbRaiseD"}, box))
+      c:delete()
+      local order = restackOrder("raiseWindow", function() box:raiseAll() end)
+      assert.are.same({"ghbRaiseB", "ghbRaiseA", "ghbRaiseD"}, order)
+    end)
+
+    it("keeps the order of a box made from a subclass", function()
+      local Subclass = track(Geyser.HBox:new({name = "ghbRaiseSubclass"}))
+      local sub = track(Subclass:new({name = "ghbRaiseSub", x = 0, y = 0, width = 300, height = 100}))
+      local first = track(Geyser.Label:new({name = "ghbRaiseSubA"}, sub))
+      track(Geyser.Label:new({name = "ghbRaiseSubB"}, sub))
+      first:raise()
+      assert.are.same({"ghbRaiseSubA", "ghbRaiseSubB"}, sub.windows)
     end)
   end)
 

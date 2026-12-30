@@ -1,5 +1,5 @@
 import { sanitizeControlChars } from './mudletControlChars';
-import { isColorizing, persistableNodes } from '../storage/schema';
+import { clampButtonColumns, clampFillerOffset, isColorizing, persistableNodes } from '../storage/schema';
 import { toSaveFileColorPattern } from '../mud/triggers/legacyColorPatterns';
 import { domCodeToQtKey } from '../mud/keybindings/qtKeys';
 import type {
@@ -354,11 +354,13 @@ function emitButtons(xml: XmlBuilder, nodes: ButtonNode[], opts: ExportOptions):
             xml.leaf('mButtonState', n.buttonState ? '2' : '1');
             xml.leaf('sizeX', String(n.sizeX ?? 0));
             xml.leaf('sizeY', String(n.sizeY ?? 0));
-            xml.leaf('buttonColumn', String(n.columns ?? 0));
-            xml.leaf('buttonRotation', String(n.rotation ?? 0));
+            xml.leaf('buttonColumn', String(clampButtonColumns(n.columns ?? 0)));
             // Newer than the elements above (Mudlet #9332); older Mudlet ignores
             // an element it doesn't know, so emitting it unconditionally is safe.
-            xml.leaf('buttonFillerOffset', String(n.fillerOffset ?? 0));
+            // Written straight after buttonColumn, then buttonRotation, in
+            // desktop's XmlExporter order.
+            xml.leaf('buttonFillerOffset', String(clampFillerOffset(n.fillerOffset ?? 0, clampButtonColumns(n.columns ?? 0))));
+            xml.leaf('buttonRotation', String(n.rotation ?? 0));
         });
     xml.close('ActionPackage');
 }

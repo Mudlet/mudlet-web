@@ -2,7 +2,31 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createTestRuntime, type TestRuntime } from '../createTestRuntime';
-import { MAPPER_WIDGET_ID } from '../../src/ui/windows/types';
+import { MAP_WIDGET_ID, MAPPER_WIDGET_ID } from '../../src/ui/windows/types';
+
+// TMainConsole::createMapper takes the map over from a map window that is
+// closed, and Host::setWindow then moves the embedded one by the same word.
+describe('createMapper beside a map window, and setWindow("mapper")', () => {
+  let env: TestRuntime;
+  beforeEach(async () => { env = await createTestRuntime(); });
+  afterEach(() => env.dispose());
+
+  it('refuses while the map window is open, and replaces a closed one', () => {
+    env.run('openMapWidget()');
+    expect(env.run('return (createMapper(0, 0, 300, 200))')).toBe(false);
+    env.run('closeMapWidget()');
+    expect(env.run('return (createMapper(0, 0, 300, 200))')).toBe(true);
+    expect(env.session.windows.has(MAP_WIDGET_ID)).toBe(false);
+  });
+
+  it('moves the embedded map into a user window', () => {
+    env.run('openUserWindow("host")');
+    expect(env.run('return (setWindow("host", "mapper", 0, 0, true))')).toBe(null);
+    env.run('createMapper(0, 0, 300, 200)');
+    expect(env.run('return (setWindow("host", "mapper", 5, 6, true))')).toBe(true);
+    expect(env.session.windows.getGeometry(MAPPER_WIDGET_ID)).toMatchObject({ x: 5, y: 6 });
+  });
+});
 
 // The embedded mapper has no name of its own — `createMapper` takes only a
 // parent and a rectangle — so Mudlet lets the literal word "mapper" address it

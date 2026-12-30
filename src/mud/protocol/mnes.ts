@@ -116,6 +116,20 @@ export interface NewEnvironState {
  *  because the protocol barrel and `MudClient` already source them from MNES. */
 export { CLIENT_NAME, CLIENT_VERSION, TERMINAL_TYPE };
 
+/** The version as Mudlet's `cTelnet::getNewEnvironClientVersion` spells it:
+ *  "1.0.1" goes out as "1/0/1", in uppercase letters, digits, "-" and "/", at
+ *  most 40 characters and ending in a letter or digit. Only the NEW-ENVIRON and
+ *  MNES variable is spelled this way. Mudlet sends the plain version in
+ *  `Core.Hello`, MSDP, ATCP, MXP and TTYPE, and so do we. */
+export function newEnvironClientVersion(version: string): string {
+    return version
+        .toUpperCase()
+        .replace(/\./g, "/")
+        .replace(/[^A-Z0-9/]+/g, "-")
+        .slice(0, 40)
+        .replace(/[^A-Z0-9]+$/, "");
+}
+
 /**
  * Build the variable set the client reports for option 39. The five MNES core
  * variables (CHARSET, CLIENT_NAME, CLIENT_VERSION, MTTS, TERMINAL_TYPE) are
@@ -137,7 +151,7 @@ export function buildNewEnvironVars(
     const core: MnesVar[] = [
         { name: "CHARSET", value: state.charset },
         { name: "CLIENT_NAME", value: CLIENT_NAME },
-        { name: "CLIENT_VERSION", value: CLIENT_VERSION },
+        { name: "CLIENT_VERSION", value: newEnvironClientVersion(CLIENT_VERSION) },
         { name: "MTTS", value: mtts },
         { name: "TERMINAL_TYPE", value: TERMINAL_TYPE },
     ];

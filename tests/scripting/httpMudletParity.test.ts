@@ -125,7 +125,7 @@ describe('error events', () => {
         await flush();
 
         expect(find(events, 'sysDeleteHttpError')).toEqual(
-            ['Failed to fetch', 'http://example.invalid/x', { headers: {}, cookies: {} }]);
+            ['Failed to fetch', 'http://example.invalid/x', { headers: {}, cookies: {} }, expect.any(Number)]);
     });
 
     // The proxy answers 502 when it cannot reach the target; the reason it
@@ -199,7 +199,8 @@ describe('customHTTP', () => {
 
         expect(events.map(([e]) => e)).toEqual(['sysGetHttpDone']);
         const args = find(events, 'sysGetHttpDone')!;
-        expect(args).toHaveLength(3);
+        // url, body, response record, and the request id last
+        expect(args).toHaveLength(4);
         expect(args.slice(0, 2)).toEqual(['http://example.invalid/ok', 'hello']);
         expect(args[2]).toHaveProperty('headers');
     });
@@ -211,7 +212,7 @@ describe('customHTTP', () => {
         await flush();
 
         expect(events.map(([e]) => e)).toEqual(['sysGetHttpError']);
-        expect(find(events, 'sysGetHttpError')).toHaveLength(3);
+        expect(find(events, 'sysGetHttpError')).toHaveLength(4);
     });
 
     it.each([
@@ -226,7 +227,7 @@ describe('customHTTP', () => {
 
         expect(calls[0].init.method).toBe(verb.toUpperCase());
         expect(events.map(([e]) => e)).toEqual([event]);
-        expect(find(events, event)).toHaveLength(3);
+        expect(find(events, event)).toHaveLength(4);
     });
 
     it('raises nothing for a HEAD, done or failed', async () => {

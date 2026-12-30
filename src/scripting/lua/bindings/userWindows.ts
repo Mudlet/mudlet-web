@@ -1,5 +1,12 @@
 import type { BindingContext } from './context';
+import { boundPx } from '../pixelBounds';
 import { MAP_WIDGET_ID } from '../../../ui/windows/types';
+import { LOOKS, MADE_KINDS, type Look, type MadeKind } from '../../../ui/PackageUi';
+import type { CallerFrame } from '../../packagesOfCaller';
+
+const MADE_KIND_SET = new Set<string>(MADE_KINDS);
+const LOOK_SET = new Set<string>(LOOKS);
+const isMadeKind = (kind: unknown): kind is MadeKind => typeof kind === 'string' && MADE_KIND_SET.has(kind);
 
 /** Mudlet's docking-area codes → the side names WindowManager docks against
  *  ('main' = floating). Host::openWindow accepts BOTH the single letter and
@@ -69,6 +76,23 @@ export function installUserWindowBindings({
         if (api.isBuffer(window)) return 'buffer';
         return null;
     });
+    // Who made a window, and who set a part of the main window's look, from
+    // the Lua stack Bridge.lua's callerFrames() hands over as source, what pairs.
+    const framesOf = (flat: unknown[]): CallerFrame[] => {
+        const frames: CallerFrame[] = [];
+        for (let i = 0; i + 1 < flat.length; i += 2) frames.push({ source: String(flat[i]), what: String(flat[i + 1]) });
+        return frames;
+    };
+    lua.global.set('__mudlet_madeExists', (kind: unknown, name: unknown): boolean =>
+        isMadeKind(kind) && typeof name === 'string' && api.madeExists(kind, name));
+    lua.global.set('__mudlet_madeBy', (kind: unknown, name: unknown, ...flat: unknown[]) => {
+        if (!isMadeKind(kind) || typeof name !== 'string') return;
+        api.noteMadeBy(kind, name, framesOf(flat));
+    });
+    lua.global.set('__mudlet_lookSetBy', (looks: unknown, ...flat: unknown[]) => {
+        const named = String(looks).split(',').filter((look): look is Look => LOOK_SET.has(look));
+        if (named.length > 0) api.noteLookSetBy(named, framesOf(flat));
+    });
     // backgroundColorRefusal (TLuaInterpreterUI.cpp): only consoles and labels
     // have a background colour of their own; a scroll box, text edit or command
     // line takes its from a stylesheet, and one name can be several of those,
@@ -116,6 +140,7 @@ export function installUserWindowBindings({
         // Geyser.UserWindow:setDockPosition, so without it a package could
         // never move a panel out of the side it was born in.
         if (existed && area) api.windows.setDockArea(window, area);
+        if (!existed) api.applyProfileWindowTitle(window);
         // Desktop has docked the window, shrunk the main console and raised
         // sysWindowResizeEvent by the time openUserWindow returns; commit the
         // layout now so getUserWindowSize / getMainWindowSize / getWindowGeometry
@@ -231,10 +256,13 @@ export function installUserWindowBindings({
     const mapWidgetOpen = () =>
         api.windows.has(MAP_WIDGET_ID) && api.windows.isVisible(MAP_WIDGET_ID);
 
-    // Mudlet's mapWidgetCreated(): once made, the map dock exists for good —
-    // closeMapWidget only hides it — so this is presence, not visibility.
+    // Mudlet's mapWidgetCreated(): closeMapWidget only hides the map dock, and
+    // it stays until createMapper takes the map over — so this is presence,
+    // not visibility.
     // setWindow refuses to move the map out of it, or anything into it.
     lua.global.set('__mapWidgetCreated', () => api.windows.has(MAP_WIDGET_ID));
+    lua.global.set('__isEmbeddedMapper', (name: unknown) =>
+        typeof name === 'string' && api.isEmbeddedMapper(name));
     lua.global.set('__getUserWindowTitle', (name: unknown) =>
         api.windows.getTitle(String(name ?? '')));
     lua.global.set('__getUserWindowStyleSheet', (name: unknown) =>
@@ -275,8 +303,8 @@ export function installUserWindowBindings({
             : [undefined, a, b, c, d, e];
         return api.createMiniConsole(
             String(name ?? ''),
-            Number(x), Number(y),
-            Number(w), Number(h),
+            boundPx(x), boundPx(y),
+            boundPx(w), boundPx(h),
             parent,
         );
     });
@@ -293,8 +321,8 @@ export function installUserWindowBindings({
         if (typeof name !== 'string' || !name) return false;
         const made = api.cmdLines.create(name, {
             parent: parent && parent !== 'main' ? parent : 'main',
-            x: Number(x), y: Number(y),
-            width: Number(w), height: Number(h),
+            x: boundPx(x), y: boundPx(y),
+            width: boundPx(w), height: boundPx(h),
         });
         // A sub command line is BORN with a stylesheet, built from the profile's
         // command line background colour — not with an empty one. Mudlet's
@@ -302,6 +330,7 @@ export function installUserWindowBindings({
         // answers with it before any script has styled anything, and a package
         // reading it back to extend it has something to extend.
         if (made) {
+            api.forgetCmdLinePlaceholder(name);
             api.noteCmdLineStyleSheet(name, api.bornCmdLineStyleSheet());
             // Its own history file, recorded straight away. Mudlet lets QSettings
             // flush profile.ini on the next pass of the event loop, so the
@@ -342,6 +371,7 @@ export function installUserWindowBindings({
         }
         if (ok) {
             api.forgetCmdLineCompletion(name);
+            api.forgetCmdLinePlaceholder(name);
             api.cmdLineMenu.drop(name);
             emitEvent('sysCommandLineDeleted', [name]);
         }
@@ -369,14 +399,14 @@ export function installUserWindowBindings({
         // (createMiniConsole behaves the same way, and the Bridge.lua wrapper
         // turns the reuse into Mudlet's `false, "... moving/resizing ..."`).
         if (api.scrollBoxes.has(name)) {
-            api.scrollBoxes.move(name, Math.trunc(Number(x)), Math.trunc(Number(y)));
-            api.scrollBoxes.resize(name, Math.trunc(Number(w)), Math.trunc(Number(h)));
+            api.scrollBoxes.move(name, boundPx(x), boundPx(y));
+            api.scrollBoxes.resize(name, boundPx(w), boundPx(h));
             return true;
         }
         return api.scrollBoxes.create(name, {
             parent: parent && parent !== 'main' ? parent : 'main',
-            x: Math.trunc(Number(x)), y: Math.trunc(Number(y)),
-            width: Math.trunc(Number(w)), height: Math.trunc(Number(h)),
+            x: boundPx(x), y: boundPx(y),
+            width: boundPx(w), height: boundPx(h),
         });
     });
     // Mudlet deleteScrollBox(name) → bool. Destroys a scroll box created via

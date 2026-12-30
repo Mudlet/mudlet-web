@@ -50,9 +50,12 @@ interface CommandBarProps {
     /** The main console's last lines, oldest first, read at each Tab — what
      *  TCommandLine::handleTabCompletion completes from besides `suggestions`. */
     completionLines?: () => readonly string[];
+    /** setCmdLinePlaceholder's hint for the main command line; undefined
+     *  keeps the bar's own prompt, "" shows none. */
+    placeholder?: string;
 }
 
-export function CommandBar({ command, onCommandChange, passwordMode, commandInputRef, onSubmit, cmdLineMenu, suggestions, blacklist, saveHistory, completionLines }: CommandBarProps) {
+export function CommandBar({ command, onCommandChange, passwordMode, commandInputRef, onSubmit, cmdLineMenu, suggestions, blacklist, saveHistory, completionLines, placeholder }: CommandBarProps) {
     const [menu, setMenu] = useState<{ x: number; y: number; items: CmdLineMenuEntry[] } | null>(null);
     const inputBackground = useProfileField('inputBackground');
     const inputForeground = useProfileField('inputForeground');
@@ -626,7 +629,7 @@ export function CommandBar({ command, onCommandChange, passwordMode, commandInpu
                         onCompositionStart={handleCompositionStart}
                         onCompositionEnd={handleCompositionEnd}
                         onContextMenu={handleContextMenu}
-                        placeholder={passwordMode ? 'Enter password…' : 'Enter command…'}
+                        placeholder={passwordMode ? 'Enter password…' : (placeholder ?? 'Enter command…')}
                         autoComplete="off"
                         autoCapitalize="none"
                         autoCorrect="off"

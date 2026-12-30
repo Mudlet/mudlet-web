@@ -6,7 +6,7 @@ import { readMapFromBuffer, writeMapToBuffer } from 'mudlet-map-binary-reader';
 import { createTestRuntime, type TestRuntime } from '../createTestRuntime';
 import { ProfileVFS } from '../../src/scripting/vfs/ProfileVFS';
 import { MapStore } from '../../src/map/MapStore';
-import { withLabelPixmapBytes } from '../../src/map/labelPixmap';
+import { readPng, withLabelPixmapBytes } from '../../src/map/labelPixmap';
 import { WindowManager } from '../../src/ui/windows/WindowManager';
 import { unzlibSync } from 'fflate';
 
@@ -62,7 +62,12 @@ describe('map files match desktop (issue #334)', () => {
         it('stores the image, not its path, with desktop\'s black foreground', () => {
             const a = t.run('return (addAreaName("Images"))') as number;
             expect(t.run(`return (createMapImageLabel(${a}, H .. "/img.png", 1, 2, 0, 3, 3, 20, true))`)).toBe(0);
-            expect(t.run(`return (getMapLabel(${a}, 0)).Pixmap`)).toBe(PNG_1X1);
+            // TMap::createMapImageLabel paints the image scaled into a
+            // width*zoom by height*zoom pixmap: 60x60 of the 1x1 PNG's pixel.
+            const source = readPng(Buffer.from(PNG_1X1, 'base64'))!;
+            const png = decodePng(String(t.run(`return (getMapLabel(${a}, 0)).Pixmap`)));
+            expect([png.width, png.height]).toEqual([60, 60]);
+            expect([...png.pixels.subarray(59 * 60 * 4 + 59 * 4, 60 * 60 * 4)]).toEqual([...source.data.subarray(0, 4)]);
             expect(t.run(`local c = getMapLabel(${a}, 0).FgColor; return c.r .. "," .. c.g .. "," .. c.b`))
                 .toBe('0,0,0');
         });
@@ -89,7 +94,8 @@ describe('map files match desktop (issue #334)', () => {
 
         it('keeps the image through a saved .dat and through saveJsonMap', () => {
             const a = t.run('return (addAreaName("Kept"))') as number;
-            t.run(`createMapImageLabel(${a}, H .. "/img.png", 0, 0, 0, 2, 2, 10, true)`);
+            // A label the size of its 1x1 image, so the pixmap is the file itself.
+            t.run(`createMapImageLabel(${a}, H .. "/img.png", 0, 0, 0, 1, 1, 1, true)`);
 
             // The binary file, as WindowManager.saveMap writes it.
             const bytes = Buffer.from(writeMapToBuffer(withLabelPixmapBytes(t.api.map.toMudletMapForSave())));
