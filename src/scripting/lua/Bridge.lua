@@ -1625,7 +1625,7 @@ do
         if parent ~= 'main' and __windowType(parent) == nil then
             return nil, "window '" .. tostring(parent) .. "' not found"
         end
-        if __windowType(element) == nil then
+        if __windowType(element) == nil and not __isEmbeddedMapper(element) then
             return nil, "element '" .. tostring(element) .. "' not found"
         end
         -- setWindow places the element at its own (x, y) straight in JS, behind
@@ -6047,6 +6047,18 @@ end
 -- engine, with the colours resolved as Qt colour names on the JS side. This
 -- wrapper keeps the callback, the sound and the expireAfter count.
 do
+    -- The colour argument 5 or 6 names, as a colour pattern spells it, or nil:
+    -- scripts pass a number for "no colour" and placeholders such as "fg" to
+    -- have the regex read as a colour pattern, so neither names one.
+    local function colorArg(value)
+        if type(value) ~= "string" then return nil end
+        local text = value:match("^%s*(.-)%s*$")
+        if text:lower() == "default" then return "DEFAULT" end
+        if not text:find("^%+?%d+$") then return nil end
+        local ansi = tonumber(text)
+        return ansi <= 255 and string.format("%03d", ansi) or nil
+    end
+
     function tempComplexRegexTrigger(name, regex, code, multiline, fgColor, bgColor,
                                      filter, matchAll, hlFgColor, hlBgColor, soundFile,
                                      fireLength, lineDelta, expireAfter)
@@ -6056,14 +6068,20 @@ do
         local uncompiled = __mudlet_uncompiled[userFn] == true
         local matchAllOn = tonumber(matchAll) == 1
 
-        -- Arguments 5 and 6 decide what KIND of pattern argument 2 is, and
-        -- their own values are then never used. A number in either means an
-        -- ordinary perl pattern; anything else means the pattern text is a
-        -- colour pattern ("ANSI_COLORS_F{002}_B{IGNORE}"), which the trigger
-        -- engine already knows how to match — this used to warn that the case
-        -- had no home and then compile the colour pattern as a regex, which
-        -- matched nothing a game ever sends.
-        local isColorPattern = not (tonumber(fgColor) ~= nil and tonumber(bgColor) ~= nil)
+        -- Without a regex, a string naming an ANSI colour ("0".."255") or
+        -- "default" in argument 5 or 6 makes a pattern for those colours.
+        -- Otherwise the two decide what KIND of pattern argument 2 is, and
+        -- their own values are then never used: a number (or a numeric string)
+        -- in either means an ordinary perl pattern, and anything else means the
+        -- pattern text is a colour pattern ("ANSI_COLORS_F{002}_B{IGNORE}").
+        local isColorPattern = __mudlet_num(fgColor) == nil and __mudlet_num(bgColor) == nil
+        if regex == '' then
+            local fg, bg = colorArg(fgColor), colorArg(bgColor)
+            if fg or bg then
+                isColorPattern = true
+                regex = "ANSI_COLORS_F{" .. (fg or "IGNORE") .. "}_B{" .. (bg or "IGNORE") .. "}"
+            end
+        end
 
         local hasSound = type(soundFile) == 'string' and soundFile ~= ''
         local remaining, id = tonumber(expireAfter)
@@ -6071,18 +6089,29 @@ do
         local wrapper = function()
             if hasSound then playSoundFile(soundFile) end
             if not expiring then return userFn() end
-            -- As TTrigger::execute() and the count after it: a script that
-            -- returns true renews the fire it just spent (callMultiReturnBool,
-            -- callReturnBool), and one that raises spends it all the same.
-            -- Killing by this call's own id is safe after the body: a script
-            -- that re-arms the trigger by name makes a new node with an id of
-            -- its own, and this one is already gone by then.
-            local ok, result = pcall(userFn)
-            if ok and result == true then remaining = remaining + 1 end
-            remaining = remaining - 1
-            if remaining <= 0 and id then killTrigger(id) end
-            if not ok then error(result, 0) end
+            -- As TTrigger::execute(): a script that returns true renews the
+            -- expiry (callMultiReturnBool, callReturnBool).
+            local result = userFn()
+            if result == true then remaining = remaining + 1 end
             return result
+        end
+        -- The count itself is spent once per line the trigger matched, after
+        -- its scripts have run: a match-all trigger runs one per matching
+        -- pattern, and all of them returning true renews it only once too
+        -- (TTrigger::match). Killing by this call's own id is safe after the
+        -- body: a script that re-arms the trigger by name makes a new node with
+        -- an id of its own, and this one is already gone by then.
+        local lineDoneId
+        if expiring then
+            local before = remaining
+            lineDoneId = __mudlet_register_cb(function()
+                if __mudlet_cb_arg then
+                    if remaining - 1 > before then remaining = before + 1 end
+                    remaining = remaining - 1
+                    if remaining <= 0 and id then killTrigger(id) end
+                end
+                before = remaining
+            end)
         end
 
         local patterns = ''
@@ -6103,7 +6132,7 @@ do
             matchAllOn,
             tonumber(fireLength) or 0,
             tonumber(lineDelta) or 0,
-            hlFgColor, hlBgColor, uncompiled, cbId)
+            hlFgColor, hlBgColor, uncompiled, cbId, lineDoneId)
         return id
     end
 end

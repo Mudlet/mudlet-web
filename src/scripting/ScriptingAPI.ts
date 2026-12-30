@@ -6710,9 +6710,13 @@ export class ScriptingAPI {
      */
     createMapper(x: number, y: number, width: number, height: number, parent?: string): true | string {
         const wm = this.session.windows;
-        // Desktop has one mapper per profile: with the map widget made, an
-        // embedded one is refused (TMainConsole::createMapper).
-        if (wm.has(MAP_WIDGET_ID)) return 'cannot create mapper. Do you already use a map window?';
+        // Desktop has one mapper per profile: with the map widget on screen, an
+        // embedded one is refused. A closed one makes way for it, and is gone
+        // for good (TMainConsole::createMapper).
+        if (wm.has(MAP_WIDGET_ID)) {
+            if (wm.isVisible(MAP_WIDGET_ID)) return 'cannot create mapper. Do you already use a map window?';
+            wm.close(MAP_WIDGET_ID);
+        }
         const id = MAPPER_WIDGET_ID;
         if (!wm.has(id)) {
             wm.open(id, {
@@ -6885,14 +6889,22 @@ export class ScriptingAPI {
             this.scrollBoxes.move(name, x, y);
             return show ? this.scrollBoxes.show(name) : this.scrollBoxes.hide(name);
         }
-        if (wm.has(name)) {
-            if (!wm.isMiniConsole(name)) return false;
-            wm.setParent(name, windowName === 'main' ? undefined : windowName);
-            wm.setPosition(name, Math.round(x), Math.round(y));
-            if (show) wm.show(name); else wm.hide(name);
+        // The embedded map has no name of its own and answers to "mapper"
+        // (TMainConsole::reparentWindow), after anything a script named that.
+        const id = !wm.has(name) && this.isEmbeddedMapper(name) ? MAPPER_WIDGET_ID : name;
+        if (wm.has(id)) {
+            if (!wm.isMiniConsole(id)) return false;
+            wm.setParent(id, windowName === 'main' ? undefined : windowName);
+            wm.setPosition(id, Math.round(x), Math.round(y));
+            if (show) wm.show(id); else wm.hide(id);
             return true;
         }
         return false;
+    }
+
+    /** Whether `name` is the word the embedded map goes by, and there is one. */
+    isEmbeddedMapper(name: string): boolean {
+        return name.toLowerCase() === 'mapper' && this.session.windows.has(MAPPER_WIDGET_ID);
     }
 
     /**

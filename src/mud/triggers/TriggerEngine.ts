@@ -386,6 +386,10 @@ type TempEntryBase = {
      *  can release the callback. */
     onFree?: () => void;
     freed?: boolean;
+    /** Run after a complex trigger has fired for a line, once however many of
+     *  its patterns did: `matched` is false on a line it fired on only because
+     *  it was held open. An expiry count is spent per matched line. */
+    onLineDone?: (matched: boolean) => void;
     /** See {@link TempOptions.accept}. */
     accept?: () => boolean;
     /** enableTrigger/disableTrigger — Tree::mActive. */
@@ -416,6 +420,8 @@ export interface TempOptions {
     onFree?: () => void;
     /** See TempEntryBase.uncompiled. */
     uncompiled?: boolean;
+    /** See TempEntryBase.onLineDone. */
+    onLineDone?: (matched: boolean) => void;
     /** A further condition the line has to meet once the pattern matched —
      *  a colour trigger's colour, which the engine cannot see. A line that
      *  fails it is a line the trigger did NOT match, so a stay-open window
@@ -532,6 +538,9 @@ type PassState = {
      *  it, or spent a line of their fire length on it (desktop's
      *  `mKeepFiring`, decremented only when the trigger is actually checked). */
     open: Set<string>;
+    /** Compiled triggers whose patterns matched this line, as opposed to ones
+     *  that fired on it only because they were held open. */
+    matched: Set<string>;
 };
 
 type AndState = {
@@ -722,8 +731,8 @@ export function perlRegexCompileError(pattern: string, forTrigger: boolean): str
 /**
  * `matchAll` is the trigger's "match all occurrences" (Mudlet
  * `mPerlSlashGOption`). Desktop applies it per PATTERN, inside the pattern's own
- * `process*Match`, so in an OR trigger with several patterns it is the first
- * pattern to match that collects its occurrences (and the rest are not tried),
+ * `process*Match`, so in an OR trigger with several patterns each one that
+ * matches collects its own occurrences and fires with them,
  * and in a multiline trigger every occurrence lands in that condition's
  * `multimatches` row. Only the regex and substring paths loop; every other kind
  * matches once whatever the flag says.
@@ -1046,7 +1055,15 @@ export class TriggerEngine {
      */
     private readonly stayOpenAfterScript = new WeakMap<TriggerMatch, {
         keep: { remaining: number } | undefined;
+        /** {@link stayOpenSets} as the match began. One record is shared by
+         *  every pattern a match-all trigger fires for on the line, so a
+         *  setTriggerStayOpen() any of them made stands. */
+        setsBefore: number;
     }>();
+    /** What a match-all OR trigger does next on the line, once the script of
+     *  the match this is filed under has run: fire for its next pattern that
+     *  matches too, or null when none is left. See {@link execMatches}. */
+    private readonly nextPatternMatch = new WeakMap<TriggerMatch, () => TriggerMatch | null>();
     /** How many times {@link setStayOpen} has been called on each trigger —
      *  desktop's `mStayOpenSetsByScript`. A script that sets its own trigger's
      *  window while it runs has the last word over the fire length its match
@@ -1058,7 +1075,7 @@ export class TriggerEngine {
     /** Every offering a filter makes to its children this line — see openChain.
      *  Empty means "matched, but there is nothing to hand down", which on
      *  desktop keeps the children out of the line entirely. */
-    private filterCaptures = new Map<string, { text: string; offset: number }[]>();
+    private filterCaptures = new Map<string, { text: string; offset: number; currentColumns: boolean }[]>();
     /** The line each filter's offering in {@link filterCaptures} was made for.
      *  A filter only stands between its children and the line on the line it
      *  MATCHED: when the chain is merely being held open by the fire length,
@@ -1236,6 +1253,7 @@ export class TriggerEngine {
             seq: this.regCounter++,
             onStopped: opts.onStopped,
             onFree: opts.onFree,
+            onLineDone: opts.onLineDone,
             accept: opts.accept,
             enabled: true,
             dead: false,
@@ -1683,12 +1701,9 @@ export class TriggerEngine {
             }
         } else {
             // OR trigger: the first pattern to match fires it. With
-            // "match all" on, that pattern's matcher has already collected
-            // every occurrence of itself (see buildMatcher) — desktop breaks
-            // out of the pattern loop at the first hit, so the patterns after
-            // it are not tried, match-all or not. Mudlet Web used to keep one
-            // match-all matcher per trigger, overwritten by each pattern in
-            // turn, so only the last pattern could fire (issue #292).
+            // "match all" on, each pattern's matcher collects every occurrence
+            // of itself (see buildMatcher), and the patterns after the first to
+            // match get their turn as well, one fire each (matchNextPattern).
             const tests: Matcher[] = [];
             for (const pattern of patterns) {
                 const test = buildMatcher(pattern, register, reportPatternError, matchAll);
@@ -1868,10 +1883,18 @@ export class TriggerEngine {
         const seen = new Set<string>();
         const results: TriggerMatch[] = [];
         const outerPass = this.pass;
-        this.pass = { line: currentLine, active: new Map(), open: new Set() };
+        this.pass = { line: currentLine, active: new Map(), open: new Set(), matched: new Set() };
         try {
             for (const entry of this.permCompiled) {
-                this.matchPermEntry(entry, line, isPrompt, currentLine, seen, results);
+                const matches: TriggerMatch[] = [];
+                this.matchPermEntry(entry, line, isPrompt, currentLine, seen, matches);
+                for (const first of matches) {
+                    let m: TriggerMatch | null = first;
+                    while (m) {
+                        results.push(m);
+                        m = this.nextPatternMatch.get(m)?.() ?? null;
+                    }
+                }
             }
         } finally {
             this.pass = outerPass;
@@ -1906,12 +1929,14 @@ export class TriggerEngine {
         for (let i = 0; i < captures.length; i++) {
             this.filterActiveText.set(filterId, captures[i].text);
             this.filterActiveOffset.set(filterId, captures[i].offset);
+            this.filterCurrentColumns.set(filterId, captures[i].currentColumns);
             // Each offering is its own pass as far as the once-per-line dedupe
             // is concerned, or only the first would reach a child.
             this.matchPermEntryOnce(entry, line, isPrompt, currentLine, seen, out, `#${i}`);
         }
         this.filterActiveText.set(filterId, captures[0].text);
         this.filterActiveOffset.set(filterId, captures[0].offset);
+        this.filterCurrentColumns.set(filterId, captures[0].currentColumns);
     }
 
     /**
@@ -1989,6 +2014,7 @@ export class TriggerEngine {
         // a script of its own.
         let matched = false;
         let lastMatch: TriggerMatch | null = null;
+        const setsBefore = this.stayOpenSets.get(item.id) ?? 0;
 
         try {
             if (entry.kind === 'and') {
@@ -2015,36 +2041,67 @@ export class TriggerEngine {
                     lastMatch = completed[completed.length - 1];
                 }
             } else {
-                // OR entry. A "match all occurrences" pattern still fires the
-                // trigger ONCE, with every occurrence folded into the one
-                // capture list (see buildMatcher/mergeAllMatches).
+                // OR entry. A "match all occurrences" pattern fires the trigger
+                // ONCE, with every occurrence folded into the one capture list
+                // (see buildMatcher/mergeAllMatches); the trigger then fires
+                // again for each later pattern that matches too.
                 if (seen.has(seenKey)) return;
-                let result: MatchResult | null = null;
-                for (const test of entry.tests) {
-                    result = test(effectiveLine, isPrompt);
-                    if (result !== null) break;
-                }
-                if (result !== null) {
-                    // Under a colour filter the offering is in current columns,
-                    // and so is everything matched inside it
-                    if (inCurrentColumns && !result.positionsInCurrentColumns) {
-                        result = { ...result, positionsInCurrentColumns: true };
+                const colorWindow = colorWindowRef.window;
+                const colorBase = colorWindowRef.base;
+                let at = 0;
+                // The next pattern to match, from `at` on, as the fire it
+                // makes. Silent ones match without one.
+                const matchNextPattern = (): TriggerMatch | null => {
+                    while (at < entry.tests.length) {
+                        let result = entry.tests[at++](effectiveLine, isPrompt);
+                        if (result === null) continue;
+                        // Under a colour filter the offering is in current
+                        // columns, and so is everything matched inside it
+                        if (inCurrentColumns && !result.positionsInCurrentColumns) {
+                            result = { ...result, positionsInCurrentColumns: true };
+                        }
+                        seen.add(seenKey);
+                        if (isChainHead) this.openChain(item, currentLine, result, matched);
+                        matched = true;
+                        if (item.isGroup || !item.multipleMatches) at = entry.tests.length;
+                        if (result.silent) continue;
+                        const match = matchResultToTriggerMatch(item, this.shiftResultSpans(result, effOffset));
+                        if (at < entry.tests.length) this.nextPatternMatch.set(match, later);
+                        return match;
                     }
-                    seen.add(seenKey);
-                    matched = true;
-                    if (isChainHead) this.openChain(item, currentLine, result);
-                    if (!result.silent) {
-                        lastMatch = matchResultToTriggerMatch(item, this.shiftResultSpans(result, effOffset));
-                        out.push(lastMatch);
+                    return null;
+                };
+                // Run once the script of the match before it has: desktop tests
+                // each pattern in turn, so one that reads the line's colours or
+                // calls Lua sees what that script did. The script may also have
+                // switched the trigger off, killed it or replaced its patterns.
+                const later = (): TriggerMatch | null => {
+                    if (!this.isSelfEnabled(item.id) || this.cache.get(item.id)?.compiled !== entry) return null;
+                    const outerWindow = colorWindowRef.window;
+                    const outerBase = colorWindowRef.base;
+                    colorWindowRef.window = colorWindow;
+                    colorWindowRef.base = colorBase;
+                    try {
+                        const match = matchNextPattern();
+                        const stayOpen = lastMatch && this.stayOpenAfterScript.get(lastMatch);
+                        if (match && stayOpen) this.stayOpenAfterScript.set(match, stayOpen);
+                        return match;
+                    } finally {
+                        colorWindowRef.window = outerWindow;
+                        colorWindowRef.base = outerBase;
                     }
-                }
+                };
+                lastMatch = matchNextPattern();
+                if (lastMatch) out.push(lastMatch);
             }
+            if (matched) pass.matched.add(item.id);
             this.applyFireLength(item, matched, out);
             // Only the single-line branch: desktop's multiline completion
             // assigns mKeepFiring before running the script, as this does.
             if (lastMatch && entry.kind !== 'and') {
                 this.stayOpenAfterScript.set(lastMatch, {
                     keep: this.keepFiring.get(item.id),
+                    setsBefore,
                 });
             }
         } finally {
@@ -2144,7 +2201,7 @@ export class TriggerEngine {
         // and are already in this pass's snapshot.
         const firstAddedThisPass = this.addedWhileProcessing.length;
         const outerPass = this.pass;
-        this.pass = { line: currentLine, active: new Map(), open: new Set() };
+        this.pass = { line: currentLine, active: new Map(), open: new Set(), matched: new Set() };
         try {
             for (const u of snapshot) {
                 if (u.kind === 'temp') {
@@ -2154,7 +2211,7 @@ export class TriggerEngine {
                 } else {
                     matches.length = 0;
                     this.matchPermEntry(u.perm, haystack, isPrompt, currentLine, seen, matches);
-                    for (const m of matches) this.execPerm(m, exec);
+                    this.execMatches(u.perm.item.id, matches, exec);
                 }
             }
             // Now the triggers armed during that walk, which the snapshot could
@@ -2192,7 +2249,7 @@ export class TriggerEngine {
                 if (!perm) continue;
                 matches.length = 0;
                 this.matchPermEntry(perm, line, isPrompt, currentLine, seen, matches);
-                for (const m of matches) this.execPerm(m, exec);
+                this.execMatches(perm.item.id, matches, exec);
             }
         } finally {
             this.pass = outerPass;
@@ -2267,21 +2324,35 @@ export class TriggerEngine {
         return cur.id;
     }
 
+    /** Run everything a compiled trigger fired for on this line, then let a
+     *  temporary one's owner know the line is over for it. */
+    private execMatches(id: string, matches: TriggerMatch[], exec: (match: TriggerMatch) => void): void {
+        for (const first of matches) {
+            let m: TriggerMatch | null = first;
+            while (m) {
+                this.execPerm(m, exec);
+                m = this.nextPatternMatch.get(m)?.() ?? null;
+            }
+        }
+        const entry = this.tempByKey.get(id);
+        if (!entry?.onLineDone || entry.dead) return;
+        const matched = this.pass?.matched.has(id) ?? false;
+        if (matched || matches.length > 0) entry.onLineDone(matched);
+    }
+
     /** Run a permanent trigger's script inside its lineage, so what it creates
      *  is enrolled behind it rather than starting a lineage of its own. */
     private execPerm(m: TriggerMatch, exec: (match: TriggerMatch) => void): void {
         const id = m.trigger.id;
-        const setsBefore = this.stayOpenSets.get(id) ?? 0;
         this.runAsTrigger(
             m.trigger.name,
             this.lineageOfRoot(this.rootIdOf(m.trigger)),
             () => exec(m));
         const after = this.stayOpenAfterScript.get(m);
         if (!after) return;
-        this.stayOpenAfterScript.delete(m);
         // The script has already run: a setTriggerStayOpen() it made must not
         // be undone here (TTrigger::match).
-        if ((this.stayOpenSets.get(id) ?? 0) !== setsBefore) return;
+        if ((this.stayOpenSets.get(id) ?? 0) !== after.setsBefore) return;
         if (after.keep) this.keepFiring.set(id, after.keep);
         else this.keepFiring.delete(id);
     }
@@ -2698,7 +2769,7 @@ export class TriggerEngine {
      * the trigger is also a filter, work out what it offers its children on
      * this line and stash that as their effective input.
      */
-    private openChain(item: TriggerNode, currentLine: number, result: MatchResult): void {
+    private openChain(item: TriggerNode, currentLine: number, result: MatchResult, append = false): void {
         this.pass?.open.add(item.id);
         if (item.isFilter) {
             // Every offering goes to the children, not just the first: desktop
@@ -2706,13 +2777,18 @@ export class TriggerEngine {
             // matching `hit (\w+) for (\d+)` hands them "orc" and then "12". An
             // EMPTY list is meaningful — it means the children get no look at this
             // line at all. See filterOfferings and isChainAccessible.
+            // `append`: a later pattern of a match-all trigger, whose offerings
+            // follow those of the patterns before it.
             const base = this.getEffectiveOffset(item, currentLine);
-            const offerings = filterOfferings(result)
-                .map(o => ({ text: o.text, offset: base + o.start }));
+            const currentColumns = !!result.positionsInCurrentColumns || this.inCurrentColumns(item, currentLine);
+            const offerings = [
+                ...(append ? this.filterCaptures.get(item.id) ?? [] : []),
+                ...filterOfferings(result)
+                    .map(o => ({ text: o.text, offset: base + o.start, currentColumns })),
+            ];
             this.filterCaptures.set(item.id, offerings);
             this.filterOfferLine.set(item.id, currentLine);
-            this.filterCurrentColumns.set(item.id,
-                !!result.positionsInCurrentColumns || this.inCurrentColumns(item, currentLine));
+            this.filterCurrentColumns.set(item.id, offerings[0]?.currentColumns ?? currentColumns);
             if (offerings.length > 0) {
                 this.filterActiveText.set(item.id, offerings[0].text);
                 this.filterActiveOffset.set(item.id, offerings[0].offset);

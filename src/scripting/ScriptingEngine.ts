@@ -131,6 +131,19 @@ import {DEFAULT_CMD_LINE_HOST, type CmdLineHost} from '../ui/cmdline/subCommandL
  *  localStorage gate, duplicated here because the engine and the client
  *  don't share a debug-flags module. Toggle in the browser console:
  *  `localStorage.setItem('mudlet.debugMsp', '1')`. */
+/** A `Client.GUI` offer the profile has taken up. */
+interface GuiOffer {
+    url: string;
+    version: string;
+    /** The download's file name, which is what tells two offers of the same
+     *  package from offers of two packages. */
+    fileName: string;
+    /** `{"upgrade": false}`: install it only when it is missing. */
+    upgradeDeclined: boolean;
+    /** Called once the offer is dealt with, whichever way it went. */
+    settle: () => void;
+}
+
 /** A Client.Media.Play still fetching its file, and what Updates sent
  *  meanwhile changed about it. */
 class PendingGmcpPlay {
@@ -3409,33 +3422,130 @@ export class ScriptingEngine implements EngineHost {
         return useAppStore.getState().connectionProfile[this.connectionId]?.allowMudPackageInstall !== false;
     }
 
-    private async handleClientGuiInstall(value: unknown): Promise<void> {
+    /** The `Client.GUI` package being downloaded and installed. */
+    private guiInstall: { offer: GuiOffer; downloading: boolean; abort: AbortController } | null = null;
+    /** `Client.GUI` offers made while another package was on its way, so they
+     *  install one after the other in the order offered: a game may offer
+     *  several at once, say its interface and a mapper
+     *  (cTelnet::mWaitingGUIPackages). */
+    private waitingGuiOffers: GuiOffer[] = [];
+
+    /**
+     * Act on a `Client.GUI` offer (cTelnet::handleGUIPackageOffer). Resolves
+     * once the offer is dealt with: installed, failed, not wanted, or replaced
+     * by a later offer of the same package.
+     */
+    private handleClientGuiInstall(value: unknown): Promise<void> {
         const parsed = parseClientGuiPayload(value);
-        if (!parsed) return;
-        const { url, version } = parsed;
+        if (!parsed) return Promise.resolve();
 
         // Per-profile opt-out. handleClientGui already dropped the offer, as
         // Mudlet does without a word; this keeps the install itself honest.
-        if (!this.serverGuiAccepted()) return;
+        if (!this.serverGuiAccepted()) return Promise.resolve();
 
-        // Already installed, and the server names no newer delivery revision →
-        // no-op. Compared against sourceVersion (what the server said last
-        // time), never the package's own version — see isClientGuiRedelivery.
+        return new Promise(settle => {
+            const offer: GuiOffer = {
+                ...parsed,
+                fileName: filenameFromUrl(parsed.url),
+                upgradeDeclined: clientGuiDeclinesUpgrade(value),
+                settle,
+            };
+            // Whatever the game offered before for this package, the latest
+            // offer stands.
+            this.waitingGuiOffers = this.waitingGuiOffers.filter(waiting => {
+                if (waiting.fileName !== offer.fileName) return true;
+                waiting.settle();
+                return false;
+            });
+            if (!this.guiOfferWanted(offer)) {
+                settle();
+                return;
+            }
+            const running = this.guiInstall;
+            if (running?.downloading && running.offer.fileName === offer.fileName) {
+                // The package being downloaded, offered again: start over.
+                this.guiInstall = null;
+                running.abort.abort();
+                running.offer.settle();
+                this.waitingGuiOffers.unshift(offer);
+            } else {
+                this.waitingGuiOffers.push(offer);
+            }
+            this.startNextGuiInstall();
+        });
+    }
+
+    /** The installed copy of the package an offer is for, if any. */
+    private installedGui(offer: GuiOffer): PackageManifest | undefined {
         // Found by its URL, or else by the name desktop derives from that URL,
         // which is how desktop finds it: a package the player installed by hand
         // is then upgraded (from version -1, nothing having been recorded)
         // rather than installed over.
         const installed = useAppStore.getState().connectionPackages[this.connectionId] ?? [];
-        const urlName = clientGuiPackageName(url);
-        const existing = installed.find(p => p.sourceUrl === url)
+        const urlName = clientGuiPackageName(offer.url);
+        return installed.find(p => p.sourceUrl === offer.url)
             ?? installed.find(p => p.kind !== 'module' && p.name === urlName);
-        if (isClientGuiRedelivery(existing, version)) return;
+    }
+
+    private guiOfferWanted(offer: GuiOffer): boolean {
+        // Already installed, and the server names no newer delivery revision →
+        // no-op. Compared against sourceVersion (what the server said last
+        // time), never the package's own version — see isClientGuiRedelivery.
+        const existing = this.installedGui(offer);
+        if (isClientGuiRedelivery(existing, offer.version)) return false;
         // {"upgrade": false}: a game whose interface updates itself from Lua
         // wants it installed when missing and otherwise left alone — the
         // package's own reinstall resets the recorded version, so without
         // this the next offer would replace the updated copy
         // (cTelnet::parseGUIUpgradeDeclinedFromJSON).
-        if (existing && clientGuiDeclinesUpgrade(value)) return;
+        return !(existing && offer.upgradeDeclined);
+    }
+
+    /** Lets the downloaded package a profile save is holding back go ahead
+     *  (cTelnet::mGUIPackageAwaitsInstall). */
+    private heldGuiInstall: (() => void) | null = null;
+
+    /** Carry on with what a profile save held up: the package waiting to be
+     *  installed, or an upgrade waiting to start. */
+    private resumeGuiInstalls(): void {
+        const held = this.heldGuiInstall;
+        this.heldGuiInstall = null;
+        held?.();
+        this.startNextGuiInstall();
+    }
+
+    /** Take up the next waiting `Client.GUI` offer, unless one is still on its
+     *  way (cTelnet::startNextGUIPackageDownload). */
+    private startNextGuiInstall(): void {
+        if (this.disposed || !this.serverGuiAccepted()) {
+            for (const offer of this.waitingGuiOffers) offer.settle();
+            this.waitingGuiOffers = [];
+        }
+        while (!this.guiInstall && this.waitingGuiOffers.length > 0) {
+            // The old copy of an upgraded package cannot be removed while the
+            // profile is being saved, as it is after an install. The end of the
+            // save comes back here (profileSaveEnded).
+            if (this.profileSaveInFlight && this.installedGui(this.waitingGuiOffers[0])) return;
+            const offer = this.waitingGuiOffers.shift()!;
+            // It may have been installed some other way while it waited.
+            if (!this.guiOfferWanted(offer)) {
+                offer.settle();
+                continue;
+            }
+            const run = { offer, downloading: true, abort: new AbortController() };
+            this.guiInstall = run;
+            void this.installGuiOffer(run).finally(() => {
+                offer.settle();
+                if (this.guiInstall !== run) return;
+                this.guiInstall = null;
+                this.startNextGuiInstall();
+            });
+        }
+    }
+
+    private async installGuiOffer(run: NonNullable<ScriptingEngine['guiInstall']>): Promise<void> {
+        const { url, version, fileName } = run.offer;
+        const existing = this.installedGui(run.offer);
 
         const vfs = this.vfs;
         if (!vfs) {
@@ -3458,23 +3568,35 @@ export class ScriptingEngine implements EngineHost {
             }
         }
 
-        const displayName = filenameFromUrl(url).replace(/\.[^.]+$/, '') || 'package';
+        const displayName = fileName.replace(/\.[^.]+$/, '') || 'package';
         this.postMainMessage(`[ INFO ]  - Downloading and installing package '${displayName}' (url='${url}').`);
 
         let bytes: Uint8Array;
         try {
-            bytes = await downloadFromUrl(url, this.proxyUrlGetter());
+            bytes = await downloadFromUrl(url, this.proxyUrlGetter(), run.abort.signal);
         } catch (err) {
+            // Called off for a newer offer of the same package.
+            if (this.guiInstall !== run) return;
             // cTelnet::slot_replyFinished posts this whether or not the profile
             // shows script errors in main: the game's offer failed, not a script.
             const msg = err instanceof Error ? err.message : String(err);
             this.postMainMessage(`[ WARN ]  - Package download failed from '${url}', reason: ${msg}`);
             return;
         }
+        if (this.guiInstall !== run || this.disposed) return;
+        run.downloading = false;
+
+        // A package that arrives while the profile is being saved is installed
+        // once the save is over, and holds up the offers behind it until then
+        // (cTelnet::installDownloadedGUIPackage). Another save may have started
+        // by the time this runs again.
+        while (this.profileSaveInFlight) {
+            await new Promise<void>(resolve => { this.heldGuiInstall = resolve; });
+            if (this.disposed) return;
+        }
 
         try {
-            const filename = filenameFromUrl(url);
-            const { manifest, data } = installPackageFromBytes(filename, bytes, vfs);
+            const { manifest, data } = installPackageFromBytes(fileName, bytes, vfs);
             const finalManifest: PackageManifest = {
                 ...manifest,
                 sourceUrl: url,
@@ -3879,7 +4001,7 @@ export class ScriptingEngine implements EngineHost {
         this.timerEngine.addTemp(0, () => {
             if (generation !== this.profileSaveGeneration) return;
             this.profileSaveInFlight = false;
-            this.runPostponedReloads();
+            this.profileSaveEnded();
         });
     }
 
@@ -3898,7 +4020,17 @@ export class ScriptingEngine implements EngineHost {
         this.profileSaveGeneration++;
         // The save's own completions are delivered by the wait, and the
         // reloads it held up are among them (Host::profileSaveFinished).
+        this.profileSaveEnded();
+    }
+
+    /** What a running profile save held up goes ahead now (Host::profileSaveFinished). */
+    private profileSaveEnded(): void {
         this.runPostponedReloads();
+        // On a later pass, as desktop's queued connection is: a script may be
+        // waiting this save out, and an upgrade removes a package.
+        if (this.heldGuiInstall || this.waitingGuiOffers.length > 0) {
+            this.timerEngine.addTemp(0, () => this.resumeGuiInstalls());
+        }
     }
 
     private saveAfterPackageChangePending = false;
@@ -4784,7 +4916,7 @@ export class ScriptingEngine implements EngineHost {
             delta: spec.delta,
             isFilter: spec.isFilter,
             highlight: spec.highlight,
-        }, { id: this.allocateItemId(), uncompiled: spec.uncompiled, onFree: spec.onFree });
+        }, { id: this.allocateItemId(), uncompiled: spec.uncompiled, onFree: spec.onFree, onLineDone: spec.onLineDone });
     }
 
     /**
@@ -5753,6 +5885,10 @@ export class ScriptingEngine implements EngineHost {
             // persistent (removeAllNonPersistentStopWatches); the persistent
             // ones keep running across the reset, as across a reload.
             this.api.stopwatches.removeNonPersistent();
+            // No script is left to turn off escape delimiters one had set, so
+            // they would go on swallowing game text. The scripts that want
+            // them set them again as they reload.
+            this.api.clearCustomEscapeDelimiters();
             // 3. Recreate the Lua runtime against the same mounted VFS. This
             //    re-wires every api.* callback, reloads the bundled Lua, and
             //    gives a clean global table + empty event-handler registry.
@@ -5790,6 +5926,13 @@ export class ScriptingEngine implements EngineHost {
             this.api.printError(`[resetProfile] ${err instanceof Error ? err.message : String(err)}`);
         } finally {
             this.resetting = false;
+            // The timers went with the old runtime, and with them the end of a
+            // save that was running and of anything it held up.
+            if (!this.disposed) {
+                this.profileSaveInFlight = false;
+                this.profileSaveGeneration++;
+                this.profileSaveEnded();
+            }
         }
     }
 
@@ -5909,6 +6052,8 @@ export class ScriptingEngine implements EngineHost {
         // ── Phase 4: tear down ───────────────────────────────────────────────
         for (const t of this.moduleSyncTimers.values()) clearTimeout(t);
         this.moduleSyncTimers.clear();
+        // Lets go of the Client.GUI offers still waiting; none is installed now.
+        this.resumeGuiInstalls();
         // Cancel a still-pending deferred mapOpenEvent so it can't fire mid/post
         // teardown (the emit would no-op anyway, but don't leave a stray timer).
         this.mapOpen.dispose();
