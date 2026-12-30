@@ -65,6 +65,8 @@ import { type EngineHost, type TempComplexTriggerSpec, NULL_ENGINE_HOST } from '
 import { BUNDLED_GAMES, findBundledGame } from '../mud/games/bundledGames';
 import { TAB_COMPLETION_LINES, tabCompletionPool } from '../ui/tabCompletion';
 import { decodeProfileData, encodeProfileData } from '../import/qtProfileData';
+import type { BorderSide, Look, MadeKind } from '../ui/PackageUi';
+import type { CallerFrame } from './packagesOfCaller';
 import { cascadedValues, qssFamily, qssPixels, qssPointSize } from '../ui/qss/qssCascade';
 import { QssWidgetTree } from './qssWidgetTree';
 
@@ -661,7 +663,7 @@ function formatColorToRgb(color: FormatColor | undefined): [number, number, numb
  * the output. Returns 0 if the element is missing or has zero width (e.g. not
  * yet mounted, in a hidden tab).
  */
-function measureColumnCapacity(el: HTMLElement | null): number {
+function measureColumnCapacity(el: HTMLElement | null, leftOut = 0): number {
     if (!el) return 0;
     const probe = document.createElement('span');
     probe.textContent = '0'.repeat(100);
@@ -672,7 +674,7 @@ function measureColumnCapacity(el: HTMLElement | null): number {
     if (charWidth <= 0) return 0;
     const cs = getComputedStyle(el);
     const pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
-    const width = Math.max(0, el.clientWidth - pad);
+    const width = Math.max(0, el.clientWidth - pad - leftOut);
     return Math.floor(width / charWidth);
 }
 
@@ -1175,6 +1177,47 @@ export class ScriptingAPI {
         return this.host.packageOfCaller(source, isMain, calledFromMain);
     }
 
+    /** A window the Lua code on `frames` (innermost first, as Bridge.lua's
+     *  callerFrames gives them) has just made: whose it is. */
+    noteMadeBy(kind: MadeKind, name: string, frames: readonly CallerFrame[]): void {
+        this.session.packageUi.setMakers({ kind, name }, this.host.packagesOfCaller(frames));
+    }
+
+    madeExists(kind: MadeKind, name: string): boolean {
+        return this.session.packageUi.exists({ kind, name });
+    }
+
+    /** Parts of the main window's look that code has just set. */
+    noteLookSetBy(looks: readonly Look[], frames: readonly CallerFrame[]): void {
+        const packages = this.host.packagesOfCaller(frames);
+        for (const look of looks) this.session.packageUi.setLookSetters(look, packages);
+    }
+
+    private readonly sheetsLeftOut: Record<'appStyleSheet' | 'profileStyleSheet', boolean> =
+        { appStyleSheet: false, profileStyleSheet: false };
+
+    // A style sheet the phone layout leaves out stays in place, switched off.
+    // The document is touched only when that changes: this runs on every window made.
+    private applyStyleSheetsLeftOut(): void {
+        const owner = cssEscape(this.connectionId);
+        const sheets = [
+            ['appStyleSheet', 'data-mudlet-app-stylesheet'],
+            ['profileStyleSheet', 'data-mudlet-profile-stylesheet'],
+        ] as const;
+        let changed = false;
+        for (const [look, attribute] of sheets) {
+            const hidden = this.session.packageUi.hiddenLook(look);
+            if (hidden === this.sheetsLeftOut[look]) continue;
+            this.sheetsLeftOut[look] = hidden;
+            changed = true;
+            for (const el of document.querySelectorAll<HTMLStyleElement>(
+                `style[${attribute}][data-mudlet-style-owner="${owner}"]`)) {
+                el.media = hidden ? 'not all' : '';
+            }
+        }
+        if (changed) this.session.windows.refreshSheetFonts();
+    }
+
     /** A player clicked a command's button. Mudlet raises `sysCommandClicked`
      *  with the id as a NUMBER (mudlet.cpp:694-699), which is the id addCommand
      *  handed the package — that is what makes the id worth returning. */
@@ -1337,7 +1380,7 @@ export class ScriptingAPI {
     ) {
         this.windows = new ScriptingWindowsAPI(session);
         session.windows.onConsoleGeometryChanged = (id, withChildren) => this.syncConsoleSize(id, withChildren);
-        session.windows.sheetFontFamily = id => this.qssTextFont(id)?.family ?? null;
+        session.windows.sheetFontFamily = id => this.qssTextFont(id, true)?.family ?? null;
         // Hand out a bound *call*, not the method itself. `this.host.rewriteCss`
         // would detach ScriptingEngine.rewriteCss from its instance, and it
         // dereferences this.vfs — so the label stylesheet path died with
@@ -1372,6 +1415,7 @@ export class ScriptingAPI {
             try { window.focus(); } catch { /* not focusable here */ }
             flashTitle();
         };
+        this.apiUnsubs.push(session.packageUi.subscribe(() => this.applyStyleSheetsLeftOut()));
         // Re-announce this tab's connected state to other tabs on connect/
         // disconnect (for their getProfiles). Deferred to a microtask so the
         // session's own status handler has run before we read session.status.
@@ -1890,7 +1934,7 @@ export class ScriptingAPI {
     //     immediately to the session and persisted so they survive a reload.
     //   • persist-only (CONFIG_PERSIST_ONLY) — stored for round-trip fidelity
     //     but not yet acted on; getConfig returns the stored value or a default.
-    // Read-only keys (logDirectory, specialForceMXPProcessorOn) reject writes.
+    // Read-only keys (logDirectory, mobileLayout) reject writes.
 
     /** The persisted catch-all config bag for the active profile (never null). */
     private configBag(): Record<string, unknown> {
@@ -2094,9 +2138,7 @@ export class ScriptingAPI {
             case 'editorFontSize':           return this.editorFontState().size;
             // read-only
             case 'logDirectory':       return '/profiles/' + this.connectionId + '/log';
-            // Set only by an app that embeds Mudlet and draws a phone layout, from
-            // C++; no script can turn it on, and a browser tab is not that app.
-            case 'mobileLayout':       return false;
+            case 'mobileLayout':       return this.session.packageUi.mobileLayout;
             case 'specialForceMXPProcessorOn':
                 return configBool(this.configBag().specialForceMXPProcessorOn ?? false);
         }
@@ -5770,6 +5812,13 @@ export class ScriptingAPI {
         return false;
     }
 
+    /** What the borders the phone layout leaves out would take from the main
+     *  console: scripts are told the size it would have with them drawn. */
+    private mainBorderStripLeftOut(): Record<BorderSide, number> {
+        return this.session.packageUi.borderStripLeftOut(
+            selectProfileField(useAppStore.getState(), this.connectionId, 'outputBorders'));
+    }
+
     /**
      * Mudlet getColumnCount. Reports the displayable column capacity of the
      * rendered output area — how many monospace characters fit horizontally.
@@ -5793,7 +5842,10 @@ export class ScriptingAPI {
         const el = isMain
             ? this.session.windows.getElement('main')
             : this.session.windows.getElement(windowName!);
-        if (isMain) return measureColumnCapacity(el);
+        if (isMain) {
+            const strip = this.mainBorderStripLeftOut();
+            return measureColumnCapacity(el, strip.left + strip.right);
+        }
 
         // A sub-console is measured in the font it has been given rather than
         // the one its panel has painted yet: setFont/setFontSize take effect on
@@ -5857,7 +5909,9 @@ export class ScriptingAPI {
         if (el) {
             const cs = getComputedStyle(el);
             const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
-            const textHeight = Math.max(0, el.clientHeight + (isMain ? 0 : wm.pendingCmdLineHeightDelta(id)));
+            const strip = isMain ? this.mainBorderStripLeftOut() : null;
+            const leftOut = strip ? strip.top + strip.bottom : 0;
+            const textHeight = Math.max(0, el.clientHeight - leftOut + (isMain ? 0 : wm.pendingCmdLineHeightDelta(id)));
             const height = Math.max(0, textHeight - wm.openSplitPaneHeight(id, textHeight) - pad);
             if (height > 0) return Math.floor(height / cellH);
         }
@@ -7404,6 +7458,7 @@ export class ScriptingAPI {
         const key = tag && tag.length > 0 ? tag : 'default';
         const el = this.styleTag('app', key, 'mudletAppStylesheet', key);
         el.textContent = rewriteQtSelectors(css ?? '');
+        el.media = this.sheetsLeftOut.appStyleSheet ? 'not all' : '';
         this.appCss.set(key, css ?? '');
         this.session.windows.refreshSheetFonts();
         // Mudlet's event carries (tag, profileName) — which sheet changed and
@@ -7566,6 +7621,7 @@ export class ScriptingAPI {
     setProfileStyleSheet(css: string): boolean {
         const el = this.styleTag('profile', 'default', 'mudletProfileStylesheet', 'true');
         el.textContent = rewriteQtSelectors(css ?? '');
+        el.media = this.sheetsLeftOut.profileStyleSheet ? 'not all' : '';
         // Desktop sets the sheet on every dock widget, replacing what each user
         // window had of its own; new ones are made with it.
         this.profileCss = css ?? '';
@@ -8358,14 +8414,16 @@ export class ScriptingAPI {
      *  miniconsole's family may also come from an application sheet, which lies
      *  under the others: it is drawn in the family answered here (see
      *  WindowManager.sheetFontFamily), where other consoles leave application
-     *  sheets to the browser. Its size may not, as it is drawn at its own. */
-    private qssTextFont(win: string): { size: number | null; family: string | null } | null {
+     *  sheets to the browser. Its size may not, as it is drawn at its own.
+     *  `drawn` leaves out the sheets the phone layout has switched off, which
+     *  scripts are still answered with. */
+    private qssTextFont(win: string, drawn = false): { size: number | null; family: string | null } | null {
         const wm = this.session.windows;
-        const app = wm.isMiniConsole(win) && !wm.isMxpFrame(win)
+        const app = wm.isMiniConsole(win) && !wm.isMxpFrame(win) && !(drawn && this.sheetsLeftOut.appStyleSheet)
             ? [...this.appCss.values()].filter(css => css.includes('font-family')) : [];
         const active = this.qssActive();
         if (!active && app.length === 0) return null;
-        const node = this.qssTree.textNode(win || 'main');
+        const node = this.qssTree.textNode(win || 'main', !(drawn && this.sheetsLeftOut.profileStyleSheet));
         if (!node) return null;
         const v = active ? cascadedValues(node) : new Map<string, string>();
         const size = qssPointSize(v.get('font-size'));

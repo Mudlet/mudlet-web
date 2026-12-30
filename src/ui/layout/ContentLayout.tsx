@@ -17,6 +17,7 @@ import type { ScriptingEngine } from '../../scripting/ScriptingEngine';
 import type { ProfileVFS } from '../../scripting/vfs/ProfileVFS';
 import { DEFAULT_STICKY_LINES } from '../../hooks/useOutput';
 import { useViewportMode } from '../../hooks/useViewportMode';
+import { PackageUiContext } from '../PackageUiContext';
 import { useProfileField } from '../../storage';
 import { getFontGeneration, subscribeFontGeneration } from '../../utils/fontLoader';
 import { windowRowHeight } from '../windows/windowRowHeight';
@@ -53,6 +54,10 @@ export function ContentLayout({
     const [dragState,   setDragState]   = useState<DragState | null>(null);
     const [menuPos,     setMenuPos]     = useState<{ x: number; y: number } | null>(null);
     const isMobile = useViewportMode() === 'mobile';
+    useLayoutEffect(() => {
+        session.packageUi.setMobileLayout(isMobile);
+    }, [session, isMobile]);
+    useLayoutEffect(() => () => session.packageUi.setMobileLayout(false), [session]);
 
     // Row heights of miniconsoles (windowRowHeight) follow the profile font they
     // fall back to, and are measured again when a font loads, since a
@@ -175,7 +180,7 @@ export function ContentLayout({
     // was two different portals in two different trees, which remounts.
     if (isMobile) {
         return (
-            <>
+            <PackageUiContext.Provider value={session.packageUi}>
             {outputPool}
             {commandPool}
             <div className="content-layout" ref={registerFrame}>
@@ -190,12 +195,13 @@ export function ContentLayout({
                 />
                 {contentPool}
             </div>
-            </>
+            </PackageUiContext.Provider>
         );
     }
 
+    // The same provider as the phone tree's, so a breakpoint crossing keeps OutputArea mounted
     return (
-        <>
+        <PackageUiContext.Provider value={session.packageUi}>
         {outputPool}
         {commandPool}
         <div className="content-layout" ref={registerFrame}>
@@ -262,7 +268,7 @@ export function ContentLayout({
 
             {contentPool}
         </div>
-        </>
+        </PackageUiContext.Provider>
     );
 }
 

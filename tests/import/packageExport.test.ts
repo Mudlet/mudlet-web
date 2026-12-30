@@ -87,6 +87,15 @@ describe('buildConfigLua', () => {
     it('joins dependencies with commas', () => {
         expect(buildConfigLua({ ...META, dependencies: ['a', 'b'] })).toContain('dependencies = [[a,b]]');
     });
+
+    it('says the interface fits a phone after the dependencies, as desktop does, and only when it does', () => {
+        const cfg = buildConfigLua({ ...META, mobile: true });
+        expect(cfg).toContain('mobile = [[yes]]');
+        expect(cfg.indexOf('dependencies = ')).toBeLessThan(cfg.indexOf('mobile = '));
+        expect(cfg.indexOf('mobile = ')).toBeLessThan(cfg.indexOf('created = '));
+        expect(buildConfigLua(META)).not.toContain('mobile');
+        expect(installFromZip({ meta: { ...META, mobile: true }, nodes: EMPTY }).declaredInfo?.mobile).toBe('yes');
+    });
 });
 
 /** Build a package and push it straight back through the installer. */
