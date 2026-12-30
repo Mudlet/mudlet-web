@@ -47,6 +47,9 @@ export interface TempComplexTriggerSpec {
     /** Called once when the trigger is killed or expires, so the callback it
      *  dispatches to can be let go of. */
     onFree?: () => void;
+    /** Called once per line the trigger has fired for: see TriggerEngine's
+     *  TempEntryBase.onLineDone. */
+    onLineDone?: (matched: boolean) => void;
 }
 
 export interface EngineHost {

@@ -1,4 +1,5 @@
 import type React from 'react';
+import { isSvgUrl } from './backgroundImageSize';
 
 // Qt's QSS dialect overlaps with CSS but isn't identical. This translator
 // converts the subset Mudlet scripts commonly emit (gradients, unitless
@@ -69,6 +70,9 @@ export interface CssParts {
     inline: React.CSSProperties;
     scoped: Array<{ pseudo: string; declarations: string }>;
     margin?: QtMargin;
+    /** Some rule, in any state, sets Qt's `image`: the label needs the layer
+     *  that draws it (see {@link qtImageToCss}). */
+    hasImage: boolean;
 }
 
 const PARTS_CACHE = new Map<string, CssParts>();
@@ -79,7 +83,7 @@ export function cssTextToParts(css: string): CssParts {
 function cssTextToPartsUncached(css: string): CssParts {
     if (css.indexOf('{') < 0) {
         const { style, margin } = declarationsToStyleWithMargin(css);
-        return { inline: style, scoped: [], margin };
+        return { inline: style, scoped: [], margin, hasImage: QT_IMAGE_VAR in style };
     }
     const inlineDecls: string[] = [];
     const scoped: Array<{ pseudo: string; declarations: string }> = [];
@@ -91,7 +95,9 @@ function cssTextToPartsUncached(css: string): CssParts {
         // they wouldn't have applied to a QLabel in Mudlet either.
     }
     const { style, margin } = declarationsToStyleWithMargin(inlineDecls.join(';'));
-    return { inline: style, scoped, margin };
+    const hasImage = QT_IMAGE_VAR in style
+        || scoped.some(r => parseQtDeclarations(r.declarations).some(d => d.key === 'image'));
+    return { inline: style, scoped, margin, hasImage };
 }
 
 // Translate a Qt selector ("QLabel", "QLabel:hover", "QLabel::hover",
@@ -139,6 +145,11 @@ function declarationsToStyleWithMargin(css: string): {
     for (const { key, val } of applyBorderColorDefault(applyBorderImageBlockTransform(parseQtDeclarations(css)))) {
         if (key === 'qproperty-alignment') {
             Object.assign(out, qtAlignmentToFlex(val));
+            continue;
+        }
+        const image = qtImageToCss(key, val);
+        if (image) {
+            Object.assign(out, image);
             continue;
         }
         // qproperty-scaledContents is a Qt widget property, captured separately
@@ -855,8 +866,6 @@ function rewriteSelectorText(selector: string): RewrittenSelector {
     return { standard: join(standard), scrollbar: join(scrollbar), scrollbarHosts, changed: true };
 }
 
-const COMMENT_RE = /\/\*[\s\S]*?\*\//g;
-
 /**
  * Rewrite the Qt selectors in an app/profile-level stylesheet — objectName forms
  * (`QWidget#widget_panel`) and mapped widget types (`QDockWidget::title`) — onto
@@ -876,10 +885,7 @@ export function rewriteQtSelectors(qss: string): string {
     // form) or a Qt widget-type name.
     if (!qss || qss.indexOf('{') < 0) return qss;
     if (qss.indexOf('#') < 0 && !/\bQ[A-Z]/.test(qss) && !MUDLET_TYPE_RE.test(qss)) return qss;
-    // Both markers, not just the opener: COMMENT_RE scans forward for `*/`, so
-    // with no closer present it rescans to end-of-string from every `/*`
-    // (quadratic — 855ms on 160KB). A comment needs both, so this is exact.
-    const src = qss.indexOf('/*') < 0 || qss.indexOf('*/') < 0 ? qss : qss.replace(COMMENT_RE, '');
+    const src = stripComments(qss);
     const parts: string[] = [];
     const scrollbarHosts = new Set<string>();
     let i = 0;
@@ -980,6 +986,11 @@ export function qtDeclarationsToCss(css: string, important = false): string {
             }
             continue;
         }
+        const image = qtImageToCss(key, val);
+        if (image) {
+            for (const [k, v] of Object.entries(image)) out.push(`${k}: ${v}${bang}`);
+            continue;
+        }
         // Widget property applied to the background image at render, not a CSS
         // declaration — see extractQtScaledContents / declarationsToStyleWithMargin.
         if (key === 'qproperty-scaledcontents') continue;
@@ -990,6 +1001,59 @@ export function qtDeclarationsToCss(css: string, important = false): string {
         out.push(`${outKey}: ${outVal}${bang}`);
     }
     return out.join('; ');
+}
+
+// ── Qt image ──────────────────────────────────────────────────────────────────
+//
+// Qt draws a stylesheet's `image` inside the contents rect (within border and
+// padding), over the background *and* the border-image and under the text
+// (QRenderRule::drawRule → QIcon::paint). It never crops or distorts it: a
+// bitmap is shrunk to fit but not enlarged, an SVG scales both ways.
+//
+// A CSS background can do little of that — it can't stop at the natural size,
+// a sliced border-image paints over it, and a `:hover` rule setting only
+// `background` would wipe it, where Qt cascades the two separately. So the
+// declarations become custom properties, which cascade on their own just like
+// Qt's, and LabelOverlay draws them on a layer of its own (`.label-image` in
+// LabelOverlay.css). Only labels have that layer; elsewhere they do nothing.
+
+const QT_IMAGE_VAR = '--mudlet-qt-image';
+
+/** The custom properties for a Qt `image` / `image-position` declaration, or
+ *  null for any other property. */
+function qtImageToCss(key: string, val: string): Record<string, string> | null {
+    if (key === 'image-position') return { [`${QT_IMAGE_VAR}-position`]: qtImagePosition(val) };
+    if (key !== 'image') return null;
+    // Anything but a leading url() is no picture in Qt, `none` included.
+    const url = val.match(/^url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/i);
+    const ref = (url?.[1] ?? url?.[2] ?? url?.[3] ?? '').trim();
+    if (!url || !ref) return { [QT_IMAGE_VAR]: 'none' };
+    return {
+        [QT_IMAGE_VAR]: url[0],
+        // Qt picks its SVG icon engine by file suffix too.
+        [`${QT_IMAGE_VAR}-fit`]: isSvgUrl(ref) ? 'contain' : 'scale-down',
+    };
+}
+
+// Qt's parseAlignment: up to two of left/right/top/bottom/center in any order, a
+// lone one centring the other axis. Lengths and percentages aren't understood.
+// Forms CSS would reject outright still land somewhere in Qt: an axis nobody
+// named falls to left or top, right beats left and bottom beats top — so
+// resolve to an explicit `<x> <y>` rather than pass them through.
+function qtImagePosition(val: string): string {
+    const tokens = val.toLowerCase().split(/\s+/);
+    if (tokens.length > 2) return 'left top';
+    const known = tokens.map(t => /^(left|right|top|bottom|center)$/.test(t));
+    const a = known[0] ? tokens[0] : '';
+    const b = known[0] && known[1] ? tokens[1] : '';
+    const isX = (t: string) => t === 'left' || t === 'right';
+    if (a === 'center' && (b === '' || b === 'center')) return 'center center';
+    // The keyword a `center` (or a missing second value) stands for.
+    const other = (t: string) => (isX(t) ? 'vcenter' : 'hcenter');
+    const flags = [a === 'center' ? other(b) : a, b === '' || b === 'center' ? other(a) : b];
+    const x = flags.includes('right') ? 'right' : flags.includes('hcenter') ? 'center' : 'left';
+    const y = flags.includes('vcenter') ? 'center' : flags.includes('bottom') ? 'bottom' : 'top';
+    return `${x} ${y}`;
 }
 
 // ── Qt border-image ───────────────────────────────────────────────────────────
@@ -1032,7 +1096,7 @@ const QT_ONLY_PROPS = new Set([
 
 function parseQtDeclarations(css: string): QtDeclaration[] {
     const out: QtDeclaration[] = [];
-    for (const decl of splitDeclarations(css)) {
+    for (const decl of splitDeclarations(stripComments(css))) {
         const i = decl.indexOf(':');
         if (i < 0) continue;
         const key = decl.slice(0, i).trim().toLowerCase();
@@ -1461,6 +1525,7 @@ function readQssString(val: string): string {
  *  it sits in is lost along with everything after it, while the rules closed
  *  before it still apply. Exported for the qproperty readers outside labels. */
 export function qssReadablePart(css: string): string {
+    css = stripComments(css); // an apostrophe in a comment opens no string
     let depth = 0;
     let lastClosed = 0;
     for (let i = 0; i < css.length; i++) {
@@ -1510,11 +1575,92 @@ function stripRulesetBraces(css: string, widget: string): string {
     return inline.join(';');
 }
 
+/** Whether taking out a comment between these two pieces of a sheet would make
+ *  one token of two: words and numbers (`1px/**\/solid`), a name and a `(`, a
+ *  `#` or `@` and its name, or a `/` and a `*` that would open a new comment.
+ *  Not `QLabel/**\/:hover`, which a space would turn into a descendant.
+ *
+ *  A number is also kept from a `#` or `!` (`1/**\/#fff`): CSS tells those apart,
+ *  but the value parsers here split on whitespace. No selector name starts with a
+ *  digit, so `.h1/**\/#name` stays joined.
+ *
+ *  `css[from..to)` is the text since the last comment, read in place: taking the
+ *  last character of the growing output instead flattens it at every comment. */
+function commentSeparates(css: string, from: number, to: number, after: string): boolean {
+    if (to <= from) return false;
+    const before = css[to - 1];
+    if (/^[#!]/.test(after)) {
+        let word = to;
+        while (word > from && /[\w\-+.%#\\\u0080-\uffff]/.test(css[word - 1])) word--;
+        return /^[+-]?\.?\d/.test(css.slice(word, Math.min(to, word + 3)));
+    }
+    if (/[\w\-%)"'\u0080-\uffff]$/.test(before) && /^(?:[\w\-+\\\u0080-\uffff(]|\.\d)/.test(after)) return true;
+    return (/[#@]$/.test(before) && /^[\w\-\\\u0080-\uffff]/.test(after))
+        || (before === '.' && /^\d/.test(after))
+        || (before === '/' && after.startsWith('*'));
+}
+
+/** Take out a stylesheet's comments. A comment is not whitespace, so a space goes
+ *  in only where two tokens would join ({@link commentSeparates}). A `/*` inside a quoted
+ *  string or an unquoted `url(…)` (a data: URL, say) is text, not a comment; one
+ *  never closed runs to the end of the sheet. Linear: a quote or `url(` with no
+ *  end is looked for once, not again from every later one. */
+function stripComments(css: string): string {
+    if (css.indexOf('/*') < 0) return css;
+    // The index of an unescaped `ch` at or after `from`, or -1.
+    const endOf = (ch: string, from: number): number => {
+        for (let j = from; j < css.length; j++) {
+            if (css[j] === '\\') j++;
+            else if (css[j] === ch) return j;
+        }
+        return -1;
+    };
+    const unclosed = new Set<string>();
+    let out = '';
+    let start = 0;
+    let i = 0;
+    while (i < css.length) {
+        const c = css[i];
+        if (c === '/' && css[i + 1] === '*') {
+            const from = start;
+            const to = i;
+            out += css.slice(from, to);
+            // Comments in a row separate what stands either side of them all.
+            while (css.startsWith('/*', i)) {
+                const close = css.indexOf('*/', i + 2);
+                if (close < 0) return out;
+                i = close + 2;
+            }
+            start = i;
+            if (commentSeparates(css, from, to, css.slice(i, i + 2))) out += ' ';
+            continue;
+        }
+        if (c === '\\') { i += 2; continue; }
+        let end = '';
+        if (c === '"' || c === "'") end = c;
+        else if (c === '(' && /(?:^|[^\w-])url$/i.test(css.slice(Math.max(0, i - 4), i))) {
+            // A quoted reference is left to the string case.
+            let j = i + 1;
+            while (j < css.length && /\s/.test(css[j])) j++;
+            if (css[j] !== '"' && css[j] !== "'") end = ')';
+            else { i = j; continue; }
+        }
+        if (end && !unclosed.has(end)) {
+            const close = endOf(end, i + 1);
+            if (close >= 0) { i = close + 1; continue; }
+            unclosed.add(end);
+        }
+        i++;
+    }
+    return out + css.slice(start);
+}
+
 // Walk a stylesheet of the form `[base decls;] selector { decls; } selector { … }`.
 // Returns each piece as { selector, body }. Base-level declarations come back
 // with selector === ''. Brace-aware so nested `()` in values (e.g. gradients)
 // don't get confused for ruleset boundaries.
 function splitRulesets(css: string): Array<{ selector: string; body: string }> {
+    css = stripComments(css);
     const out: Array<{ selector: string; body: string }> = [];
     let i = 0;
     let chunkStart = 0;

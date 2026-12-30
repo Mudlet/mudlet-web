@@ -789,6 +789,9 @@ export class WindowManager {
         // that loop — so it would read the old size and Geyser would not have
         // repositioned yet. Measuring here is synchronous (getBoundingClientRect
         // forces the layout) and the observer's later tick dedupes to a no-op.
+        // The docked windows report first, as on desktop, where Qt lays out the
+        // docks before the main console (mudlet::resizeEvent).
+        this.reportDockedSizes();
         if (this.mainViewportEl) this.measureAndEmitResize('main', this.mainViewportEl);
         return true;
     }
@@ -1107,8 +1110,39 @@ export class WindowManager {
         if (size) this.emitWindowSize(id, Math.round(size.width), Math.round(size.height));
     }
 
-    /** Deliver the reports {@link announceCreatedSize} queued. */
+    /** Raise the resize events of every docked window whose size has changed.
+     *  The layout is already final, so a handler finds each of them in place. */
+    private reportDockedSizes(): void {
+        if (!this.onRaiseEvent) return;
+        const docked = [...this.windows.values()]
+            .filter(win => win.docked && win.visible && !win.poppedOut)
+            .map(win => win.id);
+        for (const id of docked) {
+            // Looked up here, as an earlier window's handler may have closed it.
+            const element = this.viewports.get(id);
+            if (element && this.windows.has(id)) this.measureAndEmitResize(id, element);
+        }
+    }
+
+    /** Set when a docked window was hidden, until the room it left has been
+     *  shared out among the rest and reported. */
+    private dockLayoutDue = false;
+
+    /** Deliver the reports {@link announceCreatedSize} queued, and those a
+     *  hidden docked window left the others owing. */
     pumpCreatedSizes(): boolean {
+        if (!this.onRaiseEvent) return false;
+        const relaid = this.dockLayoutDue;
+        if (relaid) {
+            this.dockLayoutDue = false;
+            this.commitLayout();
+            this.reportDockedSizes();
+            if (this.mainViewportEl) this.measureAndEmitResize('main', this.mainViewportEl);
+        }
+        return this.deliverCreatedSizes() || relaid;
+    }
+
+    private deliverCreatedSizes(): boolean {
         if (this.createdSizesDue.size === 0 || !this.onRaiseEvent) return false;
         const due = [...this.createdSizesDue];
         this.createdSizesDue.clear();
@@ -3596,6 +3630,12 @@ export class WindowManager {
         this.saveHint(id, win);
         this.notify();
         this.mainCommandLine.containerGone(id);
+        // The windows left in the docks take its room, and report it from the
+        // event loop, as desktop's do.
+        if (win.docked) {
+            this.dockLayoutDue = true;
+            setTimeout(() => this.pumpCreatedSizes(), 0);
+        }
     }
 
     show(id: string): boolean {
@@ -3605,11 +3645,20 @@ export class WindowManager {
         win.visible = true;
         win.zIndex  = ++this.nextZ;
         this.saveHint(id, win);
-        this.notify();
+        // A docked window takes its room from the others in the docks, and the
+        // handlers of every one it resized have run by the time desktop's
+        // showWindow() returns (mudlet::runCallsAfterDockLayout).
+        const docked = !!win.docked;
+        if (docked) this.commitLayout();
+        else this.notify();
         // A console resized while hidden reports the size it shows at — and so
         // does every console inside a window that has just shown. The hook
         // works out which of them are now on screen.
         this.onConsoleGeometryChanged?.(id, true);
+        if (docked) {
+            this.reportDockedSizes();
+            if (this.mainViewportEl) this.measureAndEmitResize('main', this.mainViewportEl);
+        }
         return true;
     }
 
@@ -3675,14 +3724,27 @@ export class WindowManager {
      * catches up on its own turn, as it always did.
      */
     settleLayout(): void {
-        if (this.onWindowsChange) {
+        this.commitLayout();
+        if (this.mainViewportEl) this.measureAndEmitResize('main', this.mainViewportEl);
+    }
+
+    /** The render half of {@link settleLayout}, which raises nothing. */
+    private commitLayout(): void {
+        if (!this.onWindowsChange) return;
+        const commit = () => {
             try {
                 flushSync(() => this.notify());
             } catch {
                 this.notify();
             }
-        }
-        if (this.mainViewportEl) this.measureAndEmitResize('main', this.mainViewportEl);
+        };
+        commit();
+        // A console's panel takes a second pass to mount: the first gives it its
+        // scroll controls, and only with those does it register the element its
+        // size is measured on. Until then it reads as its floating size.
+        const mounting = [...this.windows.values()].some(win =>
+            win.kind === 'text' && win.docked && win.visible && !this.viewports.has(win.id));
+        if (mounting) commit();
     }
 
     /** The window this one nests inside, or null for a root floating window.

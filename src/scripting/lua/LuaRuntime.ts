@@ -1432,8 +1432,7 @@ export class LuaRuntime implements IScriptingRuntime {
         // mapper under its own background label. Checked last, so a label,
         // command line, scroll box or window a script actually named "mapper"
         // still wins — Mudlet resolves those before the mapper too.
-        const mapperNamed = (name: string): boolean =>
-            name.toLowerCase() === 'mapper' && this.api.windows.has(MAPPER_WIDGET_ID);
+        const mapperNamed = (name: string): boolean => this.api.isEmbeddedMapper(name);
         const raiseAny = (name: unknown): boolean => {
             if (typeof name !== 'string') return false;
             if (this.api.labels.has(name)) { this.api.labels.raise(name); return true; }

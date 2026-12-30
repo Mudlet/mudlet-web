@@ -247,9 +247,11 @@ function Label({ l, manager, zIndex }: { l: LabelState; manager: LabelManager; z
     // (e.g. `border: 0`) would leave a stale white fill hiding the parent
     // label's texture (matches Mudlet's QLabel + QSS behaviour).
     let inlineFromStylesheet: React.CSSProperties | undefined;
+    let hasQtImage = false;
     if (l.styleSheet) {
         const parts = cssTextToParts(l.styleSheet);
         inlineFromStylesheet = parts.inline;
+        hasQtImage = parts.hasImage;
         // Qt's margin insets the visible widget area within its geometry; on
         // absolutely-positioned DOM elements, CSS margin instead offsets the
         // box, collapsing gaps between adjacent labels (e.g. gauges that share
@@ -304,16 +306,19 @@ function Label({ l, manager, zIndex }: { l: LabelState; manager: LabelManager; z
         style.whiteSpace = 'normal';
     }
     // Layer setBackgroundImage on top so it shows over the fillBackground color
-    // (and ignores it when a stylesheet already painted the background).
+    // (and ignores it when a stylesheet already painted the background). With a
+    // stylesheet `image` it gets a layer of its own instead: Qt draws the
+    // pixmap as the label's content, over everything the stylesheet paints.
+    const pixmap: React.CSSProperties = hasQtImage ? {} : style;
     if (l.backgroundImage && !l.backgroundImage.svg) {
         const url = l.backgroundImage.url.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-        style.backgroundImage = `url("${url}")`;
-        style.backgroundRepeat = 'no-repeat';
+        pixmap.backgroundImage = `url("${url}")`;
+        pixmap.backgroundRepeat = 'no-repeat';
         if (l.scaledContents) {
             // Qt's setScaledContents(true) (via `qproperty-scaledContents`)
             // stretches the pixmap to fill the whole label, ignoring its native
             // size and aspect ratio — `background-size: 100% 100%` matches that.
-            style.backgroundSize = '100% 100%';
+            pixmap.backgroundSize = '100% 100%';
         } else {
             // Mudlet's setBackgroundImage is QLabel::setPixmap() under the hood:
             // the image paints at its native size, left-aligned and vertically
@@ -323,9 +328,9 @@ function Label({ l, manager, zIndex }: { l: LabelState; manager: LabelManager; z
             // render native-size automatically; `width`/`height` (SVGs resolved
             // async — see backgroundImageSize.ts) forces the same for formats
             // that would otherwise stretch to fill the label.
-            style.backgroundPosition = 'left center';
+            pixmap.backgroundPosition = 'left center';
             if (l.backgroundImage.width != null && l.backgroundImage.height != null) {
-                style.backgroundSize = `${l.backgroundImage.width}px ${l.backgroundImage.height}px`;
+                pixmap.backgroundSize = `${l.backgroundImage.width}px ${l.backgroundImage.height}px`;
             }
         }
     }
@@ -486,12 +491,26 @@ function Label({ l, manager, zIndex }: { l: LabelState; manager: LabelManager; z
         style.display = 'flex';
         style.alignItems = 'center';
         style.justifyContent = 'flex-start';
-        style.overflow = 'hidden';
+        if (!hasQtImage) style.overflow = 'hidden';
     }
+
+    const content = (
+        <>
+            {hasQtImage && pixmap.backgroundImage && <div className="label-pixmap" style={pixmap} />}
+            {l.backgroundImage?.svg && <SvgLayer l={l} />}
+            {movie
+                ? <MovieCanvas player={movie} />
+                // QLabel zeroes its QTextDocument's root frame margin, so the
+                // wrapper adds no inset: the text sits at the contents rect,
+                // inside the stylesheet padding applied inline on the outer
+                // div — the extent getLabelSizeHint measures (see the CSS).
+                : <div className="label-doc" dangerouslySetInnerHTML={{ __html: l.html }} />}
+        </>
+    );
 
     return (
         <div
-            className="label"
+            className={hasQtImage ? 'label label--image' : 'label'}
             style={style}
             data-mudlet-label={l.name}
             title={l.tooltip}
@@ -512,14 +531,11 @@ function Label({ l, manager, zIndex }: { l: LabelState; manager: LabelManager; z
             onMouseLeave={l.onMouseLeave && (e => ref.current.onMouseLeave?.(buildMouseEvent(e)))}
             onWheel={l.onWheel && (e => ref.current.onWheel?.(buildWheelEvent(e)))}
         >
-            {l.backgroundImage?.svg && <SvgLayer l={l} />}
-            {movie
-                ? <MovieCanvas player={movie} />
-                // QLabel zeroes its QTextDocument's root frame margin, so the
-                // wrapper adds no inset: the text sits at the contents rect,
-                // inside the stylesheet padding applied inline on the outer
-                // div — the extent getLabelSizeHint measures (see the CSS).
-                : <div className="label-doc" dangerouslySetInnerHTML={{ __html: l.html }} />}
+            {/* The stylesheet's Qt `image`; the label's own custom properties say
+                what it shows, so `:hover` rules can change it (see qtCss.ts). It
+                sits outside the box that clips the rest to a border-radius. */}
+            {hasQtImage && <div className="label-image" aria-hidden="true" />}
+            {hasQtImage ? <div className="label-clip">{content}</div> : content}
         </div>
     );
 }

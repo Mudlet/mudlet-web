@@ -418,6 +418,29 @@ export interface MudletHostIdentity {
     installedPackages: string[];
 }
 
+/** The bundled light editor theme, as [name, file]: what desktop calls it, and
+ *  what it saves it as, the one name Mudlet 5.1 and older can find. */
+const LIGHT_EDITOR_THEME = ['Mudlet Light', 'Mudlet Light.tmTheme'] as const;
+const SAVED_LIGHT_EDITOR_THEME = ['Mudlet', 'Mudlet.tmTheme'] as const;
+
+/**
+ * Name the script editor's themes as desktop's save does
+ * (MudletApp::savedEditorThemeName). Mudlet Web's own editor theme is an app
+ * setting with no counterpart there, so a theme the base names is kept, and one
+ * it does not name in full is the default desktop would load it with.
+ */
+export function applyEditorTheme(host: Element): void {
+    if (!host.getAttribute('mEditorTheme') || !host.getAttribute('mEditorThemeFile')) {
+        host.setAttribute('mEditorTheme', SAVED_LIGHT_EDITOR_THEME[0]);
+        host.setAttribute('mEditorThemeFile', SAVED_LIGHT_EDITOR_THEME[1]);
+    }
+    for (const suffix of ['', 'Dark']) {
+        [`mEditorTheme${suffix}`, `mEditorThemeFile${suffix}`].forEach((attr, i) => {
+            if (host.getAttribute(attr) === LIGHT_EDITOR_THEME[i]) host.setAttribute(attr, SAVED_LIGHT_EDITOR_THEME[i]);
+        });
+    }
+}
+
 /**
  * Write the connection identity onto a `<Host>` in place. Unlike
  * {@link applyProfileSettingsToHost} this always overwrites rather than only
