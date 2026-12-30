@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { stripTelnetSequences, createTelnetOptionParser } from '../../src/mud/protocol/gmcp';
 import { parseCecho, cechoToAnsiFast, dechoToAnsiFast } from '../../src/mud/text/colorParsers';
-import { rewriteQtSelectors, patchStyleSheetBackgroundColor } from '../../src/ui/labels/qtCss';
+import { rewriteQtSelectors, qtDeclarationsToCss, patchStyleSheetBackgroundColor } from '../../src/ui/labels/qtCss';
 import { rewriteVfsUrlsInCss } from '../../src/scripting/vfs/cssRewrite';
 import type { ProfileVFS } from '../../src/scripting/vfs/ProfileVFS';
 
@@ -57,6 +57,13 @@ describe('ReDoS guards', () => {
         // early-outs, then many '/*' with no '*/'.
         const payload = 'QLabel { color: red; }' + '/*' + 'a/*'.repeat(300_000);
         timed('rewriteQtSelectors', () => rewriteQtSelectors(payload));
+    });
+
+    it('strips label stylesheet comments linearly past unclosed strings and urls', () => {
+        for (const run of ['url(', '"\\"', '\'\\\'', '/*a*/', 'abcdefghijklmnop/**/', 'a/**/#']) {
+            const payload = '/* c */ color: red;' + run.repeat(100_000);
+            timed(`qtDeclarationsToCss ${run}`, () => qtDeclarationsToCss(payload));
+        }
     });
 
     it('patches background-color linearly on a stylesheet with no ";"', () => {
