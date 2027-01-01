@@ -30,7 +30,7 @@ bundled unless `src/import/defaultPackages.ts` imports it. That file alone decid
 what a profile gets.
 
 - Upstream: https://github.com/Mudlet/Mudlet/tree/development/src/mudlet-lua/lua
-- Synced from commit: `eb15e89b00c733016101cad849a0cc93f1358537` (2026-12-30)
+- Synced from commit: `2f8e22d19d6b1f0b4fc71c0ff1ea04616f8057d5` (2027-01-01)
 - Vendored files: 113 (plus 2 Mudlet Web-only)
 
 **Keep this commit and `../specs/SYNCED.md`'s in step.** The specs are Mudlet's
