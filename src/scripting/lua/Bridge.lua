@@ -8767,20 +8767,18 @@ do
 end
 
 -- ── Speech to text (stt.*) ─────────────────────────────────────────────────
--- Mudlet's stt.* drives an offline recogniser: it dlopen()s a native Vosk
--- library and loads a language model from a directory on disk. Half the API is
--- about managing exactly that — getLibraryPath, getPlatformKey (the key an
--- installer downloads a build by), reloadLibrary, unloadLibrary — and none of
--- it has a browser counterpart. Web speech recognition is a different shape
--- entirely (an event stream off navigator, cloud-backed in Chrome), so this is
--- not a port waiting to be written under these names.
+-- Mudlet's stt.* drives a recogniser on the player's own computer: a native
+-- library with a language model from a directory on disk, or on a Mac the
+-- system's own, which needs neither. That last shape is the one a browser can
+-- have: SttManager.ts runs Web Speech recognition where it can be told to stay
+-- on the device. Where it cannot, there is no engine, because the older form
+-- sends the microphone's audio to a server.
 --
--- What IS implemented is the state the API spends most of its life in even on
--- desktop, and permanently here: engine absent. STT_spec is written for exactly
--- that — it branches on stt.available() throughout so it passes on a machine
--- with no engine installed — so binding the table honestly is what makes those
--- specs pass, rather than papering over them. The promises being kept are the
--- ones the spec names: be inert until called, and refuse clearly rather than
+-- So the part of the API that manages a library and its models — getLibraryPath,
+-- getPlatformKey (the key an installer downloads a build by), reloadLibrary,
+-- unloadLibrary — answers as Mudlet's does with an engine that has no library.
+-- Without an engine, everything answers the way STT_spec expects of a machine
+-- with none installed: be inert until called, and refuse clearly rather than
 -- crash or lie.
 --
 -- Two kinds of "no" live here and must not be confused, because the spec pins
@@ -8795,21 +8793,16 @@ do
     -- with, so blaming the models would send the reader looking in the wrong
     -- place however many they already have installed.
     local NO_ENGINE = "the speech recognition library is not available in this client"
+    local ENGINE = "Web Speech"
 
-    -- Announced as well as returned. Only for engine refusals; see above.
-    --
-    -- Except from inside a sysSTTError handler: a handler's own stt.* calls
-    -- answer it through their return values alone, as Mudlet's do. Announcing
-    -- there would run the handler again, which makes the same call again, until
-    -- the C stack gives out.
-    local announcing = false
+    -- Whether a call has needed the engine yet. Until then none is named, and
+    -- none claims to be able to do anything, as on desktop.
+    local built = false
+
+    -- Announced as well as returned. Only for engine refusals; see above. Not
+    -- from inside a sysSTTError handler: __sttAnnounce says why.
     local function refuse(message)
-        if not announcing then
-            announcing = true
-            local ok, err = pcall(raiseEvent, "sysSTTError", message)
-            announcing = false
-            if not ok then error(err, 0) end
-        end
+        __sttAnnounce(message)
         return nil, message
     end
 
@@ -8826,37 +8819,72 @@ do
         return s
     end
 
+    local function capabilities()
+        if built then return yajl.to_value(__sttCapabilities()) end
+        return { biasing = false, grammar = false, words = false, sensitivityTuning = false, onDevice = false }
+    end
+
+    -- Builds the engine if there is one, and answers whether there is.
+    local function engine()
+        if not __sttAvailable() then return false end
+        if not built then
+            built = true
+            raiseEvent("sysSTTCapabilitiesChanged", __sttCapabilities())
+        end
+        return true
+    end
+
+    local function initialized()
+        local state = __sttState()
+        return state ~= "uninitialized" and state ~= "error"
+    end
+
+    -- What the manager's start, stop and cancel answer: why it refuses, or nil.
+    local function answer(refusal)
+        if refusal then return refuse(refusal) end
+        return true
+    end
+
+    local function start()
+        if not engine() then return refuse(NO_ENGINE) end
+        return answer(__sttStart())
+    end
+
+    -- Both calls are about a file on disk, and Mudlet refuses them while any
+    -- engine is in use.
+    local function refuseInUse(verb)
+        local _, message = refuse("cannot " .. verb
+            .. " the speech recognition library while it is in use, close speech recognition first")
+        return false, message
+    end
+
     stt = {
         -- ── state ──────────────────────────────────────────────────────────
-        available   = function() return false end,
-        initialized = function() return false end,
-        listening   = function() return false end,
+        available   = function() return __sttAvailable() end,
+        initialized = initialized,
+        listening   = function() return __sttState() == "listening" end,
 
         getInfo = function()
             return {
-                -- No engine is built, so no engine is named: desktop answers ""
-                -- until one is, and a package reads this to decide what it can
-                -- do, so it must not claim one this build does not have.
-                backend        = "",
-                available      = false,
-                initialized    = false,
-                listening      = false,
-                state          = "uninitialized",
-                -- Empty, not a guess: modelPath is what a package reads to
-                -- decide whether setup already happened, so a path standing in
-                -- it that never loaded skips the init that was needed.
+                -- "" until an engine is built, as on desktop: a package reads
+                -- this to decide what it can do.
+                backend        = built and ENGINE or "",
+                available      = __sttAvailable(),
+                initialized    = initialized(),
+                listening      = __sttState() == "listening",
+                state          = __sttState(),
+                -- Always empty: modelPath is what a package reads to decide
+                -- whether setup already happened, and no model is loaded from
+                -- a path here.
                 modelPath      = "",
                 searchPaths    = { stt.getModelPath() },
-                capabilities   = {
-                    biasing  = false,
-                    grammar  = false,
-                    words    = false,
-                    sensitivityTuning = false,
-                    onDevice = false,
-                },
-                silenceTimeout = 0,
-                audioLevel     = 0,
+                capabilities   = capabilities(),
+                silenceTimeout = __sttSilenceTimeout(),
+                audioLevel     = __sttLevel(),
                 sensitivity    = "default",
+                language       = built and __sttLanguage() or nil,
+                -- The browser does not tell its recogniser's.
+                version        = built and "" or nil,
             }
         end,
 
@@ -8896,38 +8924,60 @@ do
             if path == "" then
                 return nil, "stt.init: the model path is empty"
             end
-            return refuse(NO_ENGINE)
+            if not engine() then return refuse(NO_ENGINE) end
+            if path then
+                local message = ENGINE .. " uses no model files, so it cannot load '" .. path
+                    .. "' - call stt.init() with no argument to use it"
+                -- Only a path that leads nowhere is announced, as on desktop.
+                if io.exists(path) then return nil, message end
+                return refuse(message)
+            end
+            __sttInit()
+            if not initialized() then
+                return refuse("speech recognition was ready, but a handler for one of this call's own events closed it")
+            end
+            return true
         end,
 
-        start  = function() return refuse(NO_ENGINE) end,
-        toggle = function() return refuse(NO_ENGINE) end,
+        start  = start,
+        toggle = function()
+            local state = __sttState()
+            if state ~= "listening" and state ~= "starting" then return start() end
+            __sttStop()
+            return false
+        end,
 
-        -- Stopping, cancelling and closing nothing are not errors — the state is
-        -- never "error" here, so these always take the clean-stop branch.
-        stop   = function() return true end,
-        cancel = function() return true end,
-        close  = function() return true end,
+        -- Stopping, cancelling and closing nothing are not errors.
+        stop   = function() return answer(__sttStop()) end,
+        cancel = function() return answer(__sttCancel()) end,
+        close  = function() __sttClose() return true end,
 
-        -- Re-running detection is a probe, not something the engine can
-        -- refuse: it answers whether the library is available now, which here
-        -- is always false, and announces nothing. Mudlet returns false plus a
-        -- message only when the recognizer is still in use, which nothing can
-        -- reach with no engine to be using.
-        reloadLibrary = function() return false end,
+        -- There is no library to load again, so this asks the browser again about
+        -- its model, and announces nothing. Mudlet refuses it, with a message,
+        -- while the recognizer is in use.
+        reloadLibrary = function()
+            if initialized() then return refuseInUse("reload") end
+            return __sttRecheck()
+        end,
         -- Unloading what was never loaded leaves the documented state.
-        unloadLibrary = function() return true end,
+        unloadLibrary = function()
+            if initialized() then return refuseInUse("unload") end
+            return true
+        end,
 
         -- ── tuning ─────────────────────────────────────────────────────────
-        setSilenceTimeout = function(seconds)
-            local n = __mudlet_num(seconds)
+        setSilenceTimeout = function(msec)
+            local n = __mudlet_num(msec)
             if n == nil then
                 error("stt.setSilenceTimeout: bad argument #1 type (timeout as number expected, got "
-                    .. type(seconds) .. "!)", 2)
+                    .. type(msec) .. "!)", 2)
             end
             if n < 0 then
                 return nil, "stt.setSilenceTimeout: " .. tostring(n) .. " is not a duration"
             end
-            return refuse(NO_ENGINE)
+            if not engine() then return refuse(NO_ENGINE) end
+            __sttSetSilenceTimeout(n)
+            return true
         end,
 
         setSensitivity = function(mode)
@@ -8935,7 +8985,9 @@ do
             if name ~= "short" and name ~= "default" and name ~= "long" then
                 return nil, __mudlet_must_be_one_of("sensitivity", { "short", "default", "long" }, mode)
             end
-            return refuse(NO_ENGINE)
+            if not engine() then return refuse(NO_ENGINE) end
+            -- Returned only: getInfo().capabilities says so beforehand.
+            return nil, ENGINE .. " cannot tune end-of-speech detection"
         end,
 
         setVocabulary = function(words)
@@ -8943,7 +8995,13 @@ do
                 error("stt.setVocabulary: bad argument #1 type (words as table expected, got "
                     .. type(words) .. "!)", 2)
             end
-            return refuse(NO_ENGINE)
+            if not engine() then return refuse(NO_ENGINE) end
+            local usable = {}
+            for _, word in ipairs(words) do
+                word = type(word) == "string" and word:trim() or ""
+                if word ~= "" then usable[#usable + 1] = word end
+            end
+            return __sttSetVocabulary(yajl.to_string(usable))
         end,
     }
 end

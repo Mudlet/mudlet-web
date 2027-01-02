@@ -647,19 +647,20 @@ Implemented via the Web Speech API (`TtsManager`). Mudlet uses ranges `-1..1` fo
 
 ## Speech to Text Functions
 
-(Mudlet 5.1) **Not supported.** Desktop's `stt.*` drives the offline Vosk recogniser: it loads a native library and a language model from disk, and half the API (`getLibraryPath`, `getPlatformKey`, `reloadLibrary`, `unloadLibrary`) manages exactly that. None of it has a browser counterpart, so the whole table is bound in the state desktop is in when no engine is installed — the state Mudlet's own `STT_spec` is written to pass in. `stt.available()` is `false`; `init`/`start`/`toggle` refuse with (nil, errMsg) and announce the same message on `sysSTTError`; a script's own mistake (a negative timeout, an unknown sensitivity) is returned only. `mudlet.supports.stt` is `false`. See the `stt` block in `Bridge.lua`.
+(Mudlet 5.1) Desktop's `stt.*` recognises speech on the player's own computer, and so does this: through the Web Speech API, only where the browser can be told to stay on the device (`SpeechRecognition` with `processLocally`, Chrome 139 and later on a computer). The older form of that API sends the microphone's audio to a server, so a browser that has no more than that counts as having no engine. Without one, the table is bound in the state desktop is in when no engine is installed, the one Mudlet's own `STT_spec` is written to pass in: `stt.available()` is `false`, and `init`/`start`/`toggle` and the setters refuse with (nil, errMsg) and announce the same message on `sysSTTError`. A script's own mistake (a negative timeout, an unknown sensitivity) is returned only. See `SttManager.ts` and the `stt` block in `Bridge.lua`.
 
 | Function | Status | Notes |
 |---|---|---|
-| `stt.available()` / `stt.initialized()` / `stt.listening()` | ❌ stub | Always `false` |
-| `stt.getInfo()` | ❌ stub | `backend = ""`, `state = "uninitialized"`, every capability `false` |
-| `stt.init([modelPath])` / `stt.start()` / `stt.toggle()` | ❌ stub | Refuse — the speech recognition library is not available — and raise `sysSTTError` |
-| `stt.stop()` / `stt.cancel()` / `stt.close()` | ❌ stub | `true`: nothing is running, which is the state they ask for |
+| `stt.available()` / `stt.initialized()` / `stt.listening()` | ✅ | `available()` is `false` once the browser has answered that it has no model for the player's language. `mudlet.supports.stt` says whether the browser has the interface |
+| `stt.getInfo()` | ✅ | `backend = "Web Speech"` once built; `capabilities.onDevice` is `true`, and `biasing` where the browser takes a vocabulary (Chrome 142 and later), until it has said that its speech model takes none. `language` is the browser's |
+| `stt.init([modelPath])` | ⚠️ | Without an argument. The browser manages its models, so a path is refused |
+| `stt.start()` / `stt.toggle()` | ✅ | The microphone opens here, after the browser's permission question. The first start may have to download the browser's model for the language, which is said on `sysSTTError` while the state is `starting` |
+| `stt.stop()` / `stt.cancel()` / `stt.close()` | ✅ | |
+| `stt.setSilenceTimeout()` | ✅ | |
+| `stt.setSensitivity()` | ❌ | Refuses: the browser has no such setting |
+| `stt.setVocabulary()` | ✅ | `false` where the browser takes no vocabulary. Favours the words lightly and works while listening |
 | `stt.getModelPath()` / `stt.listModels()` | ❌ stub | `<home>/stt/models` / an empty list |
-| `stt.getLibraryPath()` / `stt.getPlatformKey()` / `stt.reloadLibrary()` / `stt.unloadLibrary()` | ❌ stub | `<home>/stt` / the key desktop's installer would download by / `false` (still no library) / `true` |
-| `stt.setSilenceTimeout()` / `stt.setSensitivity()` / `stt.setVocabulary()` | ❌ stub | Arguments checked as on desktop; nothing to tune |
-
-> **Not supported.** A browser's own speech recognition (the Web Speech API) is not a substitute: it is cloud-backed in Chrome, so it would send the player's microphone audio to a third party, and Firefox has none. `sysSTTResult` / `sysSTTPartialResult` / `sysSTTWords` / `sysSTTStateChanged` / `sysSTTCapabilitiesChanged` / `sysSTTHandover` never fire.
+| `stt.getLibraryPath()` / `stt.getPlatformKey()` / `stt.reloadLibrary()` / `stt.unloadLibrary()` | ❌ stub | No library: `<home>/stt` / the key desktop's installer would download by / asks the browser again about its model, and answers as `available()` does the first time / `true`. The last two refuse while speech recognition is in use, as on desktop |
 
 ---
 
@@ -1100,8 +1101,9 @@ Reconciled against the authoritative [Mudlet Event Engine](https://wiki.mudlet.o
 |---|---|---|
 | `sysAppStyleSheetChange` | ✅ | `setAppStyleSheet` — args: css, tag |
 | `sysCommandClicked` | ✅ | (Mudlet 5.1) A command placed by `addCommand` was clicked — arg: id (number). Not raised while it is disabled |
-| `sysSTTError` | ✅ | (Mudlet 5.1) Raised with the refusal when an `stt.*` call needs the engine Mudlet Web doesn't have — see Speech to Text Functions |
-| `sysSTTResult` / `sysSTTPartialResult` / `sysSTTWords` / `sysSTTStateChanged` / `sysSTTCapabilitiesChanged` / `sysSTTHandover` | ❌ | (Mudlet 5.1) No recogniser, so nothing to report |
+| `sysSTTError` | ✅ | (Mudlet 5.1) What went wrong, and the refusal of an `stt.*` call — also where the browser has no recognition on the device, see Speech to Text Functions. Also says that the browser is downloading its model |
+| `sysSTTResult` / `sysSTTPartialResult` / `sysSTTStateChanged` / `sysSTTCapabilitiesChanged` | ✅ | (Mudlet 5.1) args: text / text so far / state / JSON of the capabilities |
+| `sysSTTWords` / `sysSTTHandover` | ❌ | (Mudlet 5.1) The browser gives no times or confidence per word; a tab has one profile, and another tab's recognition is its own |
 | `sysPathChanged` | ✅ | VFS mutation of a watched path — arg: path |
 | `sysMediaFinished` | ✅ | Sound/music/video source ended or stopped — args: name, path |
 | `sysSettingChanged` | ✅ | Desktop's list only: `compactInputLine`, `mapperPanelVisible`, `enableClosedCaption`, `advertiseScreenReader`, `announceIncomingText`, `accessibleLabels`, `muteMediaAPI`, `muteMediaGame` — args: getConfig key, new boolean; raised only when the value changed, from a script or the Settings UI alike. Plus `("main window font", family, size)` when the main console's font changes. Every other setting changes silently, as on desktop |
@@ -1142,5 +1144,5 @@ These features have no real implementation in Mudlet Web, but to keep imported M
 | MMCP / MudMaster Chat Protocol (`mmcp.*`) | Peer-to-peer chat over direct TCP — no raw/listening sockets or P2P in a browser. `mudlet.supports.mmcp` reports false |
 | In-tab multi-profile switching (loading multiple profiles into one tab) | One profile per tab. (`getProfiles` DOES enumerate every configured profile with cross-tab loaded/connected status, `loadProfile` opens another profile in a new tab, and `raiseGlobalEvent` works *across* tabs — see above) |
 | `spawn(...)` | No subprocess in the browser |
-| Speech to text (`stt.*`) | Desktop runs an offline Vosk recogniser from a native library and on-disk models; the browser's Web Speech API is cloud-backed (Chrome) or absent (Firefox). Bound engine-absent: `stt.available()` is false, `mudlet.supports.stt` is false |
+| Speech to text (`stt.*`) in most browsers | Only a browser that can recognise speech on the device has an engine (Chrome 139 and later on a computer); the older Web Speech API sends the audio to a server. Elsewhere the table is bound engine-absent: `stt.available()` is false, `mudlet.supports.stt` is false |
 | Spell-check API (`spellCheckWord`, `spellSuggestWord`, `addWordToDictionary`, `removeWordFromDictionary`, `getDictionaryWordList`) | No Hunspell in browser |

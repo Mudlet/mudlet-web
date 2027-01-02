@@ -117,6 +117,10 @@ export const SPECS: string[] = SHARD ? shardSpecs(SHARD.index, SHARD.total) : AL
 // dialing; we only need a live profile so a LuaRuntime exists. addInitScript runs
 // on every goto, so localStorage is re-seeded on each reopen().
 export async function seedProfile(page: Page): Promise<void> {
+    // STT_spec knows Mudlet's own engines by name, and expects a CI machine to
+    // have none. Some browsers have one, so it is hidden from all of them: the
+    // engine has its own tests (tests/ui/sttManager, tests/scripting/sttBindings).
+    await page.addInitScript(() => { Reflect.deleteProperty(window, 'SpeechRecognition'); });
     await page.addInitScript(() => {
         // Mudlet drives its suite with the `run-tests` package installed, and
         // several specs assert against the fixture that package carries rather
