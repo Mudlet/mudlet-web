@@ -660,7 +660,7 @@ Implemented via the Web Speech API (`TtsManager`). Mudlet uses ranges `-1..1` fo
 | `stt.setSensitivity()` | ❌ | Refuses: the browser has no such setting |
 | `stt.setVocabulary()` | ✅ | `false` where the browser takes no vocabulary. Favours the words lightly and works while listening |
 | `stt.getModelPath()` / `stt.listModels()` | ❌ stub | `<home>/stt/models` / an empty list |
-| `stt.getLibraryPath()` / `stt.getPlatformKey()` / `stt.reloadLibrary()` / `stt.unloadLibrary()` | ❌ stub | No library: `<home>/stt` / the key desktop's installer would download by / whether speech is available / `true`. The last two refuse while speech recognition is in use, as on desktop |
+| `stt.getLibraryPath()` / `stt.getPlatformKey()` / `stt.reloadLibrary()` / `stt.unloadLibrary()` | ❌ stub | No library: `<home>/stt` / the key desktop's installer would download by / asks the browser again about its model, and answers as `available()` does the first time / `true`. The last two refuse while speech recognition is in use, as on desktop |
 
 ---
 

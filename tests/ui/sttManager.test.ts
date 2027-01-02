@@ -51,6 +51,8 @@ let track: FakeTrack;
 let getUserMedia: ReturnType<typeof vi.fn>;
 let events: [string, string][];
 let stt: SttManager;
+/** What the microphone picks up, as the analyser gives it: the newest sample is the last. */
+let sound: number[];
 
 const names = () => events.map(([name]) => name);
 const of = (name: string) => events.filter(([n]) => n === name).map(([, arg]) => arg);
@@ -63,7 +65,7 @@ function browser(recognition: unknown = FakeRecognition, extra: Record<string, u
     SpeechRecognition: recognition,
     SpeechRecognitionPhrase: class { constructor(public phrase: string, public boost: number) {} },
     AudioContext: class {
-      createAnalyser() { return { fftSize: 4, getFloatTimeDomainData: (d: Float32Array) => d.set([0, -0.5, 0.25, 0]) }; }
+      createAnalyser() { return { fftSize: 2048, getFloatTimeDomainData: (d: Float32Array) => d.fill(0).set(sound, d.length - sound.length) }; }
       createMediaStreamSource() { return { connect() {} }; }
       close() { return Promise.resolve(); }
     },
@@ -90,6 +92,7 @@ beforeEach(() => {
   track = new FakeTrack();
   getUserMedia = vi.fn(async () => ({ getAudioTracks: () => [track], getTracks: () => [track] }));
   events = [];
+  sound = [];
   browser();
   stt = new SttManager((name, args) => events.push([name, String(args[0])]));
 });
@@ -119,11 +122,30 @@ describe('SttManager: which browsers have it', () => {
     expect(stt.supported()).toBe(true);
     await settle();
     expect(stt.supported()).toBe(false);
+    FakeRecognition.answer = 'available';
     FakeRecognition.available.mockRejectedValueOnce(new Error('no'));
     const other = new SttManager(() => {});
     other.supported();
     await settle();
+    // No answer is not the answer that there is none: it asks again.
     expect(other.supported()).toBe(false);
+    await settle();
+    expect(other.supported()).toBe(true);
+  });
+
+  it('asks the browser once, and again when told to', async () => {
+    FakeRecognition.answer = 'unavailable';
+    stt.supported();
+    await settle();
+    FakeRecognition.answer = 'available';
+    stt.supported();
+    await settle();
+    expect(stt.supported()).toBe(false);
+    expect(FakeRecognition.available).toHaveBeenCalledTimes(1);
+    expect(stt.recheck()).toBe(true);
+    await settle();
+    expect(stt.supported()).toBe(true);
+    expect(FakeRecognition.available).toHaveBeenCalledTimes(2);
   });
 
   it('asks nothing of the browser before a script calls', async () => {
@@ -148,7 +170,11 @@ describe('SttManager: a session', () => {
     expect(FakeRecognition.available).toHaveBeenCalledWith({ langs: ['en-US'], processLocally: true });
     rec.onstart?.();
     expect(of('sysSTTStateChanged')).toEqual(['ready', 'starting', 'listening']);
+    sound = [0, -0.5, 0.25, 0];
     expect(stt.level()).toBe(0.5);
+    // The level is that of now: what was loud a third of a second ago is over.
+    sound = [0.9, ...Array<number>(16000).fill(0), 0.25];
+    expect(stt.level()).toBe(0.25);
   });
 
   it('reports what it hears as it goes, then the phrase', async () => {
@@ -171,8 +197,7 @@ describe('SttManager: a session', () => {
     const rec = await listening();
     rec.hear(item('set bench', false));
     await vi.advanceTimersByTimeAsync(1300);
-    // Heard better by now, but it was acted on already.
-    rec.hear(item('Sit bench.', true));
+    rec.hear(item('Set bench.', true));
     rec.hear(item('north', true));
     expect(of('sysSTTResult')).toEqual(['set bench', 'north']);
   });
@@ -187,6 +212,16 @@ describe('SttManager: a session', () => {
     rec.hear(item('Kill goblin.', true));
     expect(of('sysSTTResult')).toEqual(['west', 'west', 'down', 'down the stairs', 'Kill goblin']);
     expect(of('sysSTTPartialResult')).toEqual(['west', 'west', 'down', 'down the stairs', 'kill']);
+  });
+
+  it('reports another phrase that comes finished at once after such a phrase', async () => {
+    const rec = await listening();
+    rec.hear(item('west', false));
+    await vi.advanceTimersByTimeAsync(1300);
+    // Chrome does this after a stop, with what was said just before it.
+    stt.stop();
+    rec.hear(item('Flee.', true));
+    expect(of('sysSTTResult')).toEqual(['west', 'Flee']);
   });
 
   it('takes the unfinished pieces of one event as one phrase', async () => {
@@ -261,6 +296,31 @@ describe('SttManager: ending', () => {
       ['sysSTTStateChanged', 'ready']]);
     expect(track.stopped).toBe(true);
     expect(stt.level()).toBe(0);
+  });
+
+  it('stop waits for the whole of a phrase that was under way', async () => {
+    const rec = await listening();
+    rec.hear(item('look at', false));
+    await vi.advanceTimersByTimeAsync(700);
+    stt.stop();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(of('sysSTTResult')).toEqual([]);
+    rec.hear(item('look at the', false));
+    await vi.advanceTimersByTimeAsync(200);
+    rec.hear(item('look at the sword', true));
+    rec.onend?.();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(of('sysSTTResult')).toEqual(['look at the sword']);
+    expect(stt.getState()).toBe('ready');
+  });
+
+  it('stop reports a phrase that the browser leaves unfinished within about a second', async () => {
+    const rec = await listening();
+    rec.hear(item('west', false));
+    stt.stop();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(of('sysSTTResult')).toEqual(['west']);
+    expect(stt.getState()).toBe('ready');
   });
 
   it('stop does not wait for ever for a browser that never answers', async () => {
@@ -338,6 +398,32 @@ describe('SttManager: ending', () => {
     expect(stt.getState()).toBe('processing');
     expect(of('sysSTTResult')).toEqual(['north']);
     expect(stt.getSilenceTimeout()).toBe(2000);
+  });
+
+  it('waits for the words of somebody who is speaking when the time is up', async () => {
+    stt.setSilenceTimeout(1000);
+    const rec = await listening();
+    // A word of a third of a second, over by now, with no result yet.
+    await vi.advanceTimersByTimeAsync(900);
+    sound = [0.2, ...Array<number>(12000).fill(0)];
+    await vi.advanceTimersByTimeAsync(600);
+    expect(stt.getState()).toBe('listening');
+    rec.hear(item('north', false));
+    sound = [];
+    await vi.advanceTimersByTimeAsync(900);
+    expect(stt.getState()).toBe('listening');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(stt.getState()).toBe('processing');
+  });
+
+  it('a noise that is no speech does not keep it listening', async () => {
+    stt.setSilenceTimeout(1000);
+    await listening();
+    sound = [0.2];
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(stt.getState()).toBe('listening');
+    await vi.advanceTimersByTimeAsync(600);
+    expect(stt.getState()).toBe('processing');
   });
 
   it('counts the silence from the start, and from when the time is set', async () => {
@@ -530,5 +616,49 @@ describe('SttManager: vocabulary', () => {
     stt = new SttManager((name, args) => events.push([name, String(args[0])]));
     expect(stt.setVocabulary(['x'])).toBe(false);
     expect(of('sysSTTError')[0]).toMatch(/too long/);
+  });
+
+  it('keeps the words it had when the browser refuses new ones', async () => {
+    const taken: unknown[][] = [];
+    class Picky extends FakeRecognition {}
+    Object.defineProperty(Picky.prototype, 'phrases', { configurable: true, set(words: { phrase: string }[]) {
+      if (words.some(word => word.phrase === 'bad')) throw new Error('not that');
+      taken.push(words);
+    } });
+    browser(Picky);
+    stt = new SttManager((name, args) => events.push([name, String(args[0])]));
+    stt.setVocabulary(['kobold']);
+    await listening();
+    expect(stt.setVocabulary(['bad'])).toBe(false);
+    expect(of('sysSTTError')).toEqual([expect.stringMatching(/not that/)]);
+    await vi.advanceTimersByTimeAsync(8000);
+    latest().onend?.();
+    expect(stt.getState()).toBe('listening');
+    expect(taken).toEqual([[{ phrase: 'kobold', boost: 1 }], [{ phrase: 'kobold', boost: 1 }]]);
+  });
+
+  it('words refused when one session follows another are a fault, never a wait', async () => {
+    let times = 0;
+    class Picky extends FakeRecognition {}
+    Object.defineProperty(Picky.prototype, 'phrases', { configurable: true, set() { if (++times > 1) throw new Error('not that'); } });
+    browser(Picky);
+    stt = new SttManager((name, args) => events.push([name, String(args[0])]));
+    stt.setVocabulary(['kobold']);
+    await listening();
+    await vi.advanceTimersByTimeAsync(8000);
+    latest().onend?.();
+    expect(stt.getState()).toBe('error');
+    expect(of('sysSTTError')).toEqual([expect.stringMatching(/vocabulary.*not that/)]);
+    expect(track.stopped).toBe(true);
+    // Without those words, the next start works.
+    await listening();
+    expect(stt.getState()).toBe('listening');
+  });
+
+  it('does not offer words again that the browser refused once the session had started', async () => {
+    stt.setVocabulary(['kobold']);
+    (await listening()).onerror?.({ error: 'phrases-not-supported', message: '' });
+    expect(stt.getState()).toBe('error');
+    expect((await listening()).phrases).toEqual([]);
   });
 });

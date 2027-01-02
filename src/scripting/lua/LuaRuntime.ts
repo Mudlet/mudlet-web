@@ -4768,6 +4768,8 @@ end`);
         this.api.printError(
             `[scripting] the Lua engine stopped (${detail}). Scripts, triggers, `
             + 'aliases and timers are disabled until this profile is reopened.');
+        // No script can stop it any more, and it would go on listening.
+        this.stt?.destroy();
         this.onFatalError?.();
         return true;
     }

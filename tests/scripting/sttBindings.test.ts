@@ -149,6 +149,19 @@ describe('stt.* with recognition in the browser', () => {
     expect(seen()).toMatch(/Error=cannot reload .*\nError=cannot unload /);
   });
 
+  it('asks the browser again when the library is reloaded', async () => {
+    // A runtime of its own: the answer stays with the one that asked.
+    const other = await createTestRuntime();
+    FakeRecognition.available.mockResolvedValueOnce('unavailable');
+    other.run('return stt.available()');
+    await settle();
+    expect(other.run('return stt.available()')).toBe(false);
+    expect(other.run('return stt.reloadLibrary()')).toBe(true);
+    await settle();
+    expect(other.run('return stt.available()')).toBe(true);
+    other.dispose();
+  });
+
   it('stops, cancels and toggles off a request that still waits', async () => {
     lua('stt.init()');
     for (const [how, result] of [['stop', 'true'], ['cancel', 'true'], ['toggle', 'false']]) {
@@ -197,6 +210,25 @@ describe('stt.* with recognition in the browser', () => {
     track.stop.mockClear();
     other.dispose();
     expect(track.stop).toHaveBeenCalled();
+  });
+
+  it('turns the microphone off when the Lua engine dies', async () => {
+    const other = await createTestRuntime();
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    other.run('stt.init() stt.start()');
+    await settle();
+    const [session] = recognitions;
+    session.onstart?.();
+    track.stop.mockClear();
+    // As in luaEngineFatalExit.test.ts: what a dead module throws at every call.
+    const { global } = (other.rt as unknown as { lua: { global: { newThread: () => unknown } } }).lua;
+    global.newThread = () => { throw { name: 'ExitStatus', message: 'Program terminated with exit(1)', status: 1 }; };
+    other.rt.run('return 1', 'timer "t"');
+    expect(track.stop).toHaveBeenCalled();
+    session.onend?.();
+    expect(recognitions).toHaveLength(1);
+    spy.mockRestore();
+    other.dispose();
   });
 });
 

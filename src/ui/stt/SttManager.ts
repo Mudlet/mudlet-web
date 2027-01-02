@@ -45,8 +45,13 @@ const BOOST = 1;
  *  half to three quarters of a second after the last partial one, and a word
  *  that comes later than that takes the place of the unfinished one. */
 const SETTLE_MS = 1000;
-/** How long a stop waits for the browser to finish the last phrase. */
-const FINALISE_MS = 3000;
+/** How long a stop waits for the browser to finish the last phrase. Chrome does
+ *  so within half a second or so, or not at all. */
+const FINALISE_MS = 1000;
+/** Louder than this is somebody speaking, or a noise. */
+const SOUND = 0.03;
+/** How long a sound may take to become a result: about three quarters of a second in Chrome. */
+const RECOGNISE_MS = 1000;
 /** A session shorter than this did not end from silence, and so many of them in
  *  a row will not get better by starting another. */
 const SHORT_SESSION_MS = 1000;
@@ -54,6 +59,7 @@ const MOST_SHORT_SESSIONS = 3;
 /** The longest a browser's timer waits; a longer one fires at once. */
 const LONGEST_MS = 2 ** 31 - 1;
 
+const REFUSED_WORDS = 'the browser did not take the vocabulary: ';
 const NEEDS_INIT = 'speech recognition is in an error state - call stt.init() before listening again';
 
 export class SttManager {
@@ -61,8 +67,9 @@ export class SttManager {
     private readonly Phrase?: PhraseClass;
     private readonly language: string = typeof navigator === 'undefined' ? '' : navigator.language || 'en-US';
     private state: SttState = 'uninitialized';
-    /** What the browser said of its model: null until it was asked. */
-    private hasModel: boolean | null = null;
+    /** What the browser said of its model. Until it answers, that there is one. */
+    private hasModel = true;
+    private asked = false;
     /** Grows with each request, so that what an earlier one still awaits can tell it is over. */
     private request = 0;
     private recognition: Recognition | null = null;
@@ -70,8 +77,8 @@ export class SttManager {
     private shortSessions = 0;
     /** Heard and not reported as a result yet. */
     private pending = '';
-    /** The last phrase was reported before the browser finished it. */
-    private early = false;
+    /** The last phrase, if it was reported before the browser finished it. */
+    private early = '';
     private settleTimer?: ReturnType<typeof setTimeout>;
     private finaliseTimer?: ReturnType<typeof setTimeout>;
     private silenceTimer?: ReturnType<typeof setTimeout>;
@@ -96,14 +103,23 @@ export class SttManager {
      *  interface without a model too, and only tell when asked, so the first
      *  answer is that of the interface. */
     supported(): boolean {
-        if (this.Recognition && this.hasModel === null) {
-            this.hasModel = true;
+        if (!this.Recognition) return false;
+        if (!this.asked) {
+            this.asked = true;
             this.Recognition.available(this.options()).then(
                 answer => { this.hasModel = answer !== 'unavailable'; },
-                () => { this.hasModel = false; },
+                // Not an answer, so the next call asks again.
+                () => { this.hasModel = false; this.asked = false; },
             );
         }
-        return this.hasModel === true;
+        return this.hasModel;
+    }
+
+    /** Asks the browser again, and answers as the first time. */
+    recheck(): boolean {
+        this.hasModel = true;
+        this.asked = false;
+        return this.supported();
     }
 
     /** Whether the interface is there, without asking the browser about a model. */
@@ -115,10 +131,7 @@ export class SttManager {
 
     /** The loudest of the last few samples, 0 to 1. */
     level(): number {
-        if (!this.analyser) return 0;
-        const samples = new Float32Array(this.analyser.fftSize);
-        this.analyser.getFloatTimeDomainData(samples);
-        return Math.min(1, samples.reduce((most, one) => Math.max(most, Math.abs(one)), 0));
+        return this.loudest(2048);
     }
 
     init(): void {
@@ -165,6 +178,8 @@ export class SttManager {
             this.end('ready');
         } else if (this.state === 'listening') {
             clearTimeout(this.silenceTimer);
+            // The browser may still finish the phrase, so it is not reported as it is now.
+            clearTimeout(this.settleTimer);
             this.finaliseTimer = setTimeout(() => {
                 this.report();
                 if (this.state === 'processing') this.end('ready');
@@ -207,11 +222,12 @@ export class SttManager {
         const { Phrase } = this;
         if (!Phrase) return false;
         try {
-            this.phrases = words.map(word => new Phrase(word, BOOST));
-            if (this.recognition) this.recognition.phrases = this.phrases;
+            const phrases = words.map(word => new Phrase(word, BOOST));
+            if (this.recognition) this.recognition.phrases = phrases;
+            this.phrases = phrases;
             return true;
         } catch (error) {
-            this.announce(`the browser did not take the vocabulary: ${this.reasonOf(error)}`);
+            this.announce(REFUSED_WORDS + this.reasonOf(error));
             return false;
         }
     }
@@ -242,6 +258,8 @@ export class SttManager {
         track.onended = () => this.fail('the microphone was disconnected');
         this.audio = new window.AudioContext();
         this.analyser = this.audio.createAnalyser();
+        // The most there is, two thirds of a second at 48 kHz: see waitForSilence().
+        this.analyser.fftSize = 32768;
         this.audio.createMediaStreamSource(stream).connect(this.analyser);
         this.listen(track);
     }
@@ -250,12 +268,11 @@ export class SttManager {
         const recognition = new this.Recognition!();
         this.recognition = recognition;
         this.startedAt = Date.now();
-        this.early = false;
+        this.early = '';
         recognition.lang = this.language;
         recognition.processLocally = true;
         recognition.continuous = true;
         recognition.interimResults = true;
-        if (this.phrases.length > 0) recognition.phrases = this.phrases;
         // Each handler belongs to this session: release() takes them off.
         recognition.onstart = () => {
             if (this.state !== 'starting') return;
@@ -276,6 +293,8 @@ export class SttManager {
         recognition.onerror = e => {
             // Silence is no fault, and the session that ends now is followed by another.
             if (e.error === 'no-speech' || e.error === 'aborted') return;
+            // The next start would only be refused again.
+            if (e.error === 'phrases-not-supported') this.phrases = [];
             this.fail(this.reasonOf({ name: e.error, message: e.message }));
         };
         recognition.onend = () => {
@@ -289,6 +308,13 @@ export class SttManager {
             else this.listen(track);
         };
         try {
+            if (this.phrases.length > 0) recognition.phrases = this.phrases;
+        } catch (error) {
+            this.phrases = [];
+            this.fail(REFUSED_WORDS + this.reasonOf(error));
+            return;
+        }
+        try {
             recognition.start(track);
         } catch (error) {
             this.fail(this.reasonOf(error));
@@ -299,19 +325,23 @@ export class SttManager {
         const text = transcript.trim().replace(/[.,!?]+$/, '');
         clearTimeout(this.settleTimer);
         if (isFinal) {
-            // With nothing heard in between, this is the phrase that was reported.
-            this.pending = this.early ? '' : text;
-            this.early = false;
+            // The phrase that was reported can still be finished. Another one can come
+            // finished at once, and the place in the list is the same for both.
+            this.pending = text.toLowerCase() === this.early.toLowerCase() ? '' : text;
+            this.early = '';
             this.report();
         } else if (text) {
             // What comes after an unfinished phrase takes its place, also the same word again.
             this.pending = text;
-            this.early = false;
-            this.settleTimer = setTimeout(() => {
-                // Another session instead would take seconds and lose the next words.
-                this.early = true;
-                this.report();
-            }, SETTLE_MS);
+            this.early = '';
+            // After a stop, the wait for the browser to finish it reports it.
+            if (this.state !== 'processing') {
+                this.settleTimer = setTimeout(() => {
+                    // Another session instead would take seconds and lose the next words.
+                    this.early = this.pending;
+                    this.report();
+                }, SETTLE_MS);
+            }
             this.emit('sysSTTPartialResult', [text]);
         }
     }
@@ -325,9 +355,22 @@ export class SttManager {
 
     private waitForSilence(): void {
         clearTimeout(this.silenceTimer);
-        if (this.silenceTimeout > 0 && this.state === 'listening') {
-            this.silenceTimer = setTimeout(() => this.stop(), this.silenceTimeout);
-        }
+        if (this.silenceTimeout <= 0 || this.state !== 'listening') return;
+        this.silenceTimer = setTimeout(() => {
+            // Words said in the last moments have no result yet. They get the time to
+            // become one, and only once, so that a noise cannot keep the microphone open.
+            if (this.loudest() < SOUND) this.stop();
+            else this.silenceTimer = setTimeout(() => this.stop(), RECOGNISE_MS);
+        }, this.silenceTimeout);
+    }
+
+    /** The loudest of the newest samples, 0 to 1; of all the analyser keeps without a count. */
+    private loudest(count?: number): number {
+        if (!this.analyser) return 0;
+        const samples = new Float32Array(this.analyser.fftSize);
+        this.analyser.getFloatTimeDomainData(samples);
+        const newest = count === undefined ? samples : samples.subarray(-count);
+        return Math.min(1, newest.reduce((most, one) => Math.max(most, Math.abs(one)), 0));
     }
 
     private fail(message: string): void {

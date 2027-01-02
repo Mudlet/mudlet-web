@@ -8957,12 +8957,12 @@ do
         cancel = function() return answer(__sttCancel()) end,
         close  = function() __sttClose() return true end,
 
-        -- There is nothing to detect again, so this only answers whether speech
-        -- is available, and announces nothing. Mudlet refuses it, with a
-        -- message, while the recognizer is in use.
+        -- There is no library to load again, so this asks the browser again about
+        -- its model, and announces nothing. Mudlet refuses it, with a message,
+        -- while the recognizer is in use.
         reloadLibrary = function()
             if initialized() then return refuseInUse("reload") end
-            return __sttAvailable()
+            return __sttRecheck()
         end,
         -- Unloading what was never loaded leaves the documented state.
         unloadLibrary = function()
