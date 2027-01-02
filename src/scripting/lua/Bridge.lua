@@ -7337,8 +7337,11 @@ function getMediaListener()
 end
 
 -- Mudlet `playVideoFile`. Table form only, like the rest of the video family:
---   playVideoFile({name=..., volume=..., loops=..., width=..., height=...})
--- The file resolves against the profile VFS or may be an http(s):// URL.
+--   playVideoFile({name=..., url=..., key=..., tag=..., volume=..., loops=...,
+--                  start=..., finish=..., stream=..., close=..., ["continue"]=...})
+-- The file resolves against the profile VFS or may be an http(s):// URL, and
+-- shows in the label or window `key` names. Without one it is laid over the
+-- main window, at a `width` and `height` of its own if given.
 function playVideoFile(...)
     if select('#', ...) == 0 then
         error("playVideoFile: need at least one argument", 2)
@@ -7349,7 +7352,8 @@ function playVideoFile(...)
     end
     __mudlet_check_media_table(a, "playVideoFile")
     __mudlet_check_media_name(a, "playVideoFile")
-    if __mudlet_media_deferred(a, __playVideoFile) then return true end
+    -- A stream plays from its address, so there is no download to wait for.
+    if not a.stream and __mudlet_media_deferred(a, __playVideoFile) then return true end
     return __playVideoFile(a)
 end
 
@@ -7434,8 +7438,8 @@ end
 -- playing sound effects: { {name=, key=, tag=, volume=}, ... }. Accepts an
 -- optional filter as either positional (name[,key][,tag]) or a table. JS hands
 -- back a 0-indexed array (wasmoon convention); re-index to 1-based here.
--- stopSounds / stopVideos are plain JS globals taking no arguments; Mudlet
--- accepts an optional filter table and validates its fields. Capture the
+-- stopSounds / stopVideos are plain JS globals; Mudlet accepts an optional
+-- filter table and validates its fields. Capture the
 -- primitives before shadowing them (Bridge.lua runs after the bindings are
 -- installed, so these definitions win) and return Mudlet's `true`.
 do
@@ -7462,13 +7466,13 @@ do
     -- Table form only, like the rest of the video family.
     function stopVideos(opts)
         __mudlet_check_media_filter_table(opts, "stopVideos")
-        _rawStopVideos()
+        _rawStopVideos(opts)
         return true
     end
     local _rawPauseVideos = pauseVideos
     function pauseVideos(opts)
         __mudlet_check_media_filter_table(opts, "pauseVideos")
-        _rawPauseVideos()
+        _rawPauseVideos(opts)
         return true
     end
 end
@@ -7576,25 +7580,25 @@ function getPausedMusic(filter)
 end
 
 -- Mudlet `getPlayingVideos([filter])` / `getPausedVideos([filter])`. Returns a
--- 1-indexed array of { name=, path=, volume= } for the videos currently in the
--- requested play state, optionally filtered by name. JS hands back a 0-indexed
+-- 1-indexed array of { name=, path=, key=, tag=, volume= } for the script's
+-- videos in the requested play state that the filter picks out. JS hands back a 0-indexed
 -- array; re-index to 1-based here.
 local function reindexVideos(raw)
     local out = {}
     if type(raw) == 'table' then
         for _, v in pairs(raw) do
-            out[#out + 1] = { name = v.name, path = v.path, volume = v.volume }
+            out[#out + 1] = { name = v.name, path = v.path, key = v.key, tag = v.tag, volume = v.volume }
         end
     end
     return out
 end
 function getPlayingVideos(a)
     __mudlet_check_media_filter_table(a, "getPlayingVideos")
-    return reindexVideos(__getPlayingVideos({ name = a and a.name or nil }))
+    return reindexVideos(__getPlayingVideos(a))
 end
 function getPausedVideos(a)
     __mudlet_check_media_filter_table(a, "getPausedVideos")
-    return reindexVideos(__getPausedVideos({ name = a and a.name or nil }))
+    return reindexVideos(__getPausedVideos(a))
 end
 
 -- Mudlet `ancestors(id, type)`. Re-index the JS 0-indexed array of

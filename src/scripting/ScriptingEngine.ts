@@ -1,4 +1,5 @@
 import { flushSync } from 'react-dom';
+import { videoStreamUrl } from '../ui/video/VideoManager';
 import type {MudSession, ScriptLogSource, ScriptLogSourceKind} from '../mud/MudSession';
 import type { LogFormat } from '../logging/SessionLogger';
 import { MAP_WIDGET_ID } from '../ui/windows/types';
@@ -2584,15 +2585,12 @@ export class ScriptingEngine implements EngineHost {
             // carry that file's full path, as desktop's do — and a wildcard
             // name plays one of the files it matches.
             this.session.sounds.setPathResolver(name => this.resolveMediaPath(name));
-            // VideoManager reuses the same VFS-or-URL loader as sounds, and
-            // emits sysMediaFinished on natural end (matching Mudlet).
+            // VideoManager reuses the same VFS-or-URL loader as sounds.
             this.session.videos.setLoader(path => this.loadMediaBytes(path));
             this.session.videos.setMountPoint(() => this.session.windows.getMainViewportElement());
-            // Videos carry no key or tag in Mudlet Web (PlayVideoOptions has no
-            // field for either), so those two arguments are the empty strings
-            // Mudlet sends for an unset key/tag rather than anything read back.
-            this.session.videos.onStarted = (file, path) => this.raiseEvent('sysMediaStarted', [file, path, 'video', '', '']);
-            this.session.videos.onEnded = (file, path) => this.raiseEvent('sysMediaFinished', [file, path, 'video', '', '']);
+            this.session.videos.setSurfaceFinder(key => this.session.videoSurface(key));
+            this.session.videos.onStarted = (file, path, key, tag) => this.raiseEvent('sysMediaStarted', [file, path, 'video', key, tag]);
+            this.session.videos.onEnded = (file, path, key, tag) => this.raiseEvent('sysMediaFinished', [file, path, 'video', key, tag]);
             this.session.videos.onMediaCaption = (info) => this.printClosedCaption(info);
             this.triggerEngine.setLuaEval((code) => {
                 const lua = this.runtimes.lua;
@@ -3220,10 +3218,11 @@ export class ScriptingEngine implements EngineHost {
             const priority = num('priority');
             const fadeout = num('fadeout');
             const fadeaway = bool('fadeaway') === true;
-            if (type !== 'sound') {
+            if (!type || type === 'video') this.session.videos.stop({ name, key, tag, origin: 'game' });
+            if (!type || type === 'music') {
                 this.session.sounds.stopMusic({ name, key, tag, fadeout, fadeaway, origin: 'game' });
             }
-            if (type !== 'music') {
+            if (!type || type === 'sound') {
                 this.session.sounds.stopSounds({ name, key, tag, priority, fadeout, fadeaway, origin: 'game' });
             }
             if (debug) console.debug(`[mudlet.gmcp] media stop type=${type || 'all'}`);
@@ -3242,8 +3241,11 @@ export class ScriptingEngine implements EngineHost {
                 priority: num('priority'),
                 origin: 'game' as const,
             };
-            if (type !== 'sound') this.session.sounds.pauseMusic(filter);
-            if (type !== 'music') this.session.sounds.pauseSounds(filter);
+            if (!type || type === 'video') {
+                this.session.videos.pause({ name: filter.name, key: filter.key, tag: filter.tag, origin: 'game' });
+            }
+            if (!type || type === 'music') this.session.sounds.pauseMusic(filter);
+            if (!type || type === 'sound') this.session.sounds.pauseSounds(filter);
             if (debug) console.debug(`[mudlet.gmcp] media pause type=${type || 'all'}`);
             return;
         }
@@ -3323,6 +3325,8 @@ export class ScriptingEngine implements EngineHost {
         // tag alone (TMedia::playMedia looks for a paused player before it
         // looks at the file).
         const name = str('name');
+        if (type === 'video' && action === 'play'
+            && this.session.videos.resume({ name: name || undefined, key: str('key') || undefined, tag: tagOf(), origin: 'game' })) return;
         if (!name) {
             if (action === 'play' && type !== 'video') {
                 this.session.sounds.resume(type === 'music' ? 'music' : 'sound', {
@@ -3332,6 +3336,14 @@ export class ScriptingEngine implements EngineHost {
             return;
         }
         const baseUrl = str('url') || this.gmcpMediaDefaultUrl || undefined;
+        if (type === 'video' && action === 'play' && bool('stream')) {
+            // Played from its address as it arrives, and not kept.
+            const base = baseUrl ?? this.defaultMediaLocation();
+            const url = base ? videoStreamUrl(base, name) : null;
+            if (url) this.playGameVideo(url, name, { str, num, bool, tag: tagOf() });
+            else if (debug) console.debug(`[mudlet.gmcp] media cannot stream "${name}" from "${base ?? ''}"`);
+            return;
+        }
         // A Load is left alone while it downloads: given a volume, it would play.
         const pending = action === 'play' && type !== 'video'
             ? new PendingGmcpPlay(type === 'music' ? 'music' : 'sound', name, str('key') || undefined, tagOf())
@@ -3346,13 +3358,18 @@ export class ScriptingEngine implements EngineHost {
         if (!resolved) return;
 
         if (action === 'load') {
-            // Client.Media.Load — preload/cache only, don't play.
-            this.session.sounds.preload(resolved);
+            // Client.Media.Load — preload/cache only, don't play. A video is in
+            // the cache by now; only a sound has anything to decode.
+            if (type !== 'video') this.session.sounds.preload(resolved);
             if (debug) console.debug(`[mudlet.gmcp] media load ${resolved}`);
             return;
         }
 
         // action === 'play'.
+        if (type === 'video') {
+            this.playGameVideo(resolved, name, { str, num, bool, tag: tagOf() });
+            return;
+        }
         const opts: PlayMusicOptions = { name: resolved, origin: 'game' };
         const volume = num('volume');
         if (volume !== undefined) opts.volume = volume;
@@ -3391,6 +3408,28 @@ export class ScriptingEngine implements EngineHost {
             if (debug) console.debug('[mudlet.gmcp] media playSound', opts);
             void this.session.sounds.playSound(opts);
         }
+    }
+
+    /** Plays a Client.Media video, from its file or its address. One without a
+     *  volume to hear is only fetched, as on desktop. */
+    private playGameVideo(path: string, name: string, { str, num, bool, tag }: {
+        str: (k: string) => string;
+        num: (k: string) => number | undefined;
+        bool: (k: string) => boolean | undefined;
+        tag: string | undefined;
+    }): void {
+        if (num('volume') === 0) return;
+        void this.session.videos.play(path, {
+            name, tag, origin: 'game',
+            key: str('key') || undefined,
+            volume: num('volume'),
+            loops: num('loops'),
+            start: num('start'),
+            finish: num('finish'),
+            continue: bool('continue'),
+            close: bool('close'),
+            caption: str('caption') || undefined,
+        });
     }
 
     /** Mudlet's `cTelnet::postMessage`: a client notice on the main console,
@@ -5914,12 +5953,13 @@ export class ScriptingEngine implements EngineHost {
             // permanent ones a script hung under them.
             this.dropTempParentedNodes();
             // 2. Clear every UI surface — "all UI elements will be cleared".
+            //    Videos first: one that loses its label reports its end.
+            this.session.videos.stopAll();
             this.session.windows.clearAll();
             this.session.labels.clearAll();
             this.session.cmdLines.clearAll();
             this.session.scrollBoxes.clearAll();
             this.session.sounds.stopAll();
-            this.session.videos.stopAll();
             // Host::resetProfile_phase2 drops every stopwatch not flagged
             // persistent (removeAllNonPersistentStopWatches); the persistent
             // ones keep running across the reset, as across a reload.
@@ -6117,6 +6157,7 @@ export class ScriptingEngine implements EngineHost {
         this.session.sounds.onMediaPaused = undefined;
         this.session.sounds.onMediaCaption = undefined;
         this.session.videos.onStarted = null;
+        this.session.videos.onEnded = null;
         this.session.videos.onMediaCaption = null;
         // Stop everything that can fire a Lua callback BEFORE closing the VM.
         // The timer engine is the only autonomous async caller into Lua (a

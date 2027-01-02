@@ -1,4 +1,5 @@
 import { flushSync } from 'react-dom';
+import type { SurfaceVideo } from '../video/VideoManager';
 import { type OutputRendererControls } from '../output/OutputRenderer';
 import type { Console } from '../../mud/text/Console';
 import type { AnsiAwareBuffer } from '../../mud/text/FormatState';
@@ -175,6 +176,8 @@ export class WindowManager {
      *  from `elements` (the writable text/HTML target) so size queries report the
      *  full user-window box that labels live in, not the inner output area. */
     private readonly viewports     = new Map<string, HTMLElement>();
+    /** The video each window shows, by window id. */
+    private readonly videos = new Map<string, SurfaceVideo>();
     /** Overlay hosts contributed by widgets that are containers but not
      *  windows — today just Geyser.ScrollBox (see ScrollBoxOverlay). A scroll
      *  box sets `windowname = its own name`, so mini-consoles created inside
@@ -654,10 +657,43 @@ export class WindowManager {
         this.observeResize(id, element);
         this.observeMouse(id, element);
         this.observeDrop(id, element);
+        this.placeVideo(id);
         // Re-render: parented miniconsoles whose parent just mounted need a
         // chance to portal into the freshly registered viewport.
         this.notify();
         this.mainCommandLine.retarget();
+    }
+
+    /** Shows a video over a text window or miniconsole, and the window if it
+     *  was hidden (Mudlet's setupVideoOutput). False when there is none. */
+    setVideo(id: string, video: SurfaceVideo): boolean {
+        if (!this.isTextWindow(id)) return false;
+        const old = this.videos.get(id);
+        this.videos.set(id, video);
+        if (old !== video) old?.lost();
+        this.show(id);
+        this.placeVideo(id);
+        return true;
+    }
+
+    clearVideo(id: string, video: SurfaceVideo): void {
+        if (this.videos.get(id) === video) this.videos.delete(id);
+    }
+
+    /** Puts a window's video in its viewport: a window that is docked, floated
+     *  or shown again is drawn with a new one. */
+    private placeVideo(id: string): void {
+        const video = this.videos.get(id);
+        const viewport = this.viewports.get(id);
+        if (!video || !viewport) return;
+        viewport.appendChild(video.element);
+        video.attached();
+    }
+
+    private loseVideo(id: string): void {
+        const video = this.videos.get(id);
+        this.videos.delete(id);
+        video?.lost();
     }
 
     getViewport(id: string): HTMLElement | undefined {
@@ -3581,6 +3617,7 @@ export class WindowManager {
             if (parentId) this.overlayZ.forget(parentId, 'windows', id);
         }
         this.windows.delete(id);
+        this.loseVideo(id);
         this.controls.delete(id);
         this.elements.delete(id);
         this.lineBuffers.delete(id);
@@ -3614,6 +3651,7 @@ export class WindowManager {
             this.consoleRegistry?.delete(id);
         }
         this.windows.clear();
+        for (const id of Array.from(this.videos.keys())) this.loseVideo(id);
         this.miniConsoles.clear();
         this.frameTabs.clear();
         this.mxpFrameIds.clear();

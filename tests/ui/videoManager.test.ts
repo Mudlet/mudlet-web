@@ -65,8 +65,11 @@ describe('VideoManager per-origin mute gates', () => {
     it('keeps the two origins independent', async () => {
         const { mgr, mount } = makeManager();
         await mgr.play(SRC, { name: 'script-clip', origin: 'api' });
-        await mgr.play(SRC, { name: 'server-clip', origin: 'game' });
-        const [apiEl, gameEl] = Array.from(mount.querySelectorAll('video')) as HTMLVideoElement[];
+        // The game's plays only in the label or window its key names.
+        const label = document.createElement('div');
+        mgr.setSurfaceFinder(() => ({ attach: v => { label.append(v.element); }, detach: () => {} }));
+        await mgr.play(SRC, { name: 'server-clip', key: 'label', origin: 'game' });
+        const apiEl = videoIn(mount), gameEl = videoIn(label);
 
         mgr.setOriginMuted('game', true);
         expect(apiEl.muted).toBe(false);

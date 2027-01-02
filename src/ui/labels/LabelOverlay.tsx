@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { accessibleRole, labelActsAsButton } from './LabelManager';
 import type { LabelManager, LabelMouseEvent, LabelState, LabelWheelEvent } from './LabelManager';
 import type { MoviePlayer } from './gifMovie';
+import type { SurfaceVideo } from '../video/VideoManager';
 import { cssTextToParts, qtDeclarationsToCss, qtAlignmentToFlex, cssEscape } from './qtCss';
 import { labelLinkHref } from './labelLinks';
 import { usePackageUi } from '../PackageUiContext';
@@ -237,7 +238,9 @@ function Label({ l, manager, zIndex }: { l: LabelState; manager: LabelManager; z
         return () => { document.getElementById(id)?.remove(); };
     }, [linkStyle, l.name, visitedKey]);
 
-    if (!l.visible) return null;
+    // A video plays on in a hidden label, which a browser grants only to one
+    // that is still in the page.
+    if (!l.visible && !l.video) return null;
 
     let left = l.x, top = l.y, width = l.width, height = l.height;
     // Qt: once a stylesheet is set, the widget's palette/autoFillBackground are
@@ -493,6 +496,7 @@ function Label({ l, manager, zIndex }: { l: LabelState; manager: LabelManager; z
         style.justifyContent = 'flex-start';
         if (!hasQtImage) style.overflow = 'hidden';
     }
+    if (!l.visible) style.display = 'none';
 
     const content = (
         <>
@@ -505,6 +509,7 @@ function Label({ l, manager, zIndex }: { l: LabelState; manager: LabelManager; z
                 // inside the stylesheet padding applied inline on the outer
                 // div — the extent getLabelSizeHint measures (see the CSS).
                 : <div className="label-doc" dangerouslySetInnerHTML={{ __html: l.html }} />}
+            {l.video && <VideoHost video={l.video} />}
         </>
     );
 
@@ -589,6 +594,17 @@ function SvgLayer({ l }: { l: LabelState }) {
             <div style={clip}><div style={doc} /></div>
         </div>
     );
+}
+
+/** Where the VideoManager's <video> sits. The element is its own, not React's:
+ *  it goes along, still playing, when the label moves to another window. */
+function VideoHost({ video }: { video: SurfaceVideo }) {
+    const ref = useRef<HTMLDivElement | null>(null);
+    useLayoutEffect(() => {
+        ref.current?.appendChild(video.element);
+        video.attached();
+    }, [video]);
+    return <div ref={ref} className="label-video" />;
 }
 
 /** The <canvas> a MoviePlayer paints GIF frames onto. The drawing buffer is

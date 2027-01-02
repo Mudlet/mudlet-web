@@ -1,0 +1,217 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { VideoManager, type VideoSurface } from '../../src/ui/video/VideoManager';
+
+// What desktop's TMedia does with a video: which one a request means, where it
+// is shown, and what scripts are told. happy-dom plays nothing, so a test says
+// when a video ends or how far it is.
+
+const URL_A = 'https://example.invalid/a.mp4';
+const URL_B = 'https://example.invalid/b.mp4';
+
+let mgr: VideoManager;
+let main: HTMLElement;
+let told: string[];
+let surfaces: Map<string, VideoSurface & { el: HTMLElement; hidden: boolean }>;
+
+function surface(name: string, canHide = true) {
+  const el = document.createElement('div');
+  document.body.appendChild(el);
+  const s = {
+    el, hidden: false,
+    attach: vi.fn((v: { element: HTMLVideoElement }) => { el.appendChild(v.element); s.hidden = false; }),
+    detach: vi.fn(),
+    hide: canHide ? () => { s.hidden = true; } : undefined,
+  };
+  surfaces.set(name, s);
+  return s;
+}
+const videos = (el: HTMLElement) => Array.from(el.querySelectorAll('video')) as HTMLVideoElement[];
+const game = (name: string, more: Record<string, unknown> = {}) => ({ name, origin: 'game' as const, ...more });
+/** The element reaches `seconds`, as the browser would report it. */
+function reach(el: HTMLVideoElement, seconds: number) {
+  el.currentTime = seconds;
+  el.dispatchEvent(new Event('timeupdate'));
+}
+
+beforeEach(() => {
+  document.body.innerHTML = '';
+  main = document.createElement('div');
+  document.body.appendChild(main);
+  surfaces = new Map();
+  told = [];
+  mgr = new VideoManager();
+  mgr.setMountPoint(() => main);
+  mgr.setSurfaceFinder(key => surfaces.get(key) ?? null);
+  mgr.onStarted = (file, path, key, tag) => { told.push(`started ${file} ${path} ${key} ${tag}`); };
+  mgr.onEnded = (file, path, key, tag) => { told.push(`finished ${file} ${path} ${key} ${tag}`); };
+});
+
+describe('VideoManager: where a video is shown', () => {
+  it('shows it on the surface its key names, and tells scripts the key and tag', async () => {
+    const tv = surface('tv');
+    expect(await mgr.play(URL_A, game('a.mp4', { key: 'tv', tag: 'intro' }))).toBe(true);
+    expect(videos(tv.el)).toHaveLength(1);
+    expect(videos(main)).toHaveLength(0);
+    videos(tv.el)[0].dispatchEvent(new Event('ended'));
+    expect(told).toEqual([`started a.mp4 ${URL_A} tv intro`, `finished a.mp4 ${URL_A} tv intro`]);
+    expect(tv.detach).toHaveBeenCalledOnce();
+  });
+
+  it("does not play the game's video that has nowhere to go, as Mudlet", async () => {
+    expect(await mgr.play(URL_A, game('a.mp4'))).toBe(false);
+    expect(await mgr.play(URL_A, game('a.mp4', { key: 'nowhere' }))).toBe(false);
+    expect(document.querySelectorAll('video')).toHaveLength(0);
+    expect(told).toEqual([]);
+  });
+
+  it("still lays a script's video without a surface over the main window", async () => {
+    expect(await mgr.play(URL_A, { name: 'a.mp4', key: 'nowhere' })).toBe(true);
+    expect(videos(main)).toHaveLength(1);
+  });
+
+  it('hides the surface at the end only when asked to', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    videos(tv.el)[0].dispatchEvent(new Event('ended'));
+    expect(tv.hidden).toBe(false);
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv', close: true }));
+    videos(tv.el)[0].dispatchEvent(new Event('ended'));
+    expect(tv.hidden).toBe(true);
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv', close: true }));
+    mgr.stop({ origin: 'game' });
+    expect(tv.hidden).toBe(true);
+  });
+
+  it('ends with its surface, and plays on when the surface is only moved', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    const shown = tv.attach.mock.calls[0][0] as unknown as { element: HTMLVideoElement; attached(): void; lost(): void };
+    // A browser pauses a video that is taken out of the page.
+    shown.element.pause();
+    shown.attached();
+    expect(shown.element.paused).toBe(false);
+    mgr.pause({ origin: 'game' });
+    shown.attached();
+    expect(shown.element.paused).toBe(true);
+    shown.lost();
+    expect(told.at(-1)).toMatch(/^finished a\.mp4/);
+    expect(mgr.getByState(true)).toEqual([]);
+  });
+});
+
+describe('VideoManager: which video a request means', () => {
+  it('leaves a video that plays already alone, and restarts it when told not to continue', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    const [first] = videos(tv.el);
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv', volume: 20 }));
+    expect(videos(tv.el)).toEqual([first]);
+    expect(first.volume).toBeCloseTo(0.2);
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv', continue: false }));
+    expect(videos(tv.el)).toHaveLength(1);
+    expect(videos(tv.el)[0]).not.toBe(first);
+    expect(told.map(t => t.split(' ')[0])).toEqual(['started', 'finished', 'started']);
+  });
+
+  it('puts another video with the same key in the place of the first', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    await mgr.play(URL_B, game('b.mp4', { key: 'tv' }));
+    expect(videos(tv.el).map(v => v.src)).toEqual([URL_B]);
+    expect(told.map(t => t.split(' ').slice(0, 2).join(' '))).toEqual(['started a.mp4', 'finished a.mp4', 'started b.mp4']);
+  });
+
+  it('a play resumes what was paused, by name or by key alone', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    const [el] = videos(tv.el);
+    el.currentTime = 7;
+    mgr.pause({ key: 'tv', origin: 'game' });
+    expect(el.paused).toBe(true);
+    expect(mgr.resume({ key: 'other', origin: 'game' })).toBe(false);
+    expect(mgr.resume({ key: 'tv', origin: 'game' })).toBe(true);
+    expect(el.paused).toBe(false);
+    mgr.pause({ origin: 'game' });
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    expect(videos(tv.el)).toEqual([el]);
+    expect(el.paused).toBe(false);
+    expect(el.currentTime).toBe(7);
+  });
+
+  it('stops and pauses only what the filter names, and only of its own origin', async () => {
+    surface('one'); surface('two'); surface('mine');
+    await mgr.play(URL_A, game('a.mp4', { key: 'one', tag: 'x' }));
+    await mgr.play(URL_B, game('b.mp4', { key: 'two', tag: 'y' }));
+    await mgr.play(URL_B, { name: 'b.mp4', key: 'mine' });
+    const left = () => mgr.getByState(false).map(v => v.key);
+    mgr.pause({ tag: 'x', origin: 'game' });
+    expect(left()).toEqual(['two', 'mine']);
+    mgr.stop({ name: 'b.mp4', origin: 'game' });
+    expect(left()).toEqual(['mine']);
+    mgr.stop({ origin: 'game' });
+    expect(mgr.getByState(true)).toEqual([]);
+    expect(left()).toEqual(['mine']);
+    mgr.stop({ key: 'nowhere', origin: 'api' });
+    expect(left()).toEqual(['mine']);
+    mgr.stop({ origin: 'api' });
+    expect(left()).toEqual([]);
+  });
+
+  it("lists a video with its key and tag, and finds a file by its bare name", async () => {
+    surface('tv');
+    await mgr.play(URL_A, { name: 'clips/a.mp4', key: 'tv', tag: 'x', volume: 30 });
+    expect(mgr.getByState(false, { key: 'tv', origin: 'api' }))
+      .toEqual([{ name: 'clips/a.mp4', path: URL_A, key: 'tv', tag: 'x', volume: 30 }]);
+    expect(mgr.getByState(false, { origin: 'game' })).toEqual([]);
+    expect(mgr.getByState(false, { tag: 'y' })).toEqual([]);
+    mgr.stop({ name: 'a.mp4', origin: 'api' });
+    expect(mgr.getByState(false)).toEqual([]);
+  });
+
+  it('a stop for teardown tells nobody', async () => {
+    surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    told.length = 0;
+    mgr.stopAll();
+    expect(document.querySelectorAll('video')).toHaveLength(0);
+    expect(told).toEqual([]);
+  });
+});
+
+describe('VideoManager: how much of it is played', () => {
+  it('plays from start to finish as often as asked', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv', start: 2000, finish: 5000, loops: 2 }));
+    const [el] = videos(tv.el);
+    el.dispatchEvent(new Event('loadedmetadata'));
+    expect(el.currentTime).toBe(2);
+    reach(el, 4.9);
+    expect(told).toHaveLength(1);
+    reach(el, 5.1);
+    expect(el.currentTime).toBe(2);
+    expect(told).toHaveLength(1);
+    reach(el, 5.1);
+    expect(told.at(-1)).toMatch(/^finished/);
+    expect(videos(tv.el)).toEqual([]);
+  });
+
+  it('repeats for ever from its start', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv', start: 1000, loops: -1 }));
+    const [el] = videos(tv.el);
+    for (let i = 0; i < 5; i++) {
+      el.currentTime = 9;
+      el.dispatchEvent(new Event('ended'));
+      expect(el.currentTime).toBe(1);
+    }
+    expect(told).toHaveLength(1);
+  });
+
+  it('is over when the browser cannot play the file', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv', close: true }));
+    videos(tv.el)[0].dispatchEvent(new Event('error'));
+    expect(told.at(-1)).toMatch(/^finished a\.mp4/);
+    expect(tv.hidden).toBe(true);
+  });
+});

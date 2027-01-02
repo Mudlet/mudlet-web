@@ -196,3 +196,46 @@ describe('media calls from Lua (#350)', () => {
         expect(t.run('return playVideoFile({name = "nosuch.mp4"})')).toBe(true);
     });
 });
+
+// The video calls take the fields the sound calls do: they were checked and
+// then left out, so stopVideos({key = ...}) stopped every video.
+describe('video calls from Lua', () => {
+    let t: TestRuntime;
+
+    beforeAll(async () => { t = await createTestRuntime(); });
+    afterAll(() => t.dispose());
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('hands every field of a play down', () => {
+        const play = vi.spyOn(t.session.videos, 'play').mockResolvedValue(true);
+        t.run('playVideoFile({name = "a.mp4", key = "tv", tag = "x", volume = 70, loops = 2, start = 1000, finish = 5000, close = true, ["continue"] = false})');
+        expect(play).toHaveBeenLastCalledWith('a.mp4', expect.objectContaining({
+            name: 'a.mp4', key: 'tv', tag: 'x', volume: 70, loops: 2, start: 1000, finish: 5000, close: true, continue: false, origin: 'api',
+        }));
+        t.run('playVideoFile({name = "a.mp4"})');
+        expect(play).toHaveBeenLastCalledWith('a.mp4', expect.objectContaining({ continue: true, close: false }));
+    });
+
+    it('streams from the url, and downloads nothing', () => {
+        const play = vi.spyOn(t.session.videos, 'play').mockResolvedValue(true);
+        t.run('playVideoFile({name = "a b.mp4", url = "https://example.invalid/v", stream = true, key = "tv"})');
+        expect(play).toHaveBeenLastCalledWith('https://example.invalid/v/a%20b.mp4', expect.objectContaining({ name: 'a b.mp4', key: 'tv' }));
+    });
+
+    it('stops, pauses and lists only what the filter names', () => {
+        const stop = vi.spyOn(t.session.videos, 'stop').mockReturnValue(undefined);
+        const pause = vi.spyOn(t.session.videos, 'pause').mockReturnValue(undefined);
+        const list = vi.spyOn(t.session.videos, 'getByState')
+            .mockReturnValue([{ name: 'a.mp4', path: '/a.mp4', key: 'tv', tag: 'x', volume: 50 }]);
+        expect(t.run('return stopVideos({key = "tv"})')).toBe(true);
+        expect(stop).toHaveBeenLastCalledWith({ name: undefined, key: 'tv', tag: undefined, origin: 'api' });
+        expect(t.run('return pauseVideos({tag = "x"})')).toBe(true);
+        expect(pause).toHaveBeenLastCalledWith({ name: undefined, key: undefined, tag: 'x', origin: 'api' });
+        t.run('stopVideos()');
+        expect(stop).toHaveBeenLastCalledWith({ name: undefined, key: undefined, tag: undefined, origin: 'api' });
+        expect(t.run('local v = getPlayingVideos({key = "tv"})[1] return v.name .. v.key .. v.tag .. v.volume')).toBe('a.mp4tvx50');
+        expect(list).toHaveBeenLastCalledWith(false, { name: undefined, key: 'tv', tag: undefined, origin: 'api' });
+        t.run('getPausedVideos({tag = "x"})');
+        expect(list).toHaveBeenLastCalledWith(true, { name: undefined, key: undefined, tag: 'x', origin: 'api' });
+    });
+});
