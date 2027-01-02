@@ -75,6 +75,11 @@ interface VideoIdentity {
     origin: MediaOrigin;
 }
 
+interface PendingVideo extends VideoIdentity {
+    /** When it was asked for: a count that grows with each request. */
+    asked: number;
+}
+
 interface ActiveVideo extends VideoIdentity, SurfaceVideo {
     objectUrl: string | null;
     surface: VideoSurface | null;
@@ -103,8 +108,8 @@ const isUrl = (path: string) => /^https?:|^data:|^blob:/.test(path);
 /** A script's 0..100 as the element's 0..1. */
 const elementVolume = (volume = 50) => Math.max(0, Math.min(1, volume / 100));
 
-/** A name matches whole, or as the bare file name of either, as on desktop. The
- *  address of a stream spells some names otherwise. */
+/** A name matches whole, or as the bare file name of the request or the path, as
+ *  for sounds. The address of a stream spells some names otherwise. */
 function matches(v: VideoIdentity, f: VideoFilter): boolean {
     if (f.origin && v.origin !== f.origin) return false;
     if (f.name && v.name !== f.name && v.path !== f.name
@@ -130,9 +135,10 @@ export class VideoManager {
      * still reports what the script asked for.
      */
     private muted: Record<MediaOrigin, boolean> = { api: false, game: false };
-    /** Videos whose file is still being downloaded or read. A stop or a teardown in
+    /** Videos whose file is still being found or read. A stop or a teardown in
      *  that time takes them out, and then they are not played. */
-    private pending = new Set<VideoIdentity>();
+    private pending = new Set<PendingVideo>();
+    private asked = 0;
     /** While a video is being put in its place: those that ended for it. Their
      *  handlers run once it is there, and can start and stop videos freely. */
     private endedMeanwhile: ActiveVideo[] | null = null;
@@ -194,11 +200,12 @@ export class VideoManager {
     }
 
     /** Plays a video whose file has to be found first, such as by a download. A
-     *  stop or a later video for the same place reaches it meanwhile. */
+     *  stop reaches it meanwhile, and so does a later video for the same place
+     *  once that one has its file. */
     async playFound(find: () => Promise<string | null>, opts: PlayVideoOptions): Promise<boolean> {
         const { name, key = '', tag = '', origin = 'api' } = opts;
-        const request: VideoIdentity = { name, path: '', key, tag, origin };
-        if (key) this.cancelPending({ key, origin });
+        const asked = ++this.asked;
+        const request: PendingVideo = { name, path: '', key, tag, origin, asked };
         this.pending.add(request);
         let path: string | null = null;
         let wanted = false;
@@ -207,16 +214,19 @@ export class VideoManager {
         } finally {
             wanted = this.pending.delete(request);
         }
-        return wanted && path ? this.play(path, opts) : false;
+        return wanted && path ? this.show(path, opts, asked) : false;
     }
 
     async play(path: string, opts: PlayVideoOptions): Promise<boolean> {
+        return this.show(path, opts, ++this.asked);
+    }
+
+    private async show(path: string, opts: PlayVideoOptions, asked: number): Promise<boolean> {
         if (this.destroyed) return false;
         const name = opts.name || path;
         const { key = '', tag = '', origin = 'api' } = opts;
-        if (this.resume({ name, key, tag, origin })) return true;
-        const request: VideoIdentity = { name, path, key, tag, origin };
-        if (key) this.cancelPending({ key, origin });
+        if (this.resume({ name, key, tag, origin }, asked)) return true;
+        const request: PendingVideo = { name, path, key, tag, origin, asked };
 
         let blob: Blob | null = null;
         if (!isUrl(path)) {
@@ -225,10 +235,13 @@ export class VideoManager {
             if (!this.pending.delete(request) || !buf) return false;
             blob = new Blob([buf as BlobPart], { type: 'video/mp4' });
         }
+        // Only now, as one that cannot be had takes nothing away.
+        this.cancelOlder(request);
 
         const same = this.list({ key, origin }).find(v => v.path === path && v.key === key);
         if (same && opts.continue !== false) {
             same.element.volume = elementVolume(opts.volume);
+            same.held = false;
             // Still paused when the browser wanted a click first.
             if (same.element.paused && same.element.isConnected) await this.begin(same);
             return true;
@@ -241,7 +254,7 @@ export class VideoManager {
         try {
             if (same) this.end(same);
             // Another video for the same place.
-            if (key) this.stop({ key, origin });
+            if (key) for (const old of this.list({ key, origin })) this.end(old);
             v = this.mount(request, opts, blob);
         } finally {
             this.endedMeanwhile = outer;
@@ -325,14 +338,15 @@ export class VideoManager {
     }
 
     /** Plays on what was paused and the request names, by at least one field.
-     *  The game can do so with a key or tag alone. */
-    resume(request: VideoFilter): boolean {
+     *  The game can do so with a key or tag alone. A name has to match whole: a
+     *  file of the same name from another folder is another video. */
+    resume(request: VideoFilter, asked = ++this.asked): boolean {
         if (!request.name && !request.key && !request.tag) return false;
-        const paused = this.list(request).filter(v => v.held);
+        const { name, ...rest } = request;
+        const paused = this.list(rest).filter(v => v.held && (!name || v.name === name || v.path === name));
         for (const v of paused) {
             v.held = false;
-            // It is the latest for its place, so nothing still on its way may replace it.
-            if (v.key) this.cancelPending({ key: v.key, origin: v.origin });
+            this.cancelOlder({ key: v.key, origin: v.origin, asked });
             // In a hidden window it goes on when that is shown: see `attached`.
             if (v.element.isConnected) void this.begin(v);
         }
@@ -349,6 +363,12 @@ export class VideoManager {
     stop(filter: VideoFilter = {}): void {
         this.cancelPending(filter);
         for (const v of this.list(filter)) this.end(v);
+    }
+
+    /** The video half of Mudlet's `purgeMediaCache`. */
+    purgeCache(): void {
+        this.stop();
+        this.prefetched.clear();
     }
 
     /**
@@ -373,6 +393,15 @@ export class VideoManager {
 
     private cancelPending(filter: VideoFilter): void {
         for (const p of this.pending) if (matches(p, filter)) this.pending.delete(p);
+    }
+
+    /** What was asked for earlier for the same place, and is still on its way,
+     *  does not replace this one. */
+    private cancelOlder({ key, origin, asked }: Pick<PendingVideo, 'key' | 'origin' | 'asked'>): void {
+        if (!key) return;
+        for (const p of this.pending) {
+            if (p.key === key && p.origin === origin && p.asked < asked) this.pending.delete(p);
+        }
     }
 
     private list(filter: VideoFilter = {}): ActiveVideo[] {

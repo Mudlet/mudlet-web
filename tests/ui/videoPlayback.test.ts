@@ -139,6 +139,14 @@ describe('VideoManager: which video a request means', () => {
     expect(el.currentTime).toBe(7);
   });
 
+  it('plays a video of its own name rather than resume one from a folder', async () => {
+    const tv = surface('tv');
+    await mgr.play('https://example.invalid/clips/a.mp4', game('clips/a.mp4', { key: 'tv' }));
+    mgr.pause({ key: 'tv' });
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    expect(videos(tv.el).map(v => v.src)).toEqual([URL_A]);
+  });
+
   it('stops and pauses only what the filter names, and only of its own origin', async () => {
     surface('one'); surface('two'); surface('mine');
     await mgr.play(URL_A, game('a.mp4', { key: 'one', tag: 'x' }));
@@ -260,6 +268,29 @@ describe('VideoManager: what happens in between', () => {
     expect(videos(tv.el).filter(v => !v.paused)).toHaveLength(1);
   });
 
+  it('a file that is not there takes nothing away', async () => {
+    const tv = surface('tv');
+    mgr.setLoader(async path => (path === '/a.mp4' ? new ArrayBuffer(4) : null));
+    const asked = [mgr.play('/a.mp4', { name: 'a.mp4', key: 'tv' }), mgr.play('/none.mp4', { name: 'none.mp4', key: 'tv' })];
+    expect(await Promise.all(asked)).toEqual([true, false]);
+    expect(videos(tv.el)).toHaveLength(1);
+  });
+
+  it('a video that arrives in the place of another leaves the next one on its way', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    const found: ((path: string) => void)[] = [];
+    const ask = (name: string) => mgr.playFound(() => new Promise(done => { found.push(done); }), game(name, { key: 'tv' }));
+    const asked = [ask('b.mp4'), ask('c.mp4')];
+    found[0](URL_B);
+    await asked[0];
+    expect(videos(tv.el).map(v => v.src)).toEqual([URL_B]);
+    const urlC = 'https://example.invalid/c.mp4';
+    found[1](urlC);
+    await asked[1];
+    expect(videos(tv.el).map(v => v.src)).toEqual([urlC]);
+  });
+
   it('the video asked for last is the one that plays, also when it was only paused', async () => {
     const tv = surface('tv');
     await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
@@ -346,5 +377,47 @@ describe('VideoManager: what happens in between', () => {
     document.body.appendChild(pane);
     session.windows.registerViewport('uw', pane);
     expect(el.paused).toBe(false);
+  });
+});
+
+describe('VideoManager: what it remembers', () => {
+  it('no longer counts a video as paused once it plays again by its path', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('clips/a.mp4', { key: 'tv' }));
+    mgr.pause({ origin: 'game' });
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    expect(videos(tv.el)).toHaveLength(1);
+    expect(videos(tv.el)[0].paused).toBe(false);
+    // Nothing is left to resume.
+    expect(mgr.resume({ key: 'tv', origin: 'game' })).toBe(false);
+  });
+
+  it('a resume takes the place only of what was asked for before it', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    const found: ((path: string) => void)[] = [];
+    const ask = (name: string) => mgr.playFound(() => new Promise(done => { found.push(done); }), game(name, { key: 'tv' }));
+    const again = ask('a.mp4');
+    mgr.pause({ origin: 'game' });
+    const next = ask('b.mp4');
+    found[0](URL_A);
+    expect(await again).toBe(true);
+    expect(videos(tv.el)[0].paused).toBe(false);
+    found[1](URL_B);
+    expect(await next).toBe(true);
+    expect(videos(tv.el).map(el => el.src)).toEqual([URL_B]);
+  });
+
+  it('a purge stops the videos and forgets what was fetched ahead', async () => {
+    surface('tv');
+    const loader = vi.fn(async () => new ArrayBuffer(1));
+    mgr.setLoader(loader);
+    await mgr.preload('/media/a.mp4');
+    await mgr.play('/media/a.mp4', game('a.mp4', { key: 'tv' }));
+    expect(loader).toHaveBeenCalledOnce();
+    mgr.purgeCache();
+    expect(document.querySelectorAll('video')).toHaveLength(0);
+    await mgr.play('/media/a.mp4', game('a.mp4', { key: 'tv' }));
+    expect(loader).toHaveBeenCalledTimes(2);
   });
 });

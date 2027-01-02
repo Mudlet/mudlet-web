@@ -197,12 +197,13 @@ export function installSoundBindings(ctx: BindingContext): void {
         const o = detachOpts(t);
         return sounds.preload(String(o.name ?? ''));
     });
-    // Mudlet purgeMediaCache() — stop every sound and music track (each
-    // raising sysMediaFinished), drop the decoded buffers, and delete the
+    // Mudlet purgeMediaCache() — stop every sound, music track and video (each
+    // raising sysMediaFinished), drop the buffers held for them, and delete the
     // profile's media/ directory, where every downloaded file was cached
     // (TMedia::purgeMediaCache).
     lua.global.set('purgeMediaCache', () => {
         sounds.purgeCache();
+        api.videos.purgeCache();
         const vfs = ctx.vfs;
         const dir = vfs ? `${vfs.profilePath}/media` : null;
         if (vfs && dir && vfs.exists(dir)) {

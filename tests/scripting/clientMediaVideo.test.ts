@@ -70,12 +70,14 @@ describe('GMCP Client.Media video', () => {
   const noSound = () => { for (const spy of sounds) expect(spy).not.toHaveBeenCalled(); };
 
   it('downloads a video and plays it as the game asked', async () => {
+    const playFound = vi.spyOn(session.videos, 'playFound');
     await media('play', {
       type: 'Video', name: 'a.mp4', url: 'https://example.invalid/v/', key: 'tv', tag: 'Intro', volume: '70',
       loops: 2, start: 1000, finish: 5000, continue: 'false', close: true, caption: 'A gate opens',
     });
     expect(resolve).toHaveBeenCalledWith('a.mp4', 'https://example.invalid/v/', expect.anything(), expect.anything());
-    expect(play).toHaveBeenCalledWith(FILE, {
+    expect(await playFound.mock.results[0].value).toBe(false);
+    expect(playFound).toHaveBeenCalledWith(expect.any(Function), {
       name: 'a.mp4', origin: 'game', key: 'tv', tag: 'intro', volume: 70,
       loops: 2, start: 1000, finish: 5000, continue: false, close: true, caption: 'A gate opens',
     });
@@ -90,9 +92,11 @@ describe('GMCP Client.Media video', () => {
       await media('play', { type: 'video', name: 'a.mp4', key: 'tv', url, stream: true });
     }
     expect(play).toHaveBeenCalledOnce();
-    // No volume means "only fetch" for a file; a stream has nothing to fetch.
+    // No volume means "only fetch", and a stream has nothing to fetch. It resumes nothing either.
+    const resume = vi.spyOn(session.videos, 'resume');
     await media('play', { type: 'video', name: 'a.mp4', key: 'tv', url: 'https://example.invalid/', stream: true, volume: 0 });
-    expect(play).toHaveBeenCalledTimes(2);
+    expect(play).toHaveBeenCalledOnce();
+    expect(resume).not.toHaveBeenCalled();
     expect(resolve).not.toHaveBeenCalled();
   });
 
@@ -181,6 +185,27 @@ describe('GMCP Client.Media video', () => {
       files['a.mp4'](FILE);
       await first;
       expect(shown).toEqual(['b.mp4']);
+    });
+
+    it('one that arrives plays until the one asked for after it does', async () => {
+      const first = ask('a.mp4');
+      const second = ask('b.mp4');
+      files['a.mp4'](FILE);
+      await first;
+      expect(shown).toEqual(['a.mp4']);
+      files['b.mp4']('/profiles/p/media/b.mp4');
+      await second;
+      expect(shown).toEqual(['a.mp4', 'b.mp4']);
+    });
+
+    it('a later one that cannot be had takes nothing away', async () => {
+      const first = ask('a.mp4');
+      const second = ask('b.mp4');
+      files['b.mp4'](null);
+      await second;
+      files['a.mp4'](FILE);
+      await first;
+      expect(shown).toEqual(['a.mp4']);
     });
   });
 });

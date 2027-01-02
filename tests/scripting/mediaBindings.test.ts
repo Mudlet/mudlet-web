@@ -80,8 +80,10 @@ describe('media url fetch', () => {
         stub.files.add('/profiles/test/media');
         stub.files.add('/profiles/test/media/pre.wav');
         const purge = vi.spyOn(t.session.sounds, 'purgeCache');
+        const videos = vi.spyOn(t.session.videos, 'purgeCache');
         expect(t.run('return purgeMediaCache()')).toBe(true);
         expect(purge).toHaveBeenCalled();
+        expect(videos).toHaveBeenCalled();
         expect(stub.removed).toEqual(['/profiles/test/media']);
         expect(stub.files.size).toBe(0);
         stub.removed.length = 0;

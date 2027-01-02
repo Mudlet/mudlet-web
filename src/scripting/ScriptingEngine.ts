@@ -3325,6 +3325,8 @@ export class ScriptingEngine implements EngineHost {
         // tag alone (TMedia::playMedia looks for a paused player before it
         // looks at the file).
         const name = str('name');
+        // No volume asks for the file ahead of time, and a stream has none.
+        if (name && type === 'video' && action === 'play' && bool('stream') && num('volume') === 0) return;
         if (type === 'video' && action === 'play'
             && this.session.videos.resume({ name: name || undefined, key: str('key') || undefined, tag: tagOf(), origin: 'game' })) return;
         if (!name) {

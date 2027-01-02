@@ -6396,9 +6396,10 @@ export class ScriptingAPI {
         // miniconsole with a dock around it, and refusing here left the window
         // on screen and still answering windowType() after it was deleted.
         if (!this.session.windows.isMiniConsole(name) && !this.session.windows.has(name)) return false;
-        this.session.windows.close(name);
+        // First, as closing can end a video, whose handler may open the window again.
         this.windowCommandColors.delete(name);
         this.forgetUserWindowStyleSheet(name);
+        this.session.windows.close(name);
         this.host.raiseEvent('sysMiniConsoleDeleted', [name]);
         return true;
     }
