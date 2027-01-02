@@ -6,7 +6,7 @@ import { CommandLineManager } from '../ui/cmdline/CommandLineManager';
 import { ScrollBoxManager } from '../ui/scrollbox/ScrollBoxManager';
 import { OverlayLayerOrder } from '../ui/layout/overlayLayerOrder';
 import { SoundManager } from '../ui/sound/SoundManager';
-import { VideoManager } from '../ui/video/VideoManager';
+import { VideoManager, type VideoSurface } from '../ui/video/VideoManager';
 import { CmdLineMenuRegistry } from '../ui/CmdLineMenuRegistry';
 import { MouseEventRegistry } from '../ui/MouseEventRegistry';
 import { BORDER_LOOKS, BORDER_SIDES, PackageUi, type MadeRef } from '../ui/PackageUi';
@@ -1231,6 +1231,24 @@ export class MudSession {
     }
 
     get destroyed(): boolean { return this._destroyed; }
+
+    /** Where a video with this `key` is shown: in the label of that name, or
+     *  else in the window (TMainConsole::setupVideoOutput). */
+    videoSurface(key: string): VideoSurface | null {
+        const { labels, windows } = this;
+        if (labels.has(key)) {
+            return {
+                attach: v => { labels.setVideo(key, v); },
+                detach: v => { labels.clearVideo(key, v); },
+                hide: () => { labels.hide(key); },
+            };
+        }
+        if (!windows.isTextWindow(key)) return null;
+        return {
+            attach: v => { windows.setVideo(key, v); },
+            detach: v => { windows.clearVideo(key, v); },
+        };
+    }
 
     /** Release resources that live outside the JS heap. In-memory state (maps,
      *  arrays, sub-managers) is reclaimed by GC once the instance is dropped, so

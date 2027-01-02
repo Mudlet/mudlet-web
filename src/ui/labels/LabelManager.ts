@@ -3,6 +3,7 @@ import {
     patchStyleSheetBackgroundColor,
 } from './qtCss';
 import type { MoviePlayer } from './gifMovie';
+import type { SurfaceVideo } from '../video/VideoManager';
 import { containsAnchorTag, linkStyledText, restyledText, type LinkStyleState } from './labelModel';
 import { OverlayLayerOrder } from '../layout/overlayLayerOrder';
 
@@ -103,6 +104,8 @@ export interface LabelState {
      *  same reason (Qt won't style them either). Only populated while a visited
      *  color is set, as Mudlet does. */
     visitedLinks?: Set<string>;
+    /** The video shown over the label's text (Mudlet's setupVideoOutput). */
+    video?: SurfaceVideo;
     /** What the last link-styling pass was given and made of it, so a styled
      *  tag read back with getLabelText can be given back as it was written —
      *  see labelModel.ts. */
@@ -497,6 +500,8 @@ export class LabelManager {
         this.indexRemove(lbl.parent, name);
         this.overlayZ.forget(lbl.parent, 'labels', name);
         this.notify(lbl.parent);
+        // Last, as a script told of its end may make the label again.
+        lbl.video?.lost();
         return true;
     }
 
@@ -648,6 +653,27 @@ export class LabelManager {
         if (!lbl) return false;
         if (lbl.visible) { lbl.visible = false; this.notify(lbl.parent); }
         return true;
+    }
+
+    /** Shows a video over the label's text, and the label if it was hidden. */
+    setVideo(name: string, video: SurfaceVideo): boolean {
+        const lbl = this.labels.get(name);
+        if (!lbl) return false;
+        const old = lbl.video;
+        lbl.video = video;
+        // First, as the old one may hide the label at its end.
+        if (old !== video) old?.lost();
+        lbl.visible = true;
+        this.notify(lbl.parent);
+        return true;
+    }
+
+    /** Takes the video away again, unless the label shows another by now. */
+    clearVideo(name: string, video: SurfaceVideo): void {
+        const lbl = this.labels.get(name);
+        if (lbl?.video !== video) return;
+        lbl.video = undefined;
+        this.notify(lbl.parent);
     }
 
     setHtml(name: string, html: string): boolean {
@@ -1141,13 +1167,16 @@ export class LabelManager {
 
     clearAll(): void {
         const parents = new Set<string>();
+        const videos: SurfaceVideo[] = [];
         for (const l of this.labels.values()) {
             parents.add(l.parent);
             l.movie?.stop();
             l.hiddenMovie?.stop();
+            if (l.video) videos.push(l.video);
         }
         this.labels.clear();
         this.byParent.clear();
+        for (const v of videos) v.lost();
         for (const p of parents) this.notify(p);
     }
 

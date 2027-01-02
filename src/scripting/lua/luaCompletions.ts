@@ -1040,14 +1040,14 @@ const MUDLET_GLOBALS: Completion[] = [
     fn('pauseMusic',          '([{name=..., key=..., tag=...}])',     'Pause matching music tracks (all of them with no filter), raising sysMediaPaused. Playing the same name and key again resumes from where it paused. Takes no argument or a table, as in Mudlet. Sound effects are untouched.'),
     fn('stopMusic',           '([{name=..., key=..., tag=..., fadeaway=..., fadeout=...}])',
        'Stop matching music tracks. With no args, stops all music. fadeout (ms) overrides the per-track fadeout for this call; fadeaway fades out first, over 5 s when no fadeout is given.'),
-    // Video playback (HTML <video> overlay on the main viewport).
-    fn('playVideoFile',       '({name=..., volume=..., loops=..., width=..., height=..., caption=...})',
-       'Play a video file. Filename resolves against the profile VFS or may be an http(s):// URL. Mounts an absolutely-positioned <video> element on the main viewport that fills the visible area; loops=-1 plays indefinitely. caption sets the closed-caption text.'),
+    // Video playback (HTML <video> in a label or window, or over the main viewport).
+    fn('playVideoFile',       '({name=..., url=..., key=..., tag=..., volume=..., loops=..., start=..., finish=..., stream=..., close=..., caption=...})',
+       'Play a video file. Filename resolves against the profile VFS or may be an http(s):// URL. Shows in the label or window its key names, or over the main viewport without one; loops=-1 plays indefinitely. caption sets the closed-caption text.'),
     fn('loadVideoFile',       '(name) | ({name=...})',               'Preload (fetch + cache) a video so the first playVideoFile has no fetch latency. name resolves against the profile VFS or may be an http(s):// URL.'),
-    fn('getPlayingVideos',    '([{name=...}] | name) → {{name, path, volume}, ...}', 'Return the videos currently playing, optionally filtered by name. Volume is on the 0..100 scale.'),
-    fn('getPausedVideos',     '([{name=...}] | name) → {{name, path, volume}, ...}', 'Return the videos currently paused (via pauseVideos), optionally filtered by name. Volume is on the 0..100 scale.'),
-    fn('pauseVideos',         '()',                                  'Pause every currently playing video (preserves position; resume by re-issuing playVideoFile).'),
-    fn('stopVideos',          '()',                                  'Stop and remove every playing video element from the overlay.'),
+    fn('getPlayingVideos',    '([{name=, key=, tag=}]) → {{name, path, key, tag, volume}, ...}', 'Return the videos currently playing, optionally filtered by name, key and tag. Volume is on the 0..100 scale.'),
+    fn('getPausedVideos',     '([{name=, key=, tag=}]) → {{name, path, key, tag, volume}, ...}', 'Return the videos currently paused (via pauseVideos), optionally filtered by name, key and tag. Volume is on the 0..100 scale.'),
+    fn('pauseVideos',         '([{name=, key=, tag=}])',             'Pause the playing videos, optionally filtered by name, key and tag (preserves position; resume by re-issuing playVideoFile).'),
+    fn('stopVideos',          '([{name=, key=, tag=}])',             'Stop and remove the videos, optionally filtered by name, key and tag.'),
     // Toolbar / button APIs — operate on the existing ButtonNode tree.
     fn('showToolBar',         '(name) → bool',                       'Enable a toolbar group so the button strip renders it. False when no toolbar of that name exists.'),
     fn('hideToolBar',         '(name) → bool',                       'Disable a toolbar group so the button strip hides it. False when no toolbar of that name exists.'),

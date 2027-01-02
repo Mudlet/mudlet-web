@@ -24,6 +24,19 @@ describe('window API matches desktop (#380)', () => {
 
   const all = (expr: string) => env.run(`return P(${expr})`);
 
+  it('a window made again by a handler while it is deleted keeps what the handler gave it', () => {
+    env.run('openUserWindow("uw")');
+    const colors = (env.api as unknown as { windowCommandColors: Map<string, unknown> }).windowCommandColors;
+    env.session.windows.setVideo('uw', {
+      element: {} as HTMLVideoElement,
+      attached: () => {},
+      lost: () => { env.run('openUserWindow("uw")'); colors.set('uw', { bg: [1, 2, 3] }); },
+    });
+    env.run('deleteMiniConsole("uw")');
+    expect(env.api.windows.has('uw')).toBe(true);
+    expect(colors.has('uw')).toBe(true);
+  });
+
   describe('a createBuffer buffer takes the window functions', () => {
     beforeEach(() => env.run('createBuffer("bf")'));
 

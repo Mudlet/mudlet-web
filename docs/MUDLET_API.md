@@ -338,9 +338,9 @@ Mudlet Web-specific extras (not on the wiki): `getMapMode`/`setMapMode("viewing"
 | `getPackages()` | ✅ | JS-exposed |
 | `getPackageInfo(name [, key])` | ✅ | Merged table: manifest fields (name/title/author/version/description/created/icon/installed) overlaid with `setPackageInfo` overrides; single-key form returns `""` when absent |
 | `getPausedMusic()` / `getPausedSounds()` | ✅ | Always empty — Mudlet Web's Web Audio backend stops rather than pauses sources, so nothing sits paused (kept for parity) |
-| `getPausedVideos()` | ✅ | Lists genuinely-paused `<video>` elements (`element.paused`), optionally name-filtered. 1-indexed `{name, path, volume}` |
+| `getPausedVideos([{name=, key=, tag=}])` | ✅ | The script's paused videos that match every field given. 1-indexed `{name, path, key, tag, volume}` |
 | `getPlayingMusic()` | ✅ | Sister of `getPlayingSounds` for the music channel; 1-indexed `{name, key, tag, volume}` |
-| `getPlayingVideos()` | ✅ | Currently-playing `<video>` elements, optionally name-filtered. 1-indexed `{name, path, volume}` |
+| `getPlayingVideos([{name=, key=, tag=}])` | ✅ | The script's playing videos that match every field given. 1-indexed `{name, path, key, tag, volume}` |
 | `getPlayingSounds([filter])` | ✅ | 1-based array of `{name, key, tag, volume, priority}`; optional name/key/tag/priority filter; lists only media the Lua API started (not MSP/GMCP) |
 | `getProfileName()` | ✅ | JS-exposed |
 | `getServerEncoding()` / `setServerEncoding(name)` / `getServerEncodingsList()` | ✅ | Exposes `MudClient`'s CHARSET (RFC 2066) decoder. `getServerEncoding` → current IANA name (default "utf-8"); `setServerEncoding` validates via `normalizeCharsetName` and swaps the `TextDecoder` (false when unsupported); `getServerEncodingsList` → 1-indexed `SUPPORTED_SERVER_ENCODINGS` (UTF-8, ISO-8859-x, Windows-125x, KOI8-R/U) |
@@ -357,15 +357,15 @@ Mudlet Web-specific extras (not on the wiki): `getMapMode`/`setMapMode("viewing"
 | `openWebPage(url)` | ✅ | Routes to `openUrl` |
 | `playMusicFile(path \| {…})` | ✅ | `SoundManager` (Web Audio + VFS or http(s) URL) |
 | `playSoundFile(path \| {…})` | ✅ | `SoundManager` |
-| `playVideoFile(path \| {…})` | ✅ | `VideoManager`; absolutely-positioned `<video>` on the main viewport. `loops=-1` plays indefinitely. Fires `sysMediaFinished(name, path)` on natural end |
+| `playVideoFile({name=, url=, key=, …})` | ✅ | `VideoManager`. Shown in the label its `key` names, or else the text window or miniconsole of that name, as Mudlet's `setupVideoOutput` does; a hidden one is shown. `close=true` hides the label again at the end. Without such a place it is laid over the main viewport, which desktop doesn't do. `start`, `finish`, `loops` (`-1` forever), `tag`, `continue` and `stream` work as on desktop: another video with the same `key` replaces the first, the same one plays on, and a paused one resumes. Not yet: `fadein`/`fadeout` and `priority`. Raises `sysMediaStarted` and `sysMediaFinished` with the key and tag |
 | `pauseMusic([channel])` | ✅ | Web Audio can't truly pause — fades out + stops matching music sources (optionally tag-filtered), mirroring `pauseSounds`. Re-trigger `playMusicFile` to "resume" |
 | `pauseSounds([channel])` | ✅ | Web Audio source nodes can't truly pause — stops sources (optionally tag-filtered). Re-trigger `playSoundFile` to "resume" |
-| `pauseVideos()` | ✅ | Pauses every active `<video>` element |
+| `pauseVideos([{name=, key=, tag=}])` | ✅ | Pauses the script's videos that match every field given; `playVideoFile` of the same one resumes it |
 | `pumpEvents([durationMs])` | ✅ | (Mudlet 5.0) Test mode only, as on desktop: delivers due timers for up to `durationMs` (default 50, max 30000) via `__mudlet_pump`. (nil, errMsg) outside test mode |
-| `purgeMediaCache()` | ✅ | Drops every decoded-audio buffer; active playback unaffected |
+| `purgeMediaCache()` | ✅ | Stops every sound, music track and video, drops the decoded-audio buffers and deletes the profile's `media/` folder |
 | `rearmLazyGlobals()` | ✅ | (Mudlet 5.1) Test mode only. Mudlet Web always sets `matches`/`multimatches`/`line` up front (desktop with `lazyCaptureGlobals` off), so it answers `false` |
 | `receiveMSP(payload)` | ✅ | Parses the payload through a fresh `MspParser` and re-emits each `!!SOUND`/`!!MUSIC` command as a `msp` session event, so `ScriptingEngine.handleMspCommand` plays it through `SoundManager`. Returns true when ≥1 command parsed |
-| GMCP media protocol (`Client.Media.Play`/`Load`/`Stop`/`Default`) | ✅ | Mudlet's `TMedia` MediaProtocolGMCP. We advertise `Client.Media 1` in `Core.Supports.Set`; `ScriptingEngine.handleClientMedia` resolves the `name` (+ optional `url` base, or the `Client.Media.Default` url) through the shared `media/` VFS cache and plays it via `SoundManager` on the `game` mute gate. Supports `type` (sound/music), `volume`, `loops`, `key`, `tag`, `fadein`/`fadeout`, `start`, and music `continue`. Not yet mapped: `priority`, `finish`, name wildcards; `Stop` filters sounds only by all-stop (music honours name/key/tag/fadeout) |
+| GMCP media protocol (`Client.Media.Play`/`Load`/`Stop`/`Default`) | ✅ | Mudlet's `TMedia` MediaProtocolGMCP. We advertise `Client.Media 2` in `Core.Supports.Set`; `ScriptingEngine.handleClientMedia` resolves the `name` (+ optional `url` base, or the `Client.Media.Default` url) through the shared `media/` VFS cache and plays it via `SoundManager` on the `game` mute gate. A `type` of `video` plays in the label or window its `key` names, through `VideoManager`, and is not played without one; `stream: true` plays it from its address instead of downloading it. Supports `type` (sound/music/video), `volume`, `loops`, `key`, `tag`, `fadein`/`fadeout`, `start`, and music `continue`. `Stop` and `Pause` go by `name`, `key` and `tag` for sounds, music and videos alike. Not yet mapped: name wildcards, and for videos `priority`, `fadein` and `fadeout` |
 | `registerAnonymousEventHandler(event, fn)` | ✅ | Other.lua override tracks IDs in `handlerIdsToHandlers` |
 | `registerNamedEventHandler(name, event, code)` | ✅ | IDManager.lua |
 | `reloadModule(name)` | ✅ | JS-exposed |
@@ -387,7 +387,7 @@ Mudlet Web-specific extras (not on the wiki): `getMapMode`/`setMapMode("viewing"
 | `stopMusic([channel])` | ✅ | `SoundManager` |
 | `stopNamedEventHandler(name)` | ✅ | IDManager.lua |
 | `stopSounds([filter])` | ✅ | Table or ordered `(name, key, tag, priority, fadeaway, fadeout)` filter; priority is a ceiling; no filter stops every sound |
-| `stopVideos()` | ✅ | Removes every active `<video>` element; revokes blob: URLs |
+| `stopVideos([{name=, key=, tag=}])` | ✅ | Stops and removes the script's videos that match every field given, raising `sysMediaFinished` for each |
 | `timeframe(s)` | ✅ | Other.lua humanises seconds |
 | `translateTable(t)` | ✅ | Other.lua |
 | `uninstallModule(name)` | ✅ | JS-exposed |
@@ -1103,7 +1103,7 @@ Reconciled against the authoritative [Mudlet Event Engine](https://wiki.mudlet.o
 | `sysSTTError` | ✅ | (Mudlet 5.1) Raised with the refusal when an `stt.*` call needs the engine Mudlet Web doesn't have — see Speech to Text Functions |
 | `sysSTTResult` / `sysSTTPartialResult` / `sysSTTWords` / `sysSTTStateChanged` / `sysSTTCapabilitiesChanged` / `sysSTTHandover` | ❌ | (Mudlet 5.1) No recogniser, so nothing to report |
 | `sysPathChanged` | ✅ | VFS mutation of a watched path — arg: path |
-| `sysMediaFinished` | ✅ | Sound/music/video source ended or stopped — args: name, path |
+| `sysMediaFinished` | ✅ | Sound/music/video source ended or stopped — args: name, path, type, key, tag |
 | `sysSettingChanged` | ✅ | Desktop's list only: `compactInputLine`, `mapperPanelVisible`, `enableClosedCaption`, `advertiseScreenReader`, `announceIncomingText`, `accessibleLabels`, `muteMediaAPI`, `muteMediaGame` — args: getConfig key, new boolean; raised only when the value changed, from a script or the Settings UI alike. Plus `("main window font", family, size)` when the main console's font changes. Every other setting changes silently, as on desktop |
 | `sysSoundFinished` | ➖ | Not raised: desktop Mudlet raises only `sysMediaFinished` (the old name has no emitter in TMedia). |
 | `sysIrcMessage` | ❌ | No IRC client in Mudlet Web; nothing fires it (no stub needed — events don't break callers when never raised) |

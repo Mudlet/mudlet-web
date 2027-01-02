@@ -77,6 +77,13 @@
     object-position: var(--mudlet-qt-image-position, center);
 }
 
+/* A video fills the label, over whatever else it shows. */
+.label-video {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
 /* Qt clips the background and border-image to a border-radius but not `image`
    (QRenderRule::setClip is released before drawImage), so on a label that has
    one the clipping moves from the label to a box around everything else. That

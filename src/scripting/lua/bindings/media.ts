@@ -1,4 +1,5 @@
 import type { TtsManager } from '../../../ui/tts/TtsManager';
+import { videoStreamUrl, type VideoFilter } from '../../../ui/video/VideoManager';
 import { canonicalMediaDirection } from '../../../ui/sound/mediaDirection';
 import type { BindingContext } from './context';
 
@@ -196,12 +197,13 @@ export function installSoundBindings(ctx: BindingContext): void {
         const o = detachOpts(t);
         return sounds.preload(String(o.name ?? ''));
     });
-    // Mudlet purgeMediaCache() — stop every sound and music track (each
-    // raising sysMediaFinished), drop the decoded buffers, and delete the
+    // Mudlet purgeMediaCache() — stop every sound, music track and video (each
+    // raising sysMediaFinished), drop the buffers held for them, and delete the
     // profile's media/ directory, where every downloaded file was cached
     // (TMedia::purgeMediaCache).
     lua.global.set('purgeMediaCache', () => {
         sounds.purgeCache();
+        api.videos.purgeCache();
         const vfs = ctx.vfs;
         const dir = vfs ? `${vfs.profilePath}/media` : null;
         if (vfs && dir && vfs.exists(dir)) {
@@ -213,18 +215,30 @@ export function installSoundBindings(ctx: BindingContext): void {
 
 /**
  * Mudlet playVideoFile / pauseVideos / stopVideos.
- * Same VFS-or-URL loader as sounds; videos mount on the main viewport.
- * playVideoFile{name=..., ...} (table form only, as in Mudlet).
+ * Same VFS-or-URL loader as sounds. A video shows in the label or window its
+ * `key` names, or over the main viewport. Table form only, as in Mudlet.
  */
 export function installVideoBindings({ lua, api }: BindingContext): void {
     const videos = api.videos;
+    const filterOf = (t: unknown): VideoFilter => {
+        const o = detachOpts(t);
+        return { name: strOpt(o.name), key: strOpt(o.key), tag: strOpt(o.tag), origin: 'api' };
+    };
 
     lua.global.set('__playVideoFile', (t: unknown) => {
         const o = detachOpts(t);
-        const path = String(o.name ?? '');
+        const url = o.stream === true ? strOpt(o.url) : undefined;
+        const name = String(o.name ?? url ?? '');
+        const path = url && o.name ? videoStreamUrl(url, name) : name;
         if (!path) return true;
         void videos.play(path, {
-            name: path,
+            name,
+            key: strOpt(o.key),
+            tag: strOpt(o.tag),
+            start: numOpt(o.start),
+            finish: numOpt(o.finish),
+            continue: o.continue !== false,
+            close: o.close === true,
             volume: numOpt(o.volume),
             loops: numOpt(o.loops),
             width: strOpt(o.width),
@@ -245,19 +259,13 @@ export function installVideoBindings({ lua, api }: BindingContext): void {
         void videos.preload(path);
         return true;
     });
-    lua.global.set('pauseVideos', () => { videos.pauseAll(); });
-    lua.global.set('stopVideos',  () => { videos.stopAll(); });
+    lua.global.set('pauseVideos', (t?: unknown) => { videos.pause(filterOf(t)); });
+    lua.global.set('stopVideos',  (t?: unknown) => { videos.stop(filterOf(t)); });
     // getPlayingVideos / getPausedVideos — list active <video> elements by
-    // their play state, optionally filtered by name. Returns 0-indexed JS
-    // arrays of {name, path, volume}; Bridge.lua re-indexes to 1-based.
-    lua.global.set('__getPlayingVideos', (t?: unknown) => {
-        const o = detachOpts(t);
-        return videos.getByState(false, { name: strOpt(o.name) });
-    });
-    lua.global.set('__getPausedVideos', (t?: unknown) => {
-        const o = detachOpts(t);
-        return videos.getByState(true, { name: strOpt(o.name) });
-    });
+    // their play state, optionally filtered. Returns 0-indexed JS arrays of
+    // {name, path, key, tag, volume}; Bridge.lua re-indexes to 1-based.
+    lua.global.set('__getPlayingVideos', (t?: unknown) => videos.getByState(false, filterOf(t)));
+    lua.global.set('__getPausedVideos', (t?: unknown) => videos.getByState(true, filterOf(t)));
 }
 
 /**
