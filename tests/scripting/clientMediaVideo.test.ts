@@ -89,8 +89,10 @@ describe('GMCP Client.Media video', () => {
     for (const url of ['file:///etc/', 'javascript:alert(1)//', 'not a url']) {
       await media('play', { type: 'video', name: 'a.mp4', key: 'tv', url, stream: true });
     }
-    await media('play', { type: 'video', name: 'a.mp4', key: 'tv', url: 'https://example.invalid/', stream: true, volume: 0 });
     expect(play).toHaveBeenCalledOnce();
+    // No volume means "only fetch" for a file; a stream has nothing to fetch.
+    await media('play', { type: 'video', name: 'a.mp4', key: 'tv', url: 'https://example.invalid/', stream: true, volume: 0 });
+    expect(play).toHaveBeenCalledTimes(2);
     expect(resolve).not.toHaveBeenCalled();
   });
 

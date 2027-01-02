@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { MudSession } from '../../src/mud/MudSession';
 import { VideoManager, type VideoSurface } from '../../src/ui/video/VideoManager';
 
 // What desktop's TMedia does with a video: which one a request means, where it
@@ -213,5 +214,96 @@ describe('VideoManager: how much of it is played', () => {
     videos(tv.el)[0].dispatchEvent(new Event('error'));
     expect(told.at(-1)).toMatch(/^finished a\.mp4/);
     expect(tv.hidden).toBe(true);
+  });
+});
+
+describe('VideoManager: what happens in between', () => {
+  /** With the real labels and windows, which end the video another one replaces. */
+  const real = () => {
+    const session = new MudSession();
+    session.labels.create('tv', { x: 0, y: 0, width: 10, height: 10, fillBackground: true });
+    session.windows.open('uw', { title: 'uw', kind: 'text' });
+    mgr.setSurfaceFinder(key => session.videoSurface(key));
+    return session;
+  };
+
+  it('a stop reaches a video that is still being read', async () => {
+    mgr.setLoader(async () => new ArrayBuffer(8));
+    const tv = surface('tv');
+    const started = mgr.play('/a.mp4', { name: 'a.mp4', key: 'tv' });
+    const other = mgr.play('/b.mp4', { name: 'b.mp4' });
+    mgr.stop({ key: 'tv' });
+    expect([await started, await other]).toEqual([false, true]);
+    expect(videos(tv.el)).toHaveLength(0);
+    expect(told.filter(t => t.includes('a.mp4'))).toEqual([]);
+  });
+
+  it('the last of two videos asked for with one key is the one that plays', async () => {
+    const give: Record<string, () => void> = {};
+    mgr.setLoader(path => new Promise(done => { give[path] = () => done(new ArrayBuffer(8)); }));
+    const tv = surface('tv');
+    const first = mgr.play('/a.mp4', { name: 'a.mp4', key: 'tv' });
+    const second = mgr.play('/b.mp4', { name: 'b.mp4', key: 'tv' });
+    give['/b.mp4']();
+    await second;
+    give['/a.mp4']();
+    expect(await first).toBe(false);
+    expect(mgr.getByState(false).map(v => v.name)).toEqual(['b.mp4']);
+    expect(videos(tv.el).filter(v => !v.paused)).toHaveLength(1);
+  });
+
+  it('shows a label again that the replaced video closes', async () => {
+    const session = real();
+    await mgr.play(URL_A, { name: 'a.mp4', key: 'tv', close: true });
+    await mgr.play(URL_B, game('b.mp4', { key: 'tv' }));
+    expect(mgr.getByState(false).map(v => v.name)).toEqual(['b.mp4']);
+    expect(session.labels.get('tv')?.visible).toBe(true);
+  });
+
+  it('plays nothing that a handler for the replaced video ended', async () => {
+    const session = real();
+    await mgr.play(URL_A, { name: 'a.mp4', key: 'uw' });
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play');
+    mgr.onEnded = file => { told.push(`finished ${file}`); session.windows.close('uw'); };
+    told = [];
+    expect(await mgr.play(URL_B, game('b.mp4', { key: 'uw' }))).toBe(false);
+    expect(play).not.toHaveBeenCalled();
+    expect(told).toEqual(['finished a.mp4', 'finished b.mp4']);
+    play.mockRestore();
+  });
+
+  it('a handler that starts a video of its own leaves one playing', async () => {
+    real();
+    let turns = 0;
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    mgr.onEnded = () => { if (++turns < 20) void mgr.play(URL_A, game('a.mp4', { key: 'tv' })); };
+    await mgr.play(URL_B, game('b.mp4', { key: 'tv' }));
+    expect(turns).toBeLessThan(4);
+    expect(mgr.getByState(false)).toHaveLength(1);
+  });
+
+  it('plays a video the browser had blocked when it is asked for again', async () => {
+    const tv = surface('tv');
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValueOnce(new DOMException('', 'NotAllowedError'));
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    expect(told).toEqual([]);
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    expect(videos(tv.el)).toHaveLength(1);
+    expect(videos(tv.el)[0].paused).toBe(false);
+    expect(told).toEqual([`started a.mp4 ${URL_A} tv `]);
+    play.mockRestore();
+  });
+
+  it('counts a pass once when `finish` is the end of the file', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv', finish: 5000, loops: 2 }));
+    const el = videos(tv.el)[0];
+    Object.defineProperty(el, 'ended', { configurable: true, get: () => el.currentTime >= 5 });
+    reach(el, 5);
+    el.dispatchEvent(new Event('ended'));
+    expect(mgr.getByState(false)).toHaveLength(1);
+    reach(el, 5);
+    el.dispatchEvent(new Event('ended'));
+    expect(videos(tv.el)).toHaveLength(0);
   });
 });

@@ -1232,11 +1232,6 @@ export class MudSession {
 
     get destroyed(): boolean { return this._destroyed; }
 
-    /** Release resources that live outside the JS heap. In-memory state (maps,
-     *  arrays, sub-managers) is reclaimed by GC once the instance is dropped, so
-     *  this only handles the three things that don't self-clean: the WebSocket
-     *  (via `teardownClient`), Web Audio nodes, and any EventBus
-     *  listeners with an AbortSignal cleanup still pending. Idempotent. */
     /** Where a video with this `key` is shown: in the label of that name, or
      *  else in the window (TMainConsole::setupVideoOutput). */
     videoSurface(key: string): VideoSurface | null {
@@ -1255,6 +1250,11 @@ export class MudSession {
         };
     }
 
+    /** Release resources that live outside the JS heap. In-memory state (maps,
+     *  arrays, sub-managers) is reclaimed by GC once the instance is dropped, so
+     *  this only handles the three things that don't self-clean: the WebSocket
+     *  (via `teardownClient`), Web Audio nodes, and any EventBus
+     *  listeners with an AbortSignal cleanup still pending. Idempotent. */
     destroy(): void {
         if (this._destroyed) return;
         this._destroyed = true;

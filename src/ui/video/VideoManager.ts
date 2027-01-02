@@ -65,13 +65,17 @@ export interface PlayVideoOptions {
     origin?: MediaOrigin;
 }
 
-interface ActiveVideo extends SurfaceVideo {
+/** What a filter goes by. */
+interface VideoIdentity {
     name: string;
     /** Original path/URL the video was played from (for getPlayingVideos). */
     path: string;
     key: string;
     tag: string;
     origin: MediaOrigin;
+}
+
+interface ActiveVideo extends VideoIdentity, SurfaceVideo {
     objectUrl: string | null;
     surface: VideoSurface | null;
     opts: PlayVideoOptions;
@@ -79,6 +83,8 @@ interface ActiveVideo extends SurfaceVideo {
     passes: number;
     /** Paused by a script or the game, and not by the browser. */
     held: boolean;
+    /** Whether scripts were told that it started. */
+    started: boolean;
 }
 
 /** The address a video is streamed from, or null for one that is not http(s).
@@ -97,7 +103,7 @@ const isUrl = (path: string) => /^https?:|^data:|^blob:/.test(path);
 /** A script's 0..100 as the element's 0..1. */
 const elementVolume = (volume = 50) => Math.max(0, Math.min(1, volume / 100));
 
-function matches(v: ActiveVideo, f: VideoFilter): boolean {
+function matches(v: VideoIdentity, f: VideoFilter): boolean {
     if (f.origin && v.origin !== f.origin) return false;
     if (f.name && v.name !== f.name && v.path !== f.name && baseName(v.path) !== f.name) return false;
     if (f.key && v.key !== f.key) return false;
@@ -121,11 +127,12 @@ export class VideoManager {
      * still reports what the script asked for.
      */
     private muted: Record<MediaOrigin, boolean> = { api: false, game: false };
-    /** Bumped by every {@link stopAll}. `play()` awaits a fetch before it can
-     *  build the element, and a profile close inside that window would mount a
-     *  video after teardown already cleared them — the sound-side twin is
-     *  `SoundManager`'s epoch. */
-    private epoch = 0;
+    /** Videos whose file `play()` is still reading. A stop or a teardown in
+     *  that time takes them out, and then they are not played. */
+    private pending = new Set<VideoIdentity>();
+    /** While a video is being put in its place: those that ended for it. Their
+     *  handlers run once it is there, and can start and stop videos freely. */
+    private endedMeanwhile: ActiveVideo[] | null = null;
     /** Set by {@link destroy} — permanent, unlike an epoch bump. */
     private destroyed = false;
     /** Fires once the element has actually begun playing — mirrors Mudlet's
@@ -188,34 +195,50 @@ export class VideoManager {
         const name = opts.name || path;
         const { key = '', tag = '', origin = 'api' } = opts;
         if (this.resume({ name, key, tag, origin })) return true;
-        const epoch = this.epoch;
+        const request: VideoIdentity = { name, path, key, tag, origin };
+        if (key) this.cancelPending({ key, origin });
 
         let blob: Blob | null = null;
         if (!isUrl(path)) {
+            this.pending.add(request);
             const buf = this.prefetched.get(path) ?? await this.loader?.(path) ?? null;
-            if (!buf) return false;
+            if (!this.pending.delete(request) || !buf) return false;
             blob = new Blob([buf as BlobPart], { type: 'video/mp4' });
         }
-        // Teardown during the fetch above: the stop pass has already run, so an
-        // element mounted now would play on with nothing tracking it.
-        if (this.destroyed || this.epoch !== epoch) return false;
 
-        for (const v of this.list({ key, origin })) {
-            if (v.path === path && v.key === key) {
-                if (opts.continue !== false) {
-                    v.element.volume = elementVolume(opts.volume);
-                    return true;
-                }
-                this.end(v);
-            } else if (key) {
-                // Another video for the same place.
-                this.end(v);
-            }
+        const same = this.list({ key, origin }).find(v => v.path === path && v.key === key);
+        if (same && opts.continue !== false) {
+            same.element.volume = elementVolume(opts.volume);
+            // Still paused when the browser wanted a click first.
+            if (same.element.paused) await this.begin(same);
+            return true;
         }
 
+        const ended: ActiveVideo[] = [];
+        const outer = this.endedMeanwhile;
+        this.endedMeanwhile = ended;
+        let v: ActiveVideo | null;
+        try {
+            if (same) this.end(same);
+            // Another video for the same place.
+            if (key) this.stop({ key, origin });
+            v = this.mount(request, opts, blob);
+        } finally {
+            this.endedMeanwhile = outer;
+        }
+        for (const old of ended) this.announceEnd(old);
+        if (!v || !this.active.has(v)) return false;
+        this.onMediaCaption?.({ kind: 'video', name, key, caption: opts.caption, action: 'plays' });
+        await this.begin(v);
+        return true;
+    }
+
+    /** Makes the element and puts it in its place, or null if there is none. */
+    private mount(request: VideoIdentity, opts: PlayVideoOptions, blob: Blob | null): ActiveVideo | null {
+        const { path, key, origin } = request;
         const surface = key ? this.findSurface?.(key) ?? null : null;
         const mount = surface || origin === 'game' ? null : this.getMount?.() ?? null;
-        if (!surface && !mount) return false;
+        if (!surface && !mount) return null;
 
         const objectUrl = blob && URL.createObjectURL(blob);
         const el = document.createElement('video');
@@ -238,9 +261,9 @@ export class VideoManager {
 
         const loops = opts.loops ?? 1;
         const v: ActiveVideo = {
-            name, path, key, tag, origin, opts, surface, objectUrl, element: el, held: false,
+            ...request, opts, surface, objectUrl, element: el, held: false, started: false,
             passes: loops < 0 ? Infinity : Math.max(1, loops),
-            attached: () => { if (this.active.has(v) && !v.held && el.paused) el.play().catch(() => {}); },
+            attached: () => { if (!v.held && el.paused) void this.begin(v); },
             lost: () => { this.end(v); },
         };
         const start = Math.max(0, opts.start ?? 0) / 1000;
@@ -248,10 +271,11 @@ export class VideoManager {
         const passOver = () => {
             if (--v.passes <= 0) { this.end(v); return; }
             el.currentTime = start;
-            void el.play();
+            void this.begin(v);
         };
         if (start > 0) el.addEventListener('loadedmetadata', () => { el.currentTime = start; }, { once: true });
-        if (finish > start) el.addEventListener('timeupdate', () => { if (el.currentTime >= finish) passOver(); });
+        // At the end of the file, `ended` comes as well and counts the pass.
+        if (finish > start) el.addEventListener('timeupdate', () => { if (!el.ended && el.currentTime >= finish) passOver(); });
         el.addEventListener('ended', passOver);
         // Desktop ends a file it cannot play too: a script may wait for the end.
         el.addEventListener('error', () => { this.end(v); });
@@ -259,18 +283,25 @@ export class VideoManager {
         this.active.add(v);
         if (surface) surface.attach(v);
         else mount!.appendChild(el);
-        this.onMediaCaption?.({ kind: 'video', name, key, caption: opts.caption, action: 'plays' });
+        return v;
+    }
+
+    /** Plays the element, and tells scripts the first time it does. */
+    private async begin(v: ActiveVideo): Promise<void> {
+        if (!this.active.has(v)) return;
         try {
-            await el.play();
-            // A stop landing inside el.play() detached this element already;
-            // announcing a start for it would be a lie.
-            if (this.active.has(v)) this.onStarted?.(baseName(name), path, key, tag);
+            await v.element.play();
         } catch {
-            // Autoplay may be blocked by user-gesture policy; the element still
-            // exists and the user can recover via pause/resume scripts. No
-            // sysMediaStarted is raised — nothing started.
+            // Autoplay may be blocked by user-gesture policy. The element stays,
+            // and playing the same video again starts it. No sysMediaStarted is
+            // raised — nothing started.
+            return;
         }
-        return true;
+        // A stop landing inside play() detached the element already; announcing
+        // a start for it would be a lie.
+        if (v.started || !this.active.has(v)) return;
+        v.started = true;
+        this.onStarted?.(baseName(v.name), v.path, v.key, v.tag);
     }
 
     /** Plays on what was paused and the request names, by at least one field.
@@ -280,7 +311,7 @@ export class VideoManager {
         const paused = this.list(request).filter(v => v.held);
         for (const v of paused) {
             v.held = false;
-            v.element.play().catch(() => {});
+            void this.begin(v);
         }
         return paused.length > 0;
     }
@@ -293,6 +324,7 @@ export class VideoManager {
     }
 
     stop(filter: VideoFilter = {}): void {
+        this.cancelPending(filter);
         for (const v of this.list(filter)) this.end(v);
     }
 
@@ -312,8 +344,12 @@ export class VideoManager {
 
     /** Takes every video away and tells nobody: for teardown. */
     stopAll(): void {
-        this.epoch++;
+        this.pending.clear();
         for (const v of this.list()) this.remove(v);
+    }
+
+    private cancelPending(filter: VideoFilter): void {
+        for (const p of this.pending) if (matches(p, filter)) this.pending.delete(p);
     }
 
     private list(filter: VideoFilter = {}): ActiveVideo[] {
@@ -324,6 +360,11 @@ export class VideoManager {
     private end(v: ActiveVideo): void {
         if (!this.remove(v)) return;
         if (v.opts.close) v.surface?.hide?.();
+        if (this.endedMeanwhile) this.endedMeanwhile.push(v);
+        else this.announceEnd(v);
+    }
+
+    private announceEnd(v: ActiveVideo): void {
         this.onMediaCaption?.({ kind: 'video', name: v.name, key: v.key, caption: v.opts.caption, action: 'stops' });
         this.onEnded?.(baseName(v.name), v.path, v.key, v.tag);
     }

@@ -660,8 +660,9 @@ export class LabelManager {
         if (!lbl) return false;
         const old = lbl.video;
         lbl.video = video;
-        lbl.visible = true;
+        // First, as the old one may hide the label at its end.
         if (old !== video) old?.lost();
+        lbl.visible = true;
         this.notify(lbl.parent);
         return true;
     }

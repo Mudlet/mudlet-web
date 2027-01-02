@@ -3367,6 +3367,8 @@ export class ScriptingEngine implements EngineHost {
 
         // action === 'play'.
         if (type === 'video') {
+            // No volume means the file is only fetched, as on desktop.
+            if (num('volume') === 0) return;
             this.playGameVideo(resolved, name, { str, num, bool, tag: tagOf() });
             return;
         }
@@ -3410,15 +3412,13 @@ export class ScriptingEngine implements EngineHost {
         }
     }
 
-    /** Plays a Client.Media video, from its file or its address. One without a
-     *  volume to hear is only fetched, as on desktop. */
+    /** Plays a Client.Media video, from its file or its address. */
     private playGameVideo(path: string, name: string, { str, num, bool, tag }: {
         str: (k: string) => string;
         num: (k: string) => number | undefined;
         bool: (k: string) => boolean | undefined;
         tag: string | undefined;
     }): void {
-        if (num('volume') === 0) return;
         void this.session.videos.play(path, {
             name, tag, origin: 'game',
             key: str('key') || undefined,
