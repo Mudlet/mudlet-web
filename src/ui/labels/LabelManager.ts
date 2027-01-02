@@ -497,10 +497,11 @@ export class LabelManager {
         lbl.movie?.stop();
         lbl.hiddenMovie?.stop();
         this.labels.delete(name);
-        lbl.video?.lost();
         this.indexRemove(lbl.parent, name);
         this.overlayZ.forget(lbl.parent, 'labels', name);
         this.notify(lbl.parent);
+        // Last, as a script told of its end may make the label again.
+        lbl.video?.lost();
         return true;
     }
 

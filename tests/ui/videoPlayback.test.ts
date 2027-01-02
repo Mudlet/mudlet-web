@@ -169,6 +169,14 @@ describe('VideoManager: which video a request means', () => {
     expect(mgr.getByState(false)).toEqual([]);
   });
 
+  it('finds a streamed video by its name, which its address spells otherwise', async () => {
+    surface('tv');
+    await mgr.play('https://example.invalid/clips/a%20b.mp4', game('clips/a b.mp4', { key: 'tv' }));
+    const found = (name: string) => mgr.getByState(false, { name, origin: 'game' }).length;
+    expect(['clips/a b.mp4', 'a b.mp4'].map(found)).toEqual([1, 1]);
+    expect(['other/a b.mp4', 'b.mp4'].map(found)).toEqual([0, 0]);
+  });
+
   it('a stop for teardown tells nobody', async () => {
     surface('tv');
     await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
@@ -250,6 +258,19 @@ describe('VideoManager: what happens in between', () => {
     expect(await first).toBe(false);
     expect(mgr.getByState(false).map(v => v.name)).toEqual(['b.mp4']);
     expect(videos(tv.el).filter(v => !v.paused)).toHaveLength(1);
+  });
+
+  it('the video asked for last is the one that plays, also when it was only paused', async () => {
+    const tv = surface('tv');
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    mgr.pause({ key: 'tv' });
+    let read: (data: ArrayBuffer) => void = () => {};
+    mgr.setLoader(() => new Promise(done => { read = done; }));
+    const slow = mgr.play('/media/b.mp4', game('b.mp4', { key: 'tv' }));
+    await mgr.play(URL_A, game('a.mp4', { key: 'tv' }));
+    read(new ArrayBuffer(4));
+    expect(await slow).toBe(false);
+    expect(videos(tv.el).map(v => v.src)).toEqual([URL_A]);
   });
 
   it('shows a label again that the replaced video closes', async () => {

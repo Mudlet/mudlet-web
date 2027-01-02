@@ -90,6 +90,17 @@ describe('a video in a label', () => {
     labels.clearAll();
     expect(c.lost).toHaveBeenCalledOnce();
   });
+
+  it('leaves a label alone that a handler of its end makes again', async () => {
+    const v = video();
+    v.lost.mockImplementation(() => { labels.create('tv', box); });
+    labels.setVideo('tv', v);
+    await frame();
+    labels.destroy('tv');
+    await frame();
+    expect(labels.list('main').map(l => l.name)).toEqual(['tv']);
+    expect(label()).not.toBeNull();
+  });
 });
 
 describe('a video in a window', () => {
@@ -111,5 +122,25 @@ describe('a video in a window', () => {
     windows.close('uw');
     expect(v.lost).toHaveBeenCalledOnce();
     expect(windows.setVideo('uw', v)).toBe(false);
+  });
+
+  it('leaves a window alone that a handler of its end makes again', () => {
+    const windows = new WindowManager();
+    const open = () => windows.open('uw', { title: 'uw' } as Parameters<WindowManager['open']>[1]);
+    const order: string[] = [];
+    windows.onWindowClosed = () => { order.push('closed'); };
+    open();
+    const v = video();
+    v.lost.mockImplementation(() => {
+      open();
+      windows.registerViewport('uw', document.createElement('div'));
+      order.push('made again');
+    });
+    windows.setVideo('uw', v);
+    windows.close('uw');
+    expect(order).toEqual(['closed', 'made again']);
+    const next = video();
+    expect(windows.setVideo('uw', next)).toBe(true);
+    expect(next.attached).toHaveBeenCalledOnce();
   });
 });

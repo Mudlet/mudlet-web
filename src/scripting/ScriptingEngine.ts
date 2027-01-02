@@ -1,5 +1,5 @@
 import { flushSync } from 'react-dom';
-import { videoStreamUrl } from '../ui/video/VideoManager';
+import { videoStreamUrl, type PlayVideoOptions } from '../ui/video/VideoManager';
 import type {MudSession, ScriptLogSource, ScriptLogSourceKind} from '../mud/MudSession';
 import type { LogFormat } from '../logging/SessionLogger';
 import { MAP_WIDGET_ID } from '../ui/windows/types';
@@ -3336,12 +3336,29 @@ export class ScriptingEngine implements EngineHost {
             return;
         }
         const baseUrl = str('url') || this.gmcpMediaDefaultUrl || undefined;
+        const videoOpts = (): PlayVideoOptions => ({
+            name, tag: tagOf(), origin: 'game',
+            key: str('key') || undefined,
+            volume: num('volume'),
+            loops: num('loops'),
+            start: num('start'),
+            finish: num('finish'),
+            continue: bool('continue'),
+            close: bool('close'),
+            caption: str('caption') || undefined,
+        });
         if (type === 'video' && action === 'play' && bool('stream')) {
             // Played from its address as it arrives, and not kept.
             const base = baseUrl ?? this.defaultMediaLocation();
             const url = base ? videoStreamUrl(base, name) : null;
-            if (url) this.playGameVideo(url, name, { str, num, bool, tag: tagOf() });
+            if (url) void this.session.videos.play(url, videoOpts());
             else if (debug) console.debug(`[mudlet.gmcp] media cannot stream "${name}" from "${base ?? ''}"`);
+            return;
+        }
+        const find = () => this.resolveMediaFile(name, baseUrl, '[mudlet.gmcp] media', debug);
+        // No volume means the file is only fetched, as on desktop.
+        if (type === 'video' && action === 'play' && num('volume') !== 0) {
+            await this.session.videos.playFound(find, videoOpts());
             return;
         }
         // A Load is left alone while it downloads: given a volume, it would play.
@@ -3351,13 +3368,13 @@ export class ScriptingEngine implements EngineHost {
         if (pending) this.gmcpMediaDownloads.add(pending);
         let resolved: string | null;
         try {
-            resolved = await this.resolveMediaFile(name, baseUrl, '[mudlet.gmcp] media', debug);
+            resolved = await find();
         } finally {
             if (pending) this.gmcpMediaDownloads.delete(pending);
         }
         if (!resolved) return;
 
-        if (action === 'load') {
+        if (action === 'load' || type === 'video') {
             // Client.Media.Load — preload/cache only, don't play. A video is in
             // the cache by now; only a sound has anything to decode.
             if (type !== 'video') this.session.sounds.preload(resolved);
@@ -3366,12 +3383,6 @@ export class ScriptingEngine implements EngineHost {
         }
 
         // action === 'play'.
-        if (type === 'video') {
-            // No volume means the file is only fetched, as on desktop.
-            if (num('volume') === 0) return;
-            this.playGameVideo(resolved, name, { str, num, bool, tag: tagOf() });
-            return;
-        }
         const opts: PlayMusicOptions = { name: resolved, origin: 'game' };
         const volume = num('volume');
         if (volume !== undefined) opts.volume = volume;
@@ -3410,26 +3421,6 @@ export class ScriptingEngine implements EngineHost {
             if (debug) console.debug('[mudlet.gmcp] media playSound', opts);
             void this.session.sounds.playSound(opts);
         }
-    }
-
-    /** Plays a Client.Media video, from its file or its address. */
-    private playGameVideo(path: string, name: string, { str, num, bool, tag }: {
-        str: (k: string) => string;
-        num: (k: string) => number | undefined;
-        bool: (k: string) => boolean | undefined;
-        tag: string | undefined;
-    }): void {
-        void this.session.videos.play(path, {
-            name, tag, origin: 'game',
-            key: str('key') || undefined,
-            volume: num('volume'),
-            loops: num('loops'),
-            start: num('start'),
-            finish: num('finish'),
-            continue: bool('continue'),
-            close: bool('close'),
-            caption: str('caption') || undefined,
-        });
     }
 
     /** Mudlet's `cTelnet::postMessage`: a client notice on the main console,

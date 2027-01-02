@@ -690,12 +690,6 @@ export class WindowManager {
         video.attached();
     }
 
-    private loseVideo(id: string): void {
-        const video = this.videos.get(id);
-        this.videos.delete(id);
-        video?.lost();
-    }
-
     getViewport(id: string): HTMLElement | undefined {
         return this.viewports.get(id);
     }
@@ -3617,7 +3611,8 @@ export class WindowManager {
             if (parentId) this.overlayZ.forget(parentId, 'windows', id);
         }
         this.windows.delete(id);
-        this.loseVideo(id);
+        const video = this.videos.get(id);
+        this.videos.delete(id);
         this.controls.delete(id);
         this.elements.delete(id);
         this.lineBuffers.delete(id);
@@ -3640,6 +3635,8 @@ export class WindowManager {
         this.notify();
         // A main command line placed in it goes back to the footer row.
         this.mainCommandLine.containerGone(id);
+        // Last, as a script told of its end may open the window again.
+        video?.lost();
     }
 
     clearAll(): void {
@@ -3651,7 +3648,8 @@ export class WindowManager {
             this.consoleRegistry?.delete(id);
         }
         this.windows.clear();
-        for (const id of Array.from(this.videos.keys())) this.loseVideo(id);
+        const videos = Array.from(this.videos.values());
+        this.videos.clear();
         this.miniConsoles.clear();
         this.frameTabs.clear();
         this.mxpFrameIds.clear();
@@ -3659,6 +3657,7 @@ export class WindowManager {
         this.cmdLineState.clear();
         this.cmdLineValueProbes.clear();
         this.notify();
+        for (const video of videos) video.lost();
     }
 
     hide(id: string): void {

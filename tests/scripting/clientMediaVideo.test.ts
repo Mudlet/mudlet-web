@@ -138,6 +138,51 @@ describe('GMCP Client.Media video', () => {
     expect(stop).toHaveBeenCalledOnce();
     expect(pause).toHaveBeenCalledOnce();
   });
+
+  describe('while a video is being downloaded', () => {
+    const files: Record<string, (path: string | null) => void> = {};
+    beforeEach(() => {
+      play.mockRestore();
+      resolve.mockImplementation(((name: string) => new Promise(done => { files[name] = done; })) as never);
+      session.videos.setLoader(async () => new ArrayBuffer(4));
+    });
+    const shown: string[] = [];
+    beforeEach(() => {
+      shown.length = 0;
+      vi.spyOn(session.videos as unknown as { mount: (r: { name: string }) => null }, 'mount')
+        .mockImplementation(({ name }) => { shown.push(name); return null; });
+    });
+    const ask = (name: string, key = 'tv') => media('play', { type: 'video', name, key });
+
+    it('a stop or the end of all media reaches it', async () => {
+      for (const stop of [{ type: 'video', key: 'tv' }, { name: 'a.mp4' }, {}]) {
+        const asked = ask('a.mp4');
+        await media('stop', stop);
+        files['a.mp4'](FILE);
+        await asked;
+      }
+      expect(shown).toEqual([]);
+    });
+
+    it('a stop for another video or for sounds does not', async () => {
+      const asked = ask('a.mp4');
+      await media('stop', { type: 'video', key: 'other' });
+      await media('stop', { type: 'sound' });
+      files['a.mp4'](FILE);
+      await asked;
+      expect(shown).toEqual(['a.mp4']);
+    });
+
+    it('the last one asked for with a key plays, whichever arrives first', async () => {
+      const first = ask('a.mp4');
+      const second = ask('b.mp4');
+      files['b.mp4']('/profiles/p/media/b.mp4');
+      await second;
+      files['a.mp4'](FILE);
+      await first;
+      expect(shown).toEqual(['b.mp4']);
+    });
+  });
 });
 
 describe('where the key of a video leads', () => {

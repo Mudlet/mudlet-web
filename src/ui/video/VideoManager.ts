@@ -103,9 +103,12 @@ const isUrl = (path: string) => /^https?:|^data:|^blob:/.test(path);
 /** A script's 0..100 as the element's 0..1. */
 const elementVolume = (volume = 50) => Math.max(0, Math.min(1, volume / 100));
 
+/** A name matches whole, or as the bare file name of either, as on desktop. The
+ *  address of a stream spells some names otherwise. */
 function matches(v: VideoIdentity, f: VideoFilter): boolean {
     if (f.origin && v.origin !== f.origin) return false;
-    if (f.name && v.name !== f.name && v.path !== f.name && baseName(v.path) !== f.name) return false;
+    if (f.name && v.name !== f.name && v.path !== f.name
+        && baseName(v.name) !== f.name && baseName(v.path) !== f.name) return false;
     if (f.key && v.key !== f.key) return false;
     return !f.tag || v.tag === f.tag;
 }
@@ -127,7 +130,7 @@ export class VideoManager {
      * still reports what the script asked for.
      */
     private muted: Record<MediaOrigin, boolean> = { api: false, game: false };
-    /** Videos whose file `play()` is still reading. A stop or a teardown in
+    /** Videos whose file is still being downloaded or read. A stop or a teardown in
      *  that time takes them out, and then they are not played. */
     private pending = new Set<VideoIdentity>();
     /** While a video is being put in its place: those that ended for it. Their
@@ -188,6 +191,23 @@ export class VideoManager {
         if (!buf) return false;
         this.prefetched.set(target, buf);
         return true;
+    }
+
+    /** Plays a video whose file has to be found first, such as by a download. A
+     *  stop or a later video for the same place reaches it meanwhile. */
+    async playFound(find: () => Promise<string | null>, opts: PlayVideoOptions): Promise<boolean> {
+        const { name, key = '', tag = '', origin = 'api' } = opts;
+        const request: VideoIdentity = { name, path: '', key, tag, origin };
+        if (key) this.cancelPending({ key, origin });
+        this.pending.add(request);
+        let path: string | null = null;
+        let wanted = false;
+        try {
+            path = await find();
+        } finally {
+            wanted = this.pending.delete(request);
+        }
+        return wanted && path ? this.play(path, opts) : false;
     }
 
     async play(path: string, opts: PlayVideoOptions): Promise<boolean> {
@@ -311,6 +331,8 @@ export class VideoManager {
         const paused = this.list(request).filter(v => v.held);
         for (const v of paused) {
             v.held = false;
+            // It is the latest for its place, so nothing still on its way may replace it.
+            if (v.key) this.cancelPending({ key: v.key, origin: v.origin });
             // In a hidden window it goes on when that is shown: see `attached`.
             if (v.element.isConnected) void this.begin(v);
         }
