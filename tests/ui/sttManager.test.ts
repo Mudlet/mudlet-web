@@ -230,6 +230,28 @@ describe('SttManager: a session', () => {
     expect(events).toEqual([['sysSTTResult', 'north'], ['sysSTTPartialResult', 'look at sword']]);
   });
 
+  it('keeps the pieces that an event does not name as changed', async () => {
+    const rec = await listening();
+    const list = [item('north', true), item('look at', false), item(' sword', false)];
+    rec.onresult?.({ resultIndex: 0, results: list });
+    rec.onresult?.({ resultIndex: 2, results: [list[0], list[1], item(' shield', false)] });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(of('sysSTTPartialResult')).toEqual(['look at sword', 'look at shield']);
+    expect(of('sysSTTResult')).toEqual(['north', 'look at shield']);
+  });
+
+  it('reports nothing that the browser took back', async () => {
+    const rec = await listening();
+    for (const nothing of [[], [item('', false)]]) {
+      rec.hear(item('north', false));
+      rec.hear(...nothing);
+      await vi.advanceTimersByTimeAsync(1100);
+    }
+    rec.onend?.();
+    expect(of('sysSTTPartialResult')).toEqual(['north', 'north']);
+    expect(of('sysSTTResult')).toEqual([]);
+  });
+
   it('goes on when the browser ends the session after a silence', async () => {
     const rec = await listening();
     await vi.advanceTimersByTimeAsync(8000);
@@ -659,6 +681,8 @@ describe('SttManager: vocabulary', () => {
     stt.setVocabulary(['kobold']);
     (await listening()).onerror?.({ error: 'phrases-not-supported', message: '' });
     expect(stt.getState()).toBe('error');
+    expect(stt.canBias()).toBe(false);
+    expect(stt.setVocabulary(['kobold'])).toBe(false);
     expect((await listening()).phrases).toEqual([]);
   });
 });

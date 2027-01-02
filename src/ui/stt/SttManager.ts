@@ -64,7 +64,7 @@ const NEEDS_INIT = 'speech recognition is in an error state - call stt.init() be
 
 export class SttManager {
     private readonly Recognition?: RecognitionClass;
-    private readonly Phrase?: PhraseClass;
+    private Phrase?: PhraseClass;
     private readonly language: string = typeof navigator === 'undefined' ? '' : navigator.language || 'en-US';
     private state: SttState = 'uninitialized';
     /** What the browser said of its model. Until it answers, that there is one. */
@@ -281,20 +281,24 @@ export class SttManager {
         };
         recognition.onresult = e => {
             this.waitForSilence();
-            // The unfinished rest of a phrase can come in pieces.
+            // The unfinished rest of a phrase can come in pieces, and resultIndex is the
+            // first one that changed, not the first one there is.
             let rest = '';
-            for (let i = e.resultIndex; i < e.results.length; i++) {
-                if (e.results[i].isFinal) this.hear(e.results[i][0].transcript, true);
-                else rest += e.results[i][0].transcript;
+            for (let i = 0; i < e.results.length; i++) {
+                if (!e.results[i].isFinal) rest += e.results[i][0].transcript;
+                else if (i >= e.resultIndex) this.hear(e.results[i][0].transcript, true);
                 if (this.recognition !== recognition) return;
             }
-            if (rest) this.hear(rest, false);
+            this.hear(rest, false);
         };
         recognition.onerror = e => {
             // Silence is no fault, and the session that ends now is followed by another.
             if (e.error === 'no-speech' || e.error === 'aborted') return;
-            // The next start would only be refused again.
-            if (e.error === 'phrases-not-supported') this.phrases = [];
+            // Any other words would be refused too, and each start with them.
+            if (e.error === 'phrases-not-supported') {
+                this.Phrase = undefined;
+                this.phrases = [];
+            }
             this.fail(this.reasonOf({ name: e.error, message: e.message }));
         };
         recognition.onend = () => {
@@ -343,6 +347,9 @@ export class SttManager {
                 }, SETTLE_MS);
             }
             this.emit('sysSTTPartialResult', [text]);
+        } else {
+            // The browser took back what it had heard.
+            this.pending = '';
         }
     }
 
