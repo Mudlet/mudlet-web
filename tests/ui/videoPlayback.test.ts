@@ -306,4 +306,24 @@ describe('VideoManager: what happens in between', () => {
     el.dispatchEvent(new Event('ended'));
     expect(videos(tv.el)).toHaveLength(0);
   });
+
+  it('waits for its window to be shown, also when asked to play again or on', async () => {
+    const session = real();
+    const pane = document.createElement('div');
+    document.body.appendChild(pane);
+    session.windows.registerViewport('uw', pane);
+    const same = game('a.mp4', { key: 'uw' });
+    await mgr.play(URL_A, same);
+    const el = videos(pane)[0];
+    // A hidden window is taken out of the page, and a browser pauses what was in it.
+    pane.remove();
+    el.pause();
+    await mgr.play(URL_A, same);
+    mgr.pause({ key: 'uw' });
+    expect(mgr.resume({ key: 'uw' })).toBe(true);
+    expect(el.paused).toBe(true);
+    document.body.appendChild(pane);
+    session.windows.registerViewport('uw', pane);
+    expect(el.paused).toBe(false);
+  });
 });

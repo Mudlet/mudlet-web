@@ -210,7 +210,7 @@ export class VideoManager {
         if (same && opts.continue !== false) {
             same.element.volume = elementVolume(opts.volume);
             // Still paused when the browser wanted a click first.
-            if (same.element.paused) await this.begin(same);
+            if (same.element.paused && same.element.isConnected) await this.begin(same);
             return true;
         }
 
@@ -311,7 +311,8 @@ export class VideoManager {
         const paused = this.list(request).filter(v => v.held);
         for (const v of paused) {
             v.held = false;
-            void this.begin(v);
+            // In a hidden window it goes on when that is shown: see `attached`.
+            if (v.element.isConnected) void this.begin(v);
         }
         return paused.length > 0;
     }
