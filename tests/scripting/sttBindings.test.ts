@@ -244,4 +244,20 @@ describe('stt.* in a browser without it', () => {
     }
     expect(plain.run('return stt.stop() and stt.cancel() and stt.close() and stt.unloadLibrary()')).toBe(true);
   });
+
+  // Last, as the browser takes no words in this runtime from here on.
+  it('says so when the browser turns out to take no vocabulary', async () => {
+    lua('stt.init() stt.setVocabulary({ "kobold" }) stt.start()');
+    await settle();
+    recognitions[0].onstart?.();
+    seen();
+    expect(lua('return stt.getInfo().capabilities.biasing')).toBe(true);
+    recognitions[0].onerror?.({ error: 'phrases-not-supported', message: '' });
+    const [changed, ...rest] = seen().split('\n');
+    expect(changed).toMatch(/^CapabilitiesChanged=/);
+    expect(JSON.parse(changed.slice('CapabilitiesChanged='.length))).toMatchObject({ biasing: false, onDevice: true });
+    expect(rest).toEqual(['StateChanged=error', expect.stringMatching(/^Error=/)]);
+    expect(lua('return stt.getInfo().capabilities.biasing')).toBe(false);
+    expect(call('stt.setVocabulary({ "kobold" })')).toBe('false');
+  });
 });

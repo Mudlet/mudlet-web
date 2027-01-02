@@ -48,6 +48,8 @@ const SETTLE_MS = 1000;
 /** How long a stop waits for the browser to finish the last phrase. Chrome does
  *  so within half a second or so, or not at all. */
 const FINALISE_MS = 1000;
+/** The longest it waits in all, when the browser goes on changing the phrase. */
+const LONGEST_FINALISE_MS = 5000;
 /** Louder than this is somebody speaking, or a noise. */
 const SOUND = 0.03;
 /** How long a sound may take to become a result: about three quarters of a second in Chrome. */
@@ -61,6 +63,11 @@ const LONGEST_MS = 2 ** 31 - 1;
 
 const REFUSED_WORDS = 'the browser did not take the vocabulary: ';
 const NEEDS_INIT = 'speech recognition is in an error state - call stt.init() before listening again';
+
+/** Whether two texts differ at most in capitals, spaces and punctuation, which
+ *  Chrome adds as it finishes a phrase. */
+const sameWords = (a: string, b: string) => bareWords(a) === bareWords(b);
+const bareWords = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 
 export class SttManager {
     private readonly Recognition?: RecognitionClass;
@@ -81,6 +88,7 @@ export class SttManager {
     private early = '';
     private settleTimer?: ReturnType<typeof setTimeout>;
     private finaliseTimer?: ReturnType<typeof setTimeout>;
+    private finaliseBy = 0;
     private silenceTimer?: ReturnType<typeof setTimeout>;
     private silenceTimeout = 0;
     private phrases: unknown[] = [];
@@ -124,7 +132,10 @@ export class SttManager {
 
     /** Whether the interface is there, without asking the browser about a model. */
     hasInterface(): boolean { return this.Recognition !== undefined; }
-    canBias(): boolean { return this.Phrase !== undefined; }
+    /** What stt.getInfo().capabilities says of a built engine. */
+    capabilities() {
+        return { biasing: this.Phrase !== undefined, grammar: false, words: false, sensitivityTuning: false, onDevice: true };
+    }
     getState(): SttState { return this.state; }
     getLanguage(): string { return this.language; }
     getSilenceTimeout(): number { return this.silenceTimeout; }
@@ -180,14 +191,20 @@ export class SttManager {
             clearTimeout(this.silenceTimer);
             // The browser may still finish the phrase, so it is not reported as it is now.
             clearTimeout(this.settleTimer);
-            this.finaliseTimer = setTimeout(() => {
-                this.report();
-                if (this.state === 'processing') this.end('ready');
-            }, FINALISE_MS);
+            this.finaliseBy = Date.now() + LONGEST_FINALISE_MS;
+            this.waitForFinal();
             this.recognition?.stop();
             this.moveTo('processing');
         }
         return null;
+    }
+
+    private waitForFinal(): void {
+        clearTimeout(this.finaliseTimer);
+        this.finaliseTimer = setTimeout(() => {
+            this.report();
+            if (this.state === 'processing') this.end('ready');
+        }, Math.min(FINALISE_MS, this.finaliseBy - Date.now()));
     }
 
     cancel(): string | null {
@@ -298,6 +315,8 @@ export class SttManager {
             if (e.error === 'phrases-not-supported') {
                 this.Phrase = undefined;
                 this.phrases = [];
+                this.emit('sysSTTCapabilitiesChanged', [JSON.stringify(this.capabilities())]);
+                if (this.recognition !== recognition) return;
             }
             this.fail(this.reasonOf({ name: e.error, message: e.message }));
         };
@@ -331,15 +350,17 @@ export class SttManager {
         if (isFinal) {
             // The phrase that was reported can still be finished. Another one can come
             // finished at once, and the place in the list is the same for both.
-            this.pending = text.toLowerCase() === this.early.toLowerCase() ? '' : text;
+            this.pending = this.early && sameWords(text, this.early) ? '' : text;
             this.early = '';
             this.report();
         } else if (text) {
             // What comes after an unfinished phrase takes its place, also the same word again.
             this.pending = text;
             this.early = '';
-            // After a stop, the wait for the browser to finish it reports it.
-            if (this.state !== 'processing') {
+            // After a stop the browser still works on it, and the wait for that reports it.
+            if (this.state === 'processing') {
+                this.waitForFinal();
+            } else {
                 this.settleTimer = setTimeout(() => {
                     // Another session instead would take seconds and lose the next words.
                     this.early = this.pending;

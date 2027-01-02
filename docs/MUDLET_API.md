@@ -652,7 +652,7 @@ Implemented via the Web Speech API (`TtsManager`). Mudlet uses ranges `-1..1` fo
 | Function | Status | Notes |
 |---|---|---|
 | `stt.available()` / `stt.initialized()` / `stt.listening()` | ✅ | `available()` is `false` once the browser has answered that it has no model for the player's language. `mudlet.supports.stt` says whether the browser has the interface |
-| `stt.getInfo()` | ✅ | `backend = "Web Speech"` once built; `capabilities.onDevice` is `true`, and `biasing` where the browser takes a vocabulary (Chrome 142 and later) and its speech model supports one. `language` is the browser's |
+| `stt.getInfo()` | ✅ | `backend = "Web Speech"` once built; `capabilities.onDevice` is `true`, and `biasing` where the browser takes a vocabulary (Chrome 142 and later), until it has said that its speech model takes none. `language` is the browser's |
 | `stt.init([modelPath])` | ⚠️ | Without an argument. The browser manages its models, so a path is refused |
 | `stt.start()` / `stt.toggle()` | ✅ | The microphone opens here, after the browser's permission question. The first start may have to download the browser's model for the language, which is said on `sysSTTError` while the state is `starting` |
 | `stt.stop()` / `stt.cancel()` / `stt.close()` | ✅ | |

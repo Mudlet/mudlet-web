@@ -311,7 +311,7 @@ export function installSttBindings({ lua }: BindingContext, stt: SttManager): vo
     lua.global.set('__sttHasInterface', () => stt.hasInterface());
     lua.global.set('__sttAvailable', () => stt.supported());
     lua.global.set('__sttRecheck', () => stt.recheck());
-    lua.global.set('__sttCanBias', () => stt.canBias());
+    lua.global.set('__sttCapabilities', () => JSON.stringify(stt.capabilities()));
     lua.global.set('__sttState', () => stt.getState());
     lua.global.set('__sttLanguage', () => stt.getLanguage());
     lua.global.set('__sttLevel', () => stt.level());

@@ -8820,13 +8820,8 @@ do
     end
 
     local function capabilities()
-        return {
-            biasing  = built and __sttCanBias(),
-            grammar  = false,
-            words    = false,
-            sensitivityTuning = false,
-            onDevice = built,
-        }
+        if built then return yajl.to_value(__sttCapabilities()) end
+        return { biasing = false, grammar = false, words = false, sensitivityTuning = false, onDevice = false }
     end
 
     -- Builds the engine if there is one, and answers whether there is.
@@ -8834,7 +8829,7 @@ do
         if not __sttAvailable() then return false end
         if not built then
             built = true
-            raiseEvent("sysSTTCapabilitiesChanged", yajl.to_string(capabilities()))
+            raiseEvent("sysSTTCapabilitiesChanged", __sttCapabilities())
         end
         return true
     end

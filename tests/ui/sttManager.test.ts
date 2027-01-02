@@ -240,6 +240,30 @@ describe('SttManager: a session', () => {
     expect(of('sysSTTResult')).toEqual(['north', 'look at shield']);
   });
 
+  it('knows a phrase it reported already, however the browser writes it', async () => {
+    const rec = await listening();
+    for (const nothing of [false, true]) {
+      rec.hear(item('yes sir', false));
+      await vi.advanceTimersByTimeAsync(1300);
+      if (nothing) rec.hear();
+      rec.hear(item('Yes, sir.', true));
+    }
+    expect(of('sysSTTResult')).toEqual(['yes sir', 'yes sir']);
+  });
+
+  it('reports the same phrase again when it is said again', async () => {
+    const rec = await listening();
+    rec.hear(item('west', false));
+    await vi.advanceTimersByTimeAsync(1300);
+    rec.hear(item('West.', true));
+    rec.hear(item('West.', true));
+    rec.hear(item('down', false));
+    await vi.advanceTimersByTimeAsync(1300);
+    rec.hear(item('down', false));
+    rec.hear(item('Down.', true));
+    expect(of('sysSTTResult')).toEqual(['west', 'West', 'down', 'Down']);
+  });
+
   it('reports nothing that the browser took back', async () => {
     const rec = await listening();
     for (const nothing of [[], [item('', false)]]) {
@@ -333,6 +357,62 @@ describe('SttManager: ending', () => {
     rec.onend?.();
     await vi.advanceTimersByTimeAsync(5000);
     expect(of('sysSTTResult')).toEqual(['look at the sword']);
+    expect(stt.getState()).toBe('ready');
+  });
+
+  it('stop waits on while the browser still works on the phrase', async () => {
+    const rec = await listening();
+    rec.hear(item('look at', false));
+    stt.stop();
+    await vi.advanceTimersByTimeAsync(600);
+    rec.hear(item('look at the', false));
+    await vi.advanceTimersByTimeAsync(600);
+    rec.hear(item('Look at the sword.', true));
+    rec.onend?.();
+    expect(of('sysSTTResult')).toEqual(['Look at the sword']);
+  });
+
+  it('stop ends though the browser never finishes the phrase', async () => {
+    const rec = await listening();
+    rec.hear(item('look', false));
+    stt.stop();
+    await vi.advanceTimersByTimeAsync(600);
+    rec.hear(item('look at', false));
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(of('sysSTTResult')).toEqual(['look at']);
+    expect(stt.getState()).toBe('ready');
+  });
+
+  it('stop ends though the browser goes on hearing more', async () => {
+    const rec = await listening();
+    rec.hear(item('look', false));
+    stt.stop();
+    for (let i = 0; i < 12; i++) {
+      rec.hear(item(`look ${i}`, false));
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(of('sysSTTResult')).toEqual(['look 9']);
+    expect(stt.getState()).toBe('ready');
+    expect(track.stopped).toBe(true);
+  });
+
+  it('reports a phrase without a letter or a number', async () => {
+    const rec = await listening();
+    rec.hear(item('+', true));
+    expect(of('sysSTTResult')).toEqual(['+']);
+  });
+
+  it('obeys a cancel from a handler of the changed capabilities', async () => {
+    stt.destroy();
+    FakeRecognition.made = [];
+    stt = new SttManager((name, args) => {
+      events.push([name, String(args[0])]);
+      if (name === 'sysSTTCapabilitiesChanged') stt.cancel();
+    });
+    const rec = await listening();
+    rec.onerror?.({ error: 'phrases-not-supported', message: '' });
+    expect(of('sysSTTCapabilitiesChanged')).toHaveLength(1);
+    expect(of('sysSTTError')).toEqual([]);
     expect(stt.getState()).toBe('ready');
   });
 
@@ -629,7 +709,7 @@ describe('SttManager: vocabulary', () => {
     Object.assign(NoPhrases.prototype, { processLocally: false });
     browser(NoPhrases);
     const plain = new SttManager(() => {});
-    expect(plain.canBias()).toBe(false);
+    expect(plain.capabilities().biasing).toBe(false);
     expect(plain.setVocabulary(['kobold'])).toBe(false);
   });
 
@@ -681,7 +761,7 @@ describe('SttManager: vocabulary', () => {
     stt.setVocabulary(['kobold']);
     (await listening()).onerror?.({ error: 'phrases-not-supported', message: '' });
     expect(stt.getState()).toBe('error');
-    expect(stt.canBias()).toBe(false);
+    expect(stt.capabilities().biasing).toBe(false);
     expect(stt.setVocabulary(['kobold'])).toBe(false);
     expect((await listening()).phrases).toEqual([]);
   });
